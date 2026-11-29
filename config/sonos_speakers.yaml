@@ -20,13 +20,13 @@ speakers:
     ma_entity: media_player.kitchen
     raw_entity: media_player.kitchen_2
     rincon: RINCON_F0F6C1A525A201400
-    default_volume: 0.13      # a notch above the dining room: pair spread wider, busiest room
+    default_volume: 0.13      # pair spread wider, busiest room
     tts: [all, family]
   dining_room:
     ma_entity: media_player.dining_room
     raw_entity: media_player.dining_room_2
     rincon: RINCON_C43875EC190201400
-    default_volume: 0.12
+    default_volume: 0.11
     tts: [all, family]
   bedroom:
     ma_entity: media_player.bedroom
