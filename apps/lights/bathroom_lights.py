@@ -41,6 +41,7 @@ class BathroomLights(hass.Hass):
         self.adaptive_lighting_switch = self.args.get("adaptive_lighting_switch")
         self.adaptive_brightness_switch = self.args.get("adaptive_brightness_switch")
         self.adaptive_color_switch = self.args.get("adaptive_color_switch")
+        self.appdaemon_user_id = self.args.get("appdaemon_user_id")
         self._adaptive_handoff = None
 
         self.raw_pir_sensor = self.args.get("raw_pir_sensor")
@@ -117,6 +118,9 @@ class BathroomLights(hass.Hass):
 
         if self.manual_override_entity:
             self.listen_state(self._on_manual_override_change, self.manual_override_entity)
+
+        if self.adaptive_lighting_switch and self.appdaemon_user_id:
+            self.listen_event(self._on_group_brightness, "call_service", domain="light", service="turn_on")
 
         self.run_in(lambda _: self._on_room_state_push(None, None, None, None, {}), 5)
         self.log("Bathroom: App initialized", level="INFO")
@@ -356,6 +360,29 @@ class BathroomLights(hass.Hass):
                 )
         except Exception as e:
             self.log(f"Error turning on lights: {e}", level="ERROR")
+
+    def _on_group_brightness(self, event_name, data, kwargs):
+        """A six-spot group adjustment must pause AL on the two targets it actually adapts."""
+        command = data.get("service_data", {})
+        targets = command.get("entity_id") or []
+        if isinstance(targets, str):
+            targets = [targets]
+        if self.all_spots_group not in targets:
+            return
+        context = (data.get("metadata") or {}).get("context") or {}
+        if context.get("user_id") == self.appdaemon_user_id:
+            return  # Our own presence/wall-switch turn-on seeds AL's current settings.
+        brightness = command.get("brightness", command.get("brightness_pct"))
+        if not isinstance(brightness, (float, int)) or brightness <= 0:
+            return
+        if self.get_state(self.adaptive_lighting_switch) != "on":
+            return
+        self._cancel_adaptive_handoff()
+        self.call_service(
+            "adaptive_lighting/set_manual_control", entity_id=self.adaptive_lighting_switch,
+            lights=[self.main_5_spots_group, self.bath_spot_light], manual_control=True,
+        )
+        self.log("Bathroom: holding the requested group brightness until the spots turn off")
 
     def _group_turn_on_settings(self):
         if not self.adaptive_lighting_switch:

@@ -22,6 +22,8 @@ bathroom_lights:
   adaptive_lighting_switch: "switch.adaptive_lighting_bathroom"
   adaptive_brightness_switch: "switch.adaptive_lighting_adapt_brightness_bathroom"
   adaptive_color_switch: "switch.adaptive_lighting_adapt_color_bathroom"
+  # Distinguish AppDaemon's adaptive startup command from an explicit group brightness request.
+  appdaemon_user_id: "f4fda494358943beaf8ad2c70db099f8"
 
   # --- Presence Sensors ---
   raw_pir_sensor: "binary_sensor.bathroom_active"

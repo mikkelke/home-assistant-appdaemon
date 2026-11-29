@@ -1,6 +1,7 @@
 """The six spots turn on together and hand back eligible lights to Adaptive Lighting."""
 
 import unittest
+from unittest.mock import Mock
 
 from test_lighting_presence_unknown import bathroom_app
 
@@ -84,3 +85,31 @@ class BathroomAdaptiveGroup(unittest.TestCase):
         self.app._on_bath_presence_change(None, None, "off", "on", {})
         self.app.turn_on.assert_called_once_with("light.shower")
         self.app.run_in.assert_not_called()
+
+    def test_group_brightness_holds_both_targets_and_cancels_pending_handoff(self):
+        self.app.appdaemon_user_id = "appdaemon"
+        self.app._adaptive_handoff = "handoff"
+        self.app.cancel_timer = Mock()
+        self.app._on_group_brightness(None, {
+            "service_data": {"entity_id": ["light.all"], "brightness_pct": 100},
+            "metadata": {"context": {"user_id": "human"}},
+        }, {})
+        self.app.cancel_timer.assert_called_once_with("handoff")
+        self.app.call_service.assert_called_once_with(
+            "adaptive_lighting/set_manual_control", entity_id="switch.adaptive",
+            lights=["light.main", "light.shower"], manual_control=True,
+        )
+
+    def test_auto_on_shower_only_and_bare_or_zero_group_commands_do_not_take_over(self):
+        self.app.appdaemon_user_id = "appdaemon"
+        for user_id, targets, settings in [
+            ("appdaemon", "light.all", {"brightness": 82}),
+            (None, ["light.shower"], {"brightness": 255}),
+            ("human", "light.all", {}),
+            ("human", "light.all", {"brightness": 0}),
+        ]:
+            self.app._on_group_brightness(None, {
+                "service_data": {"entity_id": targets, **settings},
+                "metadata": {"context": {"user_id": user_id}},
+            }, {})
+        self.app.call_service.assert_not_called()
