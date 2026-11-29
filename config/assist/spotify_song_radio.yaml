@@ -51,14 +51,29 @@ sequence:
       track: "{{ answer.tracks[0] }}"
       identifier: "{{ track.uri.split(':')[-1] }}"
       verified: false
-  - if: "{{ (state_attr(target_player, 'group_members') or []) | length > 1 }}"
+      solo: &target_is_solo >-
+        {% set group = namespace(found=false) %}
+        {% for speaker in integration_entities('music_assistant') if speaker.startswith('media_player.') %}
+          {% set members = state_attr(speaker, 'group_members') or [] %}
+          {% if members | length > 1 and members[0] == speaker and target_player in members %}
+            {% set group.found = true %}
+          {% endif %}
+        {% endfor %}
+        {{ not group.found }}
+  - if: "{{ not solo }}"
     then:
       - action: media_player.unjoin
         target:
           entity_id: "{{ target_player }}"
-      - wait_template: "{{ (state_attr(target_player, 'group_members') or []) | length <= 1 }}"
+      - wait_template: *target_is_solo
         timeout: "00:00:04"
-        continue_on_timeout: false
+        continue_on_timeout: true
+      - if: "{{ not wait.completed }}"
+        then:
+          - variables:
+              result: "{{ dict(status='unavailable', reason='room_still_grouped', tracks=[track]) }}"
+          - stop: Leave the group's queue alone
+            response_variable: result
   - action: music_assistant.play_media
     target:
       entity_id: "{{ target_player }}"
