@@ -99,20 +99,32 @@ sequence:
       username: "{{ answer.username }}"
       enqueue: add
       radio_mode: true
-  - action: music_assistant.get_queue
-    continue_on_error: true
-    target:
-      entity_id: "{{ target_player }}"
-    response_variable: radio_queue
-  - wait_template: "{{ is_state(target_player, 'playing') }}"
-    timeout: "00:00:05"
-    continue_on_timeout: true
+  - repeat:
+      sequence:
+        - action: music_assistant.get_queue
+          continue_on_error: true
+          target:
+            entity_id: "{{ target_player }}"
+          response_variable: radio_queue
+        - variables:
+            queue: "{{ (radio_queue | default({})).get(target_player, {}) }}"
+            playing_seed: >-
+              {{ is_state(target_player, 'playing') and current.get('queue_item_id')
+                 and (queue.get('current_item') or {}).get('queue_item_id') == current.queue_item_id }}
+            radio_confirmed: >-
+              {{ playing_seed and queue.get('items', 0) > 1 and
+                 queue.get('active') and queue.get('shuffle_enabled') }}
+        - if: "{{ not radio_confirmed }}"
+          then:
+            - delay:
+                milliseconds: 400
+      until: "{{ radio_confirmed or repeat.index >= 10 }}"
   - variables:
-      queue: "{{ (radio_queue | default({})).get(target_player, {}) }}"
       result: >-
         {{ dict(status='playing', tracks=[track], room=target_player, queue_items=queue.get('items'))
-           if is_state(target_player, 'playing') and queue.get('items', 0) > 1
-              and queue.get('shuffle_enabled') and queue.get('active')
-           else dict(status='unavailable', reason='seed_started_radio_not_confirmed', tracks=[track]) }}
+           if radio_confirmed else
+           dict(status='unavailable',
+                reason='seed_started_radio_not_confirmed' if playing_seed else 'playback_not_confirmed',
+                tracks=[track]) }}
   - stop: Return the confirmed playback outcome
     response_variable: result
