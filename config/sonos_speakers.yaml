@@ -26,7 +26,7 @@ speakers:
     ma_entity: media_player.dining_room
     raw_entity: media_player.dining_room_2
     rincon: RINCON_C43875EC190201400
-    default_volume: 0.11
+    default_volume: 0.10
     tts: [all, family]
   bedroom:
     ma_entity: media_player.bedroom
