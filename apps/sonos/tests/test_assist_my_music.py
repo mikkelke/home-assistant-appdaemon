@@ -193,3 +193,28 @@ class WhatIsPlaying(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SongRadioIdentity(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import Mock
+        import time
+        self.app = object.__new__(mm.AssistMyMusic)
+        self.app.accounts = ACCOUNTS
+        self.app.get_state = Mock(side_effect=lambda entity, attribute: {
+            "person.mikkel": "owner", "person.kristine": "resident"
+        }.get(entity))
+        self.app.satellites = {"sat": "bathroom"}
+        self.app.radio_contexts = {"sat": ("run", time.monotonic())}
+        self.app._speaker_in = Mock(return_value="Mikkel")
+
+    def test_authenticated_resident_uses_own_library(self):
+        self.assertEqual(self.app._radio_listener({"id": "run", "user_id": "resident"}), "Kristine")
+        self.assertIsNone(self.app._radio_listener({"id": "run", "user_id": "guest"}))
+
+    def test_anonymous_requires_matching_live_satellite_run(self):
+        self.assertIsNone(self.app._radio_listener({}))
+        self.assertIsNone(self.app._radio_listener({"id": "other"}))
+        self.assertEqual(self.app._radio_listener({"id": "run"}), "Mikkel")
+        self.app.radio_contexts = {"sat": ("run", 0)}
+        self.assertIsNone(self.app._radio_listener({"id": "run"}))

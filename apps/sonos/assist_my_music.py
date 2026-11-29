@@ -36,6 +36,7 @@ the session's started_by when it names a person.
 
 import json
 import os
+from time import monotonic
 from datetime import datetime, timedelta, timezone
 
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
@@ -247,6 +248,9 @@ class AssistMyMusic(hass.Hass):
                 self._seed(person, entity)
             self.listen_state(self._on_account, entity, attribute="all", person=person)
         self.song_radio = SongRadio(self._service_response, self.args["music_assistant_entry"])
+        self.radio_contexts = {}
+        for satellite in self.satellites:
+            self.listen_event(self._on_radio_satellite_state, "state_changed", entity_id=satellite)
         self.listen_event(self._on_song_radio, "assist_spotify_song_radio")
         self.listen_event(self._on_my_music, "assist_my_music")
         self.listen_event(self._on_what_playing, "assist_what_playing")
@@ -323,9 +327,29 @@ class AssistMyMusic(hass.Hass):
             raise RuntimeError(f"{service} failed")
         return envelope["result"]["response"]
 
+    def _on_radio_satellite_state(self, event_name, data, kwargs):
+        state = data.get("new_state") or {}
+        if state.get("state") == "listening":
+            # HA sets the pipeline context at STT start but stops attaching it to
+            # subsequent state changes after five seconds. Keep this run's origin.
+            context_id = (state.get("context") or {}).get("id")
+            self.radio_contexts[data["entity_id"]] = (context_id, monotonic())
+
+    def _radio_listener(self, context):
+        user = context.get("user_id")
+        if user:
+            for person in self.accounts:
+                if self.get_state(f"person.{person.lower()}", attribute="user_id") == user:
+                    return person
+            return None
+        for satellite, (run, at) in self.radio_contexts.items():
+            if run and context.get("id") == run and monotonic() - at <= 120:
+                return self._speaker_in(self.satellites[satellite])
+        return None
+
     def _on_song_radio(self, event_name, data, kwargs):
         source = self._satellite_area({})
-        person = self._speaker_in(source) if source else None
+        person = self._radio_listener((data.get("metadata") or {}).get("context") or {})
         room = data.get("room") or source
         speaker = self.speakers.get(room)
         if not speaker:
