@@ -216,5 +216,6 @@ class SongRadioIdentity(unittest.TestCase):
         self.assertIsNone(self.app._radio_listener({}))
         self.assertIsNone(self.app._radio_listener({"id": "other"}))
         self.assertEqual(self.app._radio_listener({"id": "run"}), "Mikkel")
+        self.app._speaker_in.assert_called_once_with("bathroom", allow_room_owner=False)
         self.app.radio_contexts = {"sat": ("run", 0)}
         self.assertIsNone(self.app._radio_listener({"id": "run"}))

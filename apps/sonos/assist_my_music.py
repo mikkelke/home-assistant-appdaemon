@@ -309,14 +309,14 @@ class AssistMyMusic(hass.Hass):
         areas = list(dict.fromkeys(self.satellites.values()))
         return areas[0] if len(areas) == 1 else None
 
-    def _speaker_in(self, area):
+    def _speaker_in(self, area, *, allow_room_owner=True):
         spec = self.identity.get(area) or {}
         if spec and self.get_state(spec.get("entity")) == spec.get("state"):
             identity = spec.get("person")
         else:
             identity = None
         ble = {person: self.get_state(entity) for person, entity in self.ble_areas.items()}
-        return resolve_speaker(area, identity, ble, self.owners.get(area))
+        return resolve_speaker(area, identity, ble, self.owners.get(area) if allow_room_owner else None)
 
     def _reply(self, data, speech):
         self.fire_event(RESULT_EVENT, request=data.get("request", ""), speech=speech)
@@ -344,7 +344,7 @@ class AssistMyMusic(hass.Hass):
             return None
         for satellite, (run, at) in self.radio_contexts.items():
             if run and context.get("id") == run and monotonic() - at <= 120:
-                return self._speaker_in(self.satellites[satellite])
+                return self._speaker_in(self.satellites[satellite], allow_room_owner=False)
         return None
 
     def _on_song_radio(self, event_name, data, kwargs):
