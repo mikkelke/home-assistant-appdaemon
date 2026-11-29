@@ -1,0 +1,114 @@
+alias: Spotify song radio
+description: Find Spotify tracks and the speaking resident's recent Liked Songs, or play one identified track first followed by similar tracks. Search is read-only. Use returned Spotify URIs to select a candidate.
+mode: queued
+max: 5
+fields:
+  action:
+    required: true
+    description: Search to list candidates; play only when the user asks to start the station.
+    selector:
+      select:
+        options: [search, play]
+  query:
+    description: Song title, optional artist, or returned Spotify URI. Leave empty to list the most recent saves.
+    selector:
+      text:
+  use_liked:
+    description: Look only among the speaker's most recent 48 Spotify Liked Songs.
+    default: false
+    selector:
+      boolean:
+  room:
+    description: Destination room when explicitly named. Defaults to the bathroom satellite's room.
+    selector:
+      select:
+        options: [bathroom, bedroom, kitchen, living_room, dining_room, guest_bathroom, rooftop]
+sequence:
+  - variables:
+      ticket: "{{ now().isoformat() }}"
+  - event: assist_spotify_song_radio
+    event_data:
+      request: "{{ ticket }}"
+      action: "{{ action | default('search') }}"
+      query: "{{ query | default('') }}"
+      use_liked: "{{ use_liked | default(false) | bool(false) }}"
+      room: "{{ room | default('') }}"
+  - wait_for_trigger:
+      - trigger: event
+        event_type: assist_spotify_song_radio_result
+        event_data:
+          request: "{{ ticket }}"
+    timeout: "00:00:22"
+    continue_on_timeout: true
+  - variables:
+      answer: "{{ wait.trigger.event.data.result if wait.trigger else dict(status='unavailable', reason='lookup_timeout', tracks=[]) }}"
+  - if: "{{ answer.status != 'ready' }}"
+    then:
+      - stop: Return lookup result
+        response_variable: answer
+  - variables:
+      target_player: "{{ answer.player }}"
+      track: "{{ answer.tracks[0] }}"
+      identifier: "{{ track.uri.split(':')[-1] }}"
+      verified: false
+  - if: "{{ (state_attr(target_player, 'group_members') or []) | length > 1 }}"
+    then:
+      - action: media_player.unjoin
+        target:
+          entity_id: "{{ target_player }}"
+      - wait_template: "{{ (state_attr(target_player, 'group_members') or []) | length <= 1 }}"
+        timeout: "00:00:04"
+        continue_on_timeout: false
+  - action: music_assistant.play_media
+    target:
+      entity_id: "{{ target_player }}"
+    data:
+      media_id: "{{ track.uri }}"
+      username: "{{ answer.username }}"
+      enqueue: replace
+  - repeat:
+      sequence:
+        - delay:
+            milliseconds: 350
+        - action: music_assistant.get_queue
+          continue_on_error: true
+          target:
+            entity_id: "{{ target_player }}"
+          response_variable: seed_queue
+        - variables:
+            current: "{{ (seed_queue | default({})).get(target_player, {}).get('current_item') or {} }}"
+            media: "{{ current.get('media_item') or {} }}"
+            verified: >-
+              {{ (current.get('stream_details') or {}).get('item_id') == identifier
+                 or (media.get('uri') or '').endswith('/' ~ identifier)
+                 or (media.get('name') == track.title and media.get('artists')
+                     and (media.artists | map(attribute='name') | join(', ')) == track.artist) }}
+      until: "{{ verified or repeat.index >= 8 }}"
+  - if: "{{ not verified | default(false) }}"
+    then:
+      - variables:
+          result: "{{ dict(status='unavailable', reason='seed_not_confirmed', tracks=[track]) }}"
+      - stop: Playback could not be confirmed
+        response_variable: result
+  - action: music_assistant.play_media
+    continue_on_error: true
+    target:
+      entity_id: "{{ target_player }}"
+    data:
+      media_id: "{{ track.uri }}"
+      username: "{{ answer.username }}"
+      enqueue: add
+      radio_mode: true
+  - action: music_assistant.get_queue
+    continue_on_error: true
+    target:
+      entity_id: "{{ target_player }}"
+    response_variable: radio_queue
+  - variables:
+      queue: "{{ (radio_queue | default({})).get(target_player, {}) }}"
+      result: >-
+        {{ dict(status='playing', tracks=[track], room=target_player, queue_items=queue.get('items'))
+           if queue.get('items', 0) > 1 and queue.get('shuffle_enabled') and queue.get('active')
+           else dict(status='unavailable', reason='seed_started_radio_not_confirmed', tracks=[track]) }}
+  - stop: Return the confirmed playback outcome
+    response_variable: result

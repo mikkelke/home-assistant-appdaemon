@@ -5,6 +5,7 @@ AssistMyMusic:
   module: assist_my_music
   class: AssistMyMusic
   log: sonos_log
+  music_assistant_entry: "01KX3S96N9GS30W0MNT1X1JPMY"
 
   # Satellite entity -> HA area id; a request without an area is about the only satellite's area.
   satellites:

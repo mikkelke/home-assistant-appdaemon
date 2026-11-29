@@ -40,6 +40,8 @@ from datetime import datetime, timedelta, timezone
 
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 
+from spotify_song_radio import SongRadio
+
 RESULT_EVENT = "assist_my_music_result"
 NOT_PEOPLE = ("someone", "outside home assistant")
 MA_SOURCE = "Music Assistant Playback"
@@ -244,6 +246,8 @@ class AssistMyMusic(hass.Hass):
             if person not in self.last:
                 self._seed(person, entity)
             self.listen_state(self._on_account, entity, attribute="all", person=person)
+        self.song_radio = SongRadio(self._service_response, self.args["music_assistant_entry"])
+        self.listen_event(self._on_song_radio, "assist_spotify_song_radio")
         self.listen_event(self._on_my_music, "assist_my_music")
         self.listen_event(self._on_what_playing, "assist_what_playing")
         self.log(f"Remembered last Spotify songs for {', '.join(sorted(self.last)) or 'nobody'}", level="INFO")
@@ -312,6 +316,32 @@ class AssistMyMusic(hass.Hass):
 
     def _reply(self, data, speech):
         self.fire_event(RESULT_EVENT, request=data.get("request", ""), speech=speech)
+
+    def _service_response(self, service, **data):
+        envelope = self.call_service(service, return_response=True, **data)
+        if not envelope or not envelope.get("success"):
+            raise RuntimeError(f"{service} failed")
+        return envelope["result"]["response"]
+
+    def _on_song_radio(self, event_name, data, kwargs):
+        source = self._satellite_area({})
+        person = self._speaker_in(source) if source else None
+        room = data.get("room") or source
+        speaker = self.speakers.get(room)
+        if not speaker:
+            result = {"status": "unknown_room", "tracks": []}
+        elif not person or person not in self.accounts:
+            result = {"status": "unavailable", "reason": "unknown_speaker", "tracks": []}
+        else:
+            try:
+                result = self.song_radio.resolve(data.get("action"), str(data.get("query") or "").strip(),
+                                                 data.get("use_liked") is True, person, self.accounts[person])
+                if result["status"] == "ready":
+                    result.update(player=speaker, username=person.lower())
+            except Exception as err:
+                self.log(f"Spotify song radio lookup failed: {type(err).__name__}", level="WARNING")
+                result = {"status": "unavailable", "reason": "lookup_failed", "tracks": []}
+        self.fire_event("assist_spotify_song_radio_result", request=data.get("request"), result=result)
 
     def _on_my_music(self, event_name, data, kwargs):
         area = self._satellite_area(data)
