@@ -262,6 +262,42 @@ def plant_rows(app, among):
     return {key: row for key, row in rows(app).items() if key in ids}
 
 
+class ToothbrushTests(unittest.TestCase):
+    def test_owner_only_replacement_history_undo_and_month_end(self):
+        owner = "a" * 32
+        states = base_states()
+        states["person.mikkel"] = full("home", {"user_id": owner})
+        app = make_app(states=states, now=NOW.replace(year=2023, month=11, day=30))
+        row_id = hu.toothbrush.ROW_ID
+        data = {"row": row_id, "metadata": {"context": {"user_id": owner}}}
+        other = {"row": row_id, "metadata": {"context": {"user_id": "b" * 32}}}
+        app._on_done(None, other, {})
+        app._on_done(None, {"row": row_id}, {})
+        self.assertEqual(app._head_changes, [])
+        app._on_done(None, data, {})
+        self.assertEqual(rows(app)[row_id]["at"], "2024-02-29T08:00:00+00:00")
+        self.assertEqual(rows(app)[row_id]["audience_user_id"], owner)
+        self.assertEqual(rows(app)[row_id]["audience"], "user")
+        self.assertEqual(rows(app)[row_id]["done"], "tap")
+        app.now = app.now.replace(month=12, day=15)
+        app._on_done(None, data, {})
+        app._on_done(None, data, {})
+        app._on_undo(None, other, {})
+        app = make_app(states=states, state_dir=app.state_dir, now=app.now)
+        self.assertEqual(rows(app)[row_id]["items"], ["Changed 15.12.2023", "Changed 30.11.2023"])
+        app._on_undo(None, data, {})
+        app._on_undo(None, data, {})
+        self.assertEqual(rows(app)[row_id]["items"], ["Changed 30.11.2023"])
+        app.now = app.now.replace(year=2024, month=2, day=29)
+        app._on_tick({})
+        self.assertNotIn("at", rows(app)[row_id])
+        self.assertFalse(app.reports)
+        fire(app, "person.mikkel", full("home"))
+        self.assertNotIn(row_id, rows(app))
+        app._on_done(None, data, {})
+        self.assertEqual(len(app._head_changes), 1)
+
+
 class PublishTests(unittest.TestCase):
     def test_initialize_publishes_string_only_ascii_rows_with_a_lease(self):
         states = base_states()

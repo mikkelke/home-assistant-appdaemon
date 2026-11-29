@@ -27,6 +27,8 @@ appended to house_upcoming_done_log.jsonl, which keeps every Done
 for working out the real interval of a task (the dryer's plinth filter is a log until it is known).
 The houseplants without a moisture sensor are tapped tasks counted in days (upcoming_plants), and the
 one-off tasks tapped tasks with a day on them (upcoming_once), with their anchors in the same state.
+The toothbrush task keeps replacement dates in toothbrush_head_state.json. Only its linked HA
+account sees it on the dashboard and can mark it done or undo; its history stays on its own row.
 
 The daily history job also turns each device's recorder history into battery facts and a
 replace-by day, with the median lifetime of every device of the same model as the last resort, and
@@ -75,6 +77,7 @@ import upcoming_once as once
 import upcoming_plants as plants
 import upcoming_rain as rain
 import upcoming_runs as runs
+import upcoming_toothbrush as toothbrush
 import upcoming_yale as yale
 
 TICK_S = 300
@@ -143,6 +146,14 @@ class HouseUpcoming(hass.Hass):
         self.rain_home = rn.get("home", "zone.home")
         self.rain_ahead_home = timedelta(hours=float(rn.get("horizon_home_hours", 1)))
         self.rain_ahead_away = timedelta(hours=float(rn.get("horizon_away_hours", 3)))
+        self.toothbrush_cfg = a.get("toothbrush")
+        if self.toothbrush_cfg:
+            self.toothbrush_file = self.state_file.with_name("toothbrush_head_state.json")
+            try:
+                self._head_changes, self._head_undo = toothbrush.load(self.toothbrush_file)
+            except (OSError, ValueError, TypeError, KeyError) as error:
+                self.log(f"Toothbrush history unavailable: {error}", level="WARNING")
+                self.toothbrush_cfg = None
         self.ice_cfg = ice.parse(a)
         self.humid_cfg = humid.parse(a)
         self.inventory = maint.parse_inventory(a.get("batteries"))
@@ -221,6 +232,8 @@ class HouseUpcoming(hass.Hass):
         sources += [self.washer_entity, self.price_entity, self.profiles_entity, self.rain_alert, self.rain_home,
                     self.stick_entity, self.ice_cfg["entity"], self.ice_cfg["air"], self.ice_cfg["person"]]
         sources += list(self.rain_doors) + list(self.inventory["devices"]) + list(self.plants)
+        if self.toothbrush_cfg:
+            sources.append(self.toothbrush_cfg["person"])
         if self.humid_cfg:
             sources.append(self.humid_cfg["entity"])
         if self.yale_operators:
@@ -362,8 +375,31 @@ class HouseUpcoming(hass.Hass):
             return once.anchor_key(job), job["title"], once.is_done(self._anchors.get(once.anchor_key(job)))
         return None
 
+    def _head_action(self, data, undo):
+        if not self.toothbrush_cfg:
+            return
+        owner = toothbrush.user_id(self._attributes(self.toothbrush_cfg["person"]))
+        context = (data.get("metadata") or {}).get("context") or {}
+        if not owner or context.get("user_id") != owner:
+            return
+        today = maint.house_date(self.get_now())
+        if undo:
+            if not self._head_undo:
+                return
+            changes = self._head_changes[:-1]
+        else:
+            if self._head_changes and self._head_changes[-1] >= today:
+                return
+            changes = [*self._head_changes, today]
+        toothbrush.save(self.toothbrush_file, changes, not undo)
+        self._head_changes, self._head_undo = changes, not undo
+        self._evaluate(publish=True)
+
     def _on_done(self, event_name, data, kwargs):
         row = (data or {}).get("row")
+        if row == toothbrush.ROW_ID:
+            self._head_action(data, undo=False)
+            return
         if row in self._yale_notes:
             if not self._yale_notes[row].get("done"):
                 self._yale_notes[row]["done"] = core.utc_iso(self.get_now())
@@ -397,6 +433,9 @@ class HouseUpcoming(hass.Hass):
 
     def _on_undo(self, event_name, data, kwargs):
         row = (data or {}).get("row")
+        if row == toothbrush.ROW_ID:
+            self._head_action(data, undo=True)
+            return
         if row in self._yale_notes:
             if self._yale_notes[row].pop("done", None):
                 self._after_anchor_change("undo", row, self.get_now())
@@ -473,6 +512,9 @@ class HouseUpcoming(hass.Hass):
                 rows.append(item[0])
                 conditions.append((item[0]["title"], item[1]))
 
+        if self.toothbrush_cfg:
+            owner = toothbrush.user_id(self._attributes(self.toothbrush_cfg["person"]))
+            rows.append(toothbrush.row(self._head_changes, owner, self.toothbrush_cfg["area"], now))
         rows.extend(self._rain_rows(now))
         rows.extend(ice.rows(self._ice, self.ice_cfg, now))
         if self.humid_cfg:

@@ -32,6 +32,10 @@ HouseUpcoming:
       Kristine: person.kristine
       Claudia: person.claudia
 
+  toothbrush:
+    person: person.mikkel
+    area: bathroom
+
   rober2:
     prefix: sensor.rober2_
     suffix: _time_left

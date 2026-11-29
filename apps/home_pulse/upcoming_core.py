@@ -8,7 +8,7 @@ Entity shape:
 
 Row fields: ``id`` (stable), ``kind`` (rain | maint; any weather row is rain), ``at`` (UTC ISO, absent =
 untimed), ``icon``, ``title``, ``detail``, ``chip``, ``area`` (HA area id a tap opens),
-``audience`` ("admin") or ``audience_users`` (HA display names), ``next`` ("skip": the
+``audience`` ("admin", or "user" with the exact HA ``audience_user_id``) or ``audience_users`` (HA display names), ``next`` ("skip": the
 dashboard's next chip passes the row over). A maintenance row may carry what its sheet shows, and
 a tap on such a row opens that sheet instead of its room: ``info`` (short lines), ``steps`` (what
 to do, in order) with ``warn`` (the safety note), ``done`` ("tap": a Done button, which fires
@@ -41,7 +41,7 @@ OVERFLOW_ID = "maint:more"
 
 _SPACE = re.compile(r"\s+")
 _PHOTO = re.compile(r"[a-z0-9_]+")
-_FIELDS = ("id", "kind", "at", "icon", "title", "detail", "chip", "area", "audience", "audience_users", "next",
+_FIELDS = ("id", "kind", "at", "icon", "title", "detail", "chip", "area", "audience", "audience_users", "audience_user_id", "next",
            "done", "info", "steps", "warn", "items", "photo", "level")
 
 
@@ -58,7 +58,7 @@ def utc_iso(dt):
 
 
 def make_row(row_id, kind, title, detail="", *, at=None, icon="mdi:information-outline", area=None, chip=None,
-             audience=None, audience_users=None, skip_next=False, tap_done=False, info=None, steps=None, warn=None,
+             audience=None, audience_users=None, audience_user_id=None, skip_next=False, tap_done=False, info=None, steps=None, warn=None,
              items=None, photo=None, level=None):
     row = {"id": row_id, "kind": kind, "icon": icon, "title": clean_text(title)}
     detail = clean_text(detail)
@@ -73,6 +73,8 @@ def make_row(row_id, kind, title, detail="", *, at=None, icon="mdi:information-o
         row["chip"] = chip
     if audience == "admin":
         row["audience"] = "admin"
+    elif audience == "user":
+        row.update(audience="user", audience_user_id=audience_user_id)
     elif audience_users:
         names = [clean_text(name, NAME_MAX) for name in audience_users]
         names = [name for name in names if name]
@@ -119,7 +121,11 @@ def is_valid_row(row):
     for key, limit in (("detail", TEXT_MAX), ("chip", CHIP_MAX), ("icon", 80), ("area", 60), ("at", 40)):
         if key in row and (not row[key] or not _is_ascii_text(row[key], limit)):
             return False
-    if "audience" in row and row["audience"] != "admin":
+    if row.get("audience") == "user":
+        owner = row.get("audience_user_id")
+        if row.get("kind") != "maint" or not isinstance(owner, str) or not re.fullmatch(r"[a-f0-9]{32}", owner):
+            return False
+    elif "audience_user_id" in row or ("audience" in row and row["audience"] != "admin"):
         return False
     if "next" in row and row["next"] != "skip":
         return False
@@ -159,7 +165,7 @@ def is_valid_row(row):
             return False
         if not all(isinstance(name, str) and name and _is_ascii_text(name, NAME_MAX) for name in users):
             return False
-    if row["kind"] == "maint" and row.get("audience") != "admin":
+    if row["kind"] == "maint" and row.get("audience") not in ("admin", "user"):
         return False
     return True
 
