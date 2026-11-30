@@ -73,6 +73,8 @@ def make_session_app(session=False, dark=True, session_exit_timer=None):
     app.session_exit_debounce_sec = 90
     app.bathroom_door_close_grace_sec = 5
     app._vacancy_grace_timer = None
+    app._door_entry_timer = None
+    app._door_entry_sequence = 0
     app._off_verify_timer = None
     app.blind_closed_threshold = 95
     app.bedroom_blind_entity = BLIND

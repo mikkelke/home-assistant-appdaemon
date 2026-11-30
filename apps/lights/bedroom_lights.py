@@ -32,6 +32,9 @@ class BedroomLights(hass.Hass):
 
     Brightness: ``room_state_darkness`` (see LIGHTING_STANDARD.md) - refreshed every evaluation.
 
+    Opening the bedroom door can light the ceiling while the room is vacant. The door
+    grants a short grace period for motion to take over and does not count as occupancy.
+
     Bed-light session (bed vs ceiling): a debounced latch, ``self._session``, mirrored to the
     HA helper ``bed_session_entity`` (single source of truth across app restarts/reloads, also
     read by ``wakeup_bedroom`` for the wake-ramp hand-off). Withings bedside sensors and the
@@ -89,6 +92,8 @@ class BedroomLights(hass.Hass):
 
         self.raw_bathroom_pir_sensor = self.args.get("raw_bathroom_pir_sensor")
         self.bathroom_door_sensor = self.args.get("bathroom_door_sensor")
+        self.bedroom_door_sensor = self.args.get("bedroom_door_sensor")
+        self.door_entry_grace_sec = int(self.args.get("door_entry_grace_sec", 15))
 
         self.mikkel_sleep_entity = self.args.get("mikkel_sleep_entity")
         self.bedroom_blind_entity = self.args.get("bedroom_blind_entity")
@@ -117,6 +122,8 @@ class BedroomLights(hass.Hass):
         self._session = False
         self._session_exit_timer = None
         self._vacancy_grace_timer = None
+        self._door_entry_timer = None
+        self._door_entry_sequence = 0
         self._off_verify_timer = None
 
         if not all(
@@ -168,6 +175,11 @@ class BedroomLights(hass.Hass):
             except Exception as e:
                 self.log(f"Error registering bathroom door handler: {e}", level="ERROR")
 
+        if self.bedroom_door_sensor:
+            self.listen_state(
+                self._on_bedroom_door_open, self.bedroom_door_sensor, old="off", new="on"
+            )
+
         lighting_actions.register_room_state_push_listeners(
             self,
             self._on_room_state_push,
@@ -218,19 +230,19 @@ class BedroomLights(hass.Hass):
         self._reconcile_session()
         self._evaluate_lights("INITIAL_CHECK")
 
-    def _lighting_decisions(self, trigger: str = ""):
+    def _lighting_decisions(self, trigger: str = "", *, default_dark: bool = True):
         """Brightness from darkness_calculator committed state (+ pending)."""
         sensor = getattr(self, "darkness_confirmed_sensor", None)
         on_d = room_state_darkness.evaluate_auto_on(
             self,
             self.room_state_text_entity,
-            default_dark=True,
+            default_dark=default_dark,
             darkness_sensor=sensor,
         )
         off_d = room_state_darkness.evaluate_auto_off(
             self,
             self.room_state_text_entity,
-            default_dark=True,
+            default_dark=default_dark,
             darkness_sensor=sensor,
         )
         if trigger == "PIR_PRESENCE_ON" and not on_d.is_dark:
@@ -241,14 +253,17 @@ class BedroomLights(hass.Hass):
         return on_d, off_d
 
     def _on_bed_lights_switch(self, event_name, data, kwargs):
+        self._cancel_door_entry()
         self.log("Bedroom: Bed lights switch pressed - toggling", level="INFO")
         self.toggle(self.bed_lights)
 
     def _on_ceiling_lights_switch(self, event_name, data, kwargs):
+        self._cancel_door_entry()
         self.log("Bedroom: Ceiling lights switch pressed - toggling", level="INFO")
         self.toggle(self.ceiling_lights)
 
     def _on_remote_control(self, event_name, data, kwargs):
+        self._cancel_door_entry()
         self.log("Bedroom: Remote pressed", level="INFO")
         bed_on = self.get_state(self.bed_lights) == "on"
         ceiling_on = self.get_state(self.ceiling_lights) == "on"
@@ -277,12 +292,18 @@ class BedroomLights(hass.Hass):
         return self.get_state(self.raw_bathroom_pir_sensor) == "on"
 
     def _get_effective_occupancy(self) -> bool:
-        return (
-            self._get_bedroom_presence()
+        return self._read_effective_occupancy() is not False
+
+    def _read_effective_occupancy(self) -> bool | None:
+        room_active = room_active_read.active(self, "bedroom")
+        if (
+            room_active is True
             or any(self.get_state(e) == "on" for e in self.bedroom_presence_extra)
             or self._get_bathroom_presence()
             or self._session
-        )
+        ):
+            return True
+        return room_active
 
     def _set_session(self, on: bool, reason: str) -> None:
         if on == self._session:
@@ -469,6 +490,57 @@ class BedroomLights(hass.Hass):
         self._vacancy_grace_timer = None
         self._evaluate_lights("BATHROOM_DOOR_GRACE_EXPIRED")
 
+    def _on_bedroom_door_open(self, entity, attribute, old, new, kwargs):
+        try:
+            if self._door_entry_timer is not None or self._get_effective_occupancy():
+                return
+            if self.get_state(self.bathroom_door_sensor) != "off" and (
+                self.get_state(self.raw_bathroom_pir_sensor) != "off"
+            ):
+                return
+            if any(self.get_state(light) != "off" for light in (self.bed_lights, self.ceiling_lights)):
+                return
+            if self.manual_override_entity and self.get_state(self.manual_override_entity) != "off":
+                return
+            if self.get_state(self.mikkel_sleep_entity) != "off" or self._close_again_snooze_active():
+                return
+            if not cover_util.is_open(
+                self, self.bedroom_blind_entity, threshold=self.blind_closed_threshold
+            ):
+                return
+            on_d, off_d = self._lighting_decisions("BEDROOM_DOOR", default_dark=False)
+            if not on_d.is_dark or not off_d.is_dark:
+                return
+
+            self._door_entry_sequence += 1
+            self._door_entry_timer = self.run_in(
+                self._door_entry_expire, self.door_entry_grace_sec, sequence=self._door_entry_sequence
+            )
+            self.log("Bedroom: Ceiling ON (bedroom door opened)", level="INFO")
+            self.turn_on(self.ceiling_lights)
+        except Exception as e:
+            self.log(f"Error in bedroom door handler: {e}", level="ERROR")
+
+    def _cancel_door_entry(self) -> None:
+        handle = self._door_entry_timer
+        self._door_entry_timer = None
+        if handle is not None:
+            self.cancel_timer(handle, silent=True)
+
+    def _door_entry_expire(self, kwargs):
+        if self._door_entry_timer is None or kwargs["sequence"] != self._door_entry_sequence:
+            return
+        self._door_entry_timer = None
+        if not lighting_actions.manual_override_active(self, self.manual_override_entity):
+            if not self._get_effective_occupancy():
+                self._turn_off_door_entry_ceiling()
+
+    def _turn_off_door_entry_ceiling(self) -> None:
+        if self.get_state(self.ceiling_lights) == "on":
+            self.log("Bedroom: Ceiling OFF (bedroom door entry ended)", level="INFO")
+            self.turn_off(self.ceiling_lights)
+            self._arm_off_verify()
+
     def _on_room_state_push(self, entity, attribute, old, new, kwargs):
         try:
             _, off_d = self._lighting_decisions(attribute or "state")
@@ -487,12 +559,23 @@ class BedroomLights(hass.Hass):
             if lighting_actions.manual_override_active(self, self.manual_override_entity):
                 return
             on_d, off_d = self._lighting_decisions(trigger)
-            occupied = self._get_effective_occupancy()
+            occupied = self._read_effective_occupancy()
             sleep_mode = self._is_sleep_mode_active()
             blind_closed = self._is_blind_closed()
             lights_on = self._are_any_lights_on()
 
-            if not occupied:
+            snoozing = self._close_again_snooze_active()
+            if self._door_entry_timer is not None:
+                if occupied is True:
+                    self._cancel_door_entry()
+                elif sleep_mode or blind_closed or snoozing or not off_d.is_dark:
+                    self._cancel_door_entry()
+                    self._turn_off_door_entry_ceiling()
+                    return
+                else:
+                    return
+
+            if occupied is False:
                 self._turn_off_all()
                 return
 
@@ -506,7 +589,7 @@ class BedroomLights(hass.Hass):
                     self.turn_off(self.ceiling_lights)
                 return
 
-            if self._close_again_snooze_active():
+            if snoozing:
                 return
 
             # An already-lit ceiling always follows you to bed once the session is
@@ -579,6 +662,8 @@ class BedroomLights(hass.Hass):
         try:
             if lighting_actions.manual_override_active(self, self.manual_override_entity):
                 return
+            if self._door_entry_timer is not None:
+                return
             if self._get_effective_occupancy() or not self._are_any_lights_on():
                 return
             self.log("Bedroom: lights back on after OFF - turning OFF again", level="INFO")
@@ -632,6 +717,7 @@ class BedroomLights(hass.Hass):
         the bed lights back ON with someone in bed (user-reported 2026-07-16). An occupied
         room resumes automatic control on the next natural trigger (PIR/in-bed/room-state)."""
         if new == "on":
+            self._cancel_door_entry()
             self.log("Bedroom: manual override ON - automatic lighting paused", level="INFO")
         elif new == "off":
             try:

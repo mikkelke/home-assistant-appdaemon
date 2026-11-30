@@ -32,6 +32,8 @@ bedroom_lights:
 
   raw_bathroom_pir_sensor: "binary_sensor.bathroom_pir_presence"
   bathroom_door_sensor: "binary_sensor.bathroom_door_contact"
+  bedroom_door_sensor: "binary_sensor.bedroom_door_contact"
+  door_entry_grace_sec: 15
 
   mikkel_sleep_entity: "input_boolean.mikkel_sleep_mode"
   # Global mechanism: manual override toggle — ON pauses ALL automatic actions for this room
