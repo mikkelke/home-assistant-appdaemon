@@ -1,9 +1,8 @@
 """
 HousemateSleepMode - server-side per-person sleep booleans for the housemates
 (Kristine, Claudia), derived only from signals HA can see itself: person.*, the
-companion app's battery_state sensor, and the room PIR. Nothing here depends on
-automations running ON the housemates' phones - Mikkel cannot install or maintain
-those.
+companion battery sensor and room activity. Kristine also has a bedroom door,
+window and Bermuda phone area for wake confirmation.
 
 Why this app exists (both confirmed 2026-08-12):
 
@@ -33,15 +32,16 @@ Signals (per person, config-driven):
       special case - the quiet clock simply restarts whenever the PIR shows motion,
       so a person who came home, moved around and settled satisfies it naturally.
   OFF when (deliberately simple and conservative - nothing else clears it):
-      battery_state leaves Charging/Full for >= unplug_minutes (default 5), OR
+      unplugged for >= unplug_minutes (default 5) for Claudia, or Not Charging
+      with a sustained open bedroom door or shared-room phone presence for Kristine, OR
       person leaves home for >= leave_grace_minutes (default 10 - person.* is
       UniFi WiFi presence, which can briefly report away; the grace keeps a short
       blip from clearing the night), OR
       person away AND battery observably not charging at once (immediate), OR
       the night window ends (hard morning end).
-      PIR blips, door openings and sensor dropouts all HOLD state: unknown/
-      unavailable on the battery or tracker is never treated as "unplugged" or
-      "left" (the companion sensors go stale exactly when the phone sleeps).
+      PIR activity alone never clears sleep. Kristine’s wake confirmation needs
+      an observed transition during sleep, so a door already open for ventilation
+      or a stationary phone cannot establish a new clock after a restart.
 
 Robustness choices, stated rather than implied:
 - Room activity must explicitly report off for the quiet interval before inferring sleep.
@@ -58,14 +58,12 @@ Robustness choices, stated rather than implied:
   condition breaks (unplugged / left home / window end), i.e. at the next natural
   boundary.
 
-Durations use naive local datetimes from self.datetime() (repo idiom, e.g.
-bedroom_blind_control.py); the only DST-fragile stretch (02:00-03:00) sits inside
-the night window where no sustain longer than unplug_minutes matters - worst case a
-clock runs one hour long/short once a year in a direction that merely delays a
-clear.
+The night window is local time. Door and BLE confirmation use a monotonic clock:
+only continuously observed time in the current AppDaemon session counts.
 """
 
 import collections
+from time import monotonic
 from datetime import datetime, time as dtime
 
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
@@ -113,6 +111,68 @@ def _parse_iso_local(s):
             dt = dt.astimezone().replace(tzinfo=None)
         return dt
     except (ValueError, TypeError):
+        return None
+
+
+class WakeConfirmation:
+    """Track observed wake evidence for a sleeper with door/window and Bermuda sensors."""
+
+    def __init__(self, cfg, door_state, window_state):
+        self.door_state = door_state
+        self.window_state = window_state
+        self.shared_areas = {_norm(area) for area in cfg["shared_areas"]}
+        self.door_seconds = int(cfg["door_minutes"]) * 60
+        self.area_seconds = int(cfg["area_minutes"]) * 60
+        self.reset()
+
+    def reset(self):
+        # An open summer door permits passage; it does not start a wake clock.
+        self.door_seen_open = self.door_state == "on"
+        self.clear_clocks()
+
+    def clear_clocks(self):
+        self.door_opened = None  # Allows the unplug report just after the door opens.
+        self.door_since = None
+        self.area_since = None
+
+    def observe(self, signal, old, new, asleep, battery, now):
+        if signal == "door":
+            self.door_state = new
+            if asleep and new == "on":
+                self.door_seen_open = True
+        elif signal == "window":
+            self.window_state = new
+        if not asleep or old == new:
+            return
+
+        if signal == "window" and new != "off":
+            self.door_opened = self.door_since = None
+        elif signal == "door":
+            self.door_opened = self.door_since = None
+            if old == "off" and new == "on" and self.window_state == "off":
+                if battery == "not charging":
+                    self.door_since = now
+                elif battery in ("charging", "full"):
+                    self.door_opened = now
+        elif signal == "battery":
+            if battery != "not charging":
+                self.clear_clocks()
+            elif self.door_opened is not None:
+                if now - self.door_opened <= self.door_seconds:
+                    self.door_since = now
+                self.door_opened = None
+        elif signal == "area":
+            if _norm(new) not in self.shared_areas:
+                self.area_since = None
+            elif (self.area_since is None and self.door_seen_open
+                  and battery == "not charging" and _norm(old) not in _UNOBSERVABLE):
+                self.area_since = now
+
+    def reason(self, now):
+        if self.door_since is not None and now - self.door_since >= self.door_seconds:
+            return f"not charging + door open with window closed for >={self.door_seconds // 60} min"
+        if self.area_since is not None and now - self.area_since >= self.area_seconds:
+            return f"not charging + door seen open + phone in shared rooms for >={self.area_seconds // 60} min"
         return None
 
 
@@ -164,7 +224,16 @@ class HousemateSleepMode(hass.Hass):
                 "rearm_block": False,       # set by a foreign OFF; see module docstring
                 "expected_writes": collections.deque(),  # (value, local dt) we wrote
             }
-            self._seed_person(self._people[key])
+            p = self._people[key]
+            self._seed_person(p)
+            if wake_cfg := cfg.get("wake_confirmation"):
+                p["wake_confirmation"] = WakeConfirmation(
+                    wake_cfg, self._safe_state(wake_cfg["door_entity"]),
+                    self._safe_state(wake_cfg["window_entity"])
+                )
+                for signal in ("door", "window", "area"):
+                    self.listen_state(self._on_wake_signal, wake_cfg[f"{signal}_entity"],
+                                      person=key, signal=signal)
             self.listen_state(self._on_person, cfg["person_entity"], person=key)
             self.listen_state(self._on_battery, cfg["battery_entity"], person=key)
             self.listen_state(self._on_pir, cfg["pir_entity"], person=key)
@@ -239,10 +308,18 @@ class HousemateSleepMode(hass.Hass):
         except Exception as e:
             self.log(f"HousemateSleepMode person handler failed for {entity}: {e}", level="ERROR")
 
+    def _on_wake_signal(self, entity, attribute, old, new, kwargs):
+        p = self._people[kwargs["person"]]
+        p["wake_confirmation"].observe(kwargs["signal"], old, new, p["verdict"],
+                                        p["battery_state"], monotonic())
+        self._evaluate(p)
+
     def _on_battery(self, entity, attribute, old, new, kwargs):
         try:
             p = self._people[kwargs["person"]]
             p["battery_state"] = _norm(new)
+            if wake := p.get("wake_confirmation"):
+                wake.observe("battery", old, new, p["verdict"], p["battery_state"], monotonic())
             if p["battery_state"] in self.on_battery_states:
                 p["battery_off_since"] = None
             elif self._explicit_unplugged(p["battery_state"]) and p["battery_off_since"] is None:
@@ -278,6 +355,8 @@ class HousemateSleepMode(hass.Hass):
             if p["verdict"] == wanted:
                 return
             p["verdict"] = wanted
+            if wake := p.get("wake_confirmation"):
+                wake.reset()
             if not wanted:
                 p["rearm_block"] = True
             else:
@@ -329,15 +408,18 @@ class HousemateSleepMode(hass.Hass):
         ):
             self._write(p, False, "left home and unplugged")
         elif (
-            p["battery_off_since"] is not None
-            and (now - p["battery_off_since"]).total_seconds() >= self.unplug_seconds
-        ):
-            self._write(p, False, f"unplugged for >={self.unplug_seconds // 60} min")
-        elif (
             p["away_since"] is not None
             and (now - p["away_since"]).total_seconds() >= p["leave_grace_seconds"]
         ):
             self._write(p, False, f"left home for >={p['leave_grace_seconds'] // 60} min")
+        elif wake := p.get("wake_confirmation"):
+            if p["battery_state"] == "not charging" and (reason := wake.reason(monotonic())):
+                self._write(p, False, reason)
+        elif (
+            p["battery_off_since"] is not None
+            and (now - p["battery_off_since"]).total_seconds() >= self.unplug_seconds
+        ):
+            self._write(p, False, f"unplugged for >={self.unplug_seconds // 60} min")
 
     def _room_quiet(self, p, now):
         if p["pir_state"] != "off":
@@ -362,6 +444,8 @@ class HousemateSleepMode(hass.Hass):
 
     def _write(self, p, value, reason):
         p["verdict"] = value
+        if wake := p.get("wake_confirmation"):
+            wake.reset()
         p["expected_writes"].append(("on" if value else "off", self._now_local()))
         self.call_service(
             "input_boolean/turn_on" if value else "input_boolean/turn_off",

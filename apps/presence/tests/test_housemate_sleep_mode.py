@@ -1,5 +1,5 @@
 # tests/test_housemate_sleep_mode.py - HousemateSleepMode: server-side sleep booleans
-# for Kristine and Claudia from person.* + companion battery_state + room PIR only.
+# for Kristine and Claudia from household presence, phone and room sensors.
 # Encodes the 2026-08-07 failure that motivated it (Kristine's phone-side helper
 # pipeline dropped one edge and her sleep mode read OFF all night while the phone
 # charged) as behaviour: the battery SENSOR is the source, dropouts hold state, and
@@ -15,7 +15,9 @@ import types
 import unittest
 from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
+
+import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -371,6 +373,186 @@ class KristineNightOf20260807(unittest.TestCase):
         app._clock["now"] = unplug + timedelta(minutes=5)
         app._evaluate(p)
         self.assertEqual(len(turn_offs(app)), 1)
+
+
+class KristineConfirmedWake(unittest.TestCase):
+    """Replay HA state edges and the periodic tick using the shipped configuration."""
+
+    door = "binary_sensor.kristines_room_door_contact"
+    window = "binary_sensor.kristines_room_window_contact"
+    area = "sensor.kristines_iphone_ble_area"
+    battery = "sensor.kristine_iphone_2_battery_state"
+    sleep = "input_boolean.kristine_sleep_mode"
+
+    def setUp(self):
+        self.now = datetime(2026, 11, 30, 0, 15, 51)
+        clock = patch.object(hsm, "monotonic", side_effect=lambda: self.now.timestamp())
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.states = {
+            self.door: "off",
+            self.window: "off",
+            self.area: "Kristines room",
+            self.battery: "Charging",
+            self.sleep: "on",
+            "person.kristine": "home",
+            "binary_sensor.kristines_room_active": "off",
+        }
+        self.start()
+
+    def start(self):
+        config = Path(hsm.__file__).with_suffix(".yaml").read_text()
+        self.app = make_app()
+        self.app.args = yaml.safe_load(config)["HousemateSleepMode"]
+        self.app._now_local = lambda: self.now
+        self.app.get_state = lambda entity, **kw: (
+            None if kw.get("attribute") else self.states.get(entity)
+        )
+        self.callbacks = {}
+        self.app.listen_state = lambda fn, entity, **kw: self.callbacks.update({entity: (fn, kw)})
+        self.app.run_in = MagicMock()
+        self.app.run_every = MagicMock()
+        self.app.initialize()
+
+    def change(self, entity, new):
+        old = self.states.get(entity)
+        self.states[entity] = new
+        fn, kwargs = self.callbacks[entity]
+        fn(entity, "state", old, new, kwargs)
+
+    def tick_after(self, minutes):
+        self.now += timedelta(minutes=minutes)
+        self.app._tick({})
+
+    def assert_asleep(self):
+        self.assertTrue(self.app._people["kristine"]["verdict"])
+        self.assertEqual(turn_offs(self.app), [])
+
+    def assert_awake(self):
+        self.assertFalse(self.app._people["kristine"]["verdict"])
+        self.assertEqual(len(turn_offs(self.app)), 1)
+
+    def test_dishwasher_morning_phone_stays_in_room(self):
+        self.now = self.now.replace(hour=0, minute=25, second=59)
+        self.change(self.battery, "Not Charging")
+        # Even an eligible area cannot confirm wake behind the still-closed door.
+        self.change(self.area, "Kitchen")
+        self.tick_after(6)
+        self.assert_asleep()
+        self.change(self.area, "Kristines room")
+        self.now = self.now.replace(hour=7, minute=5, second=23)
+        self.app._tick({})
+        self.assert_asleep()
+        self.now = self.now.replace(hour=7, minute=25, second=25)
+        self.change(self.battery, "Charging")
+        self.now = self.now.replace(hour=7, minute=41)
+        self.change(self.battery, "Not Charging")
+        self.now = self.now.replace(hour=8, minute=20, second=20)
+        self.change(self.door, "on")
+        self.tick_after(9)
+        self.assert_asleep()
+        self.tick_after(1)
+        self.assert_awake()
+
+    def test_unplugging_just_after_opening_starts_full_confirmation_interval(self):
+        self.change(self.door, "on")
+        self.tick_after(3)
+        self.change(self.battery, "Not Charging")
+        self.tick_after(9)
+        self.assert_asleep()
+        self.tick_after(1)
+        self.assert_awake()
+
+    def test_short_bathroom_trip_cancels_pending_wake(self):
+        self.change(self.battery, "Not Charging")
+        self.change(self.door, "on")
+        self.change(self.area, "Guest bathroom")
+        self.tick_after(4)
+        self.change(self.door, "off")
+        self.tick_after(15)
+        self.assert_asleep()
+
+    def test_phone_moving_after_door_closes_can_confirm_wake(self):
+        self.change(self.battery, "Not Charging")
+        self.change(self.door, "on")
+        self.change(self.door, "off")
+        self.change(self.area, "Kitchen")
+        self.tick_after(5)
+        self.assert_awake()
+
+    def test_summer_ventilation_and_brief_ble_hop_then_phone_in_shared_rooms(self):
+        self.states.update({self.sleep: "off", self.battery: "Not Charging"})
+        self.start()
+        self.change(self.window, "on")
+        self.change(self.door, "on")
+        self.change(self.battery, "Charging")
+        self.tick_after(10)
+        self.assertEqual(len(turn_ons(self.app)), 1)
+        self.change(self.battery, "Not Charging")
+        self.tick_after(30)
+        self.assert_asleep()
+        self.change(self.area, "Living room")
+        self.tick_after(87)
+        self.assert_asleep()
+        self.change(self.area, "Kitchen")
+        self.now += timedelta(seconds=4)
+        self.change(self.area, "Living room")
+        self.tick_after(87)
+        self.assert_asleep()
+        self.change(self.area, "Kitchen")
+        self.tick_after(3)
+        self.change(self.area, "Dining room")
+        self.tick_after(1)
+        self.assert_asleep()
+        self.tick_after(1)
+        self.assert_awake()
+
+    def test_door_and_ble_states_at_restart_are_not_fresh_wake_evidence(self):
+        self.states.update({self.door: "on", self.area: "Kitchen", self.battery: "Not Charging"})
+        self.start()
+        self.tick_after(20)
+        self.assert_asleep()
+
+    def test_outages_break_confirmation(self):
+        self.change(self.battery, "Not Charging")
+        self.change(self.door, "on")
+        self.change(self.area, "Kitchen")
+        self.tick_after(4)
+        self.change(self.area, "unknown")
+        self.change(self.window, "unavailable")
+        self.tick_after(12)
+        self.assert_asleep()
+
+    def test_bermuda_reappearing_in_a_shared_room_is_not_movement(self):
+        self.change(self.window, "on")
+        self.change(self.door, "on")
+        self.change(self.battery, "Not Charging")
+        self.change(self.area, "unavailable")
+        self.change(self.area, "Kitchen")
+        self.tick_after(10)
+        self.assert_asleep()
+
+    def test_recharging_cancels_confirmation(self):
+        self.change(self.battery, "Not Charging")
+        self.change(self.door, "on")
+        self.change(self.area, "Dining room")
+        self.tick_after(4)
+        self.change(self.battery, "Charging")
+        self.tick_after(30)
+        self.assert_asleep()
+
+    def test_claudia_still_wakes_on_five_minutes_unplugged(self):
+        self.states.update({
+            "person.claudia": "home",
+            "input_boolean.claudia_sleep_mode": "on",
+            "sensor.claudias_iphone_battery_state": "Charging",
+        })
+        self.start()
+        self.change("sensor.claudias_iphone_battery_state", "Not Charging")
+        self.tick_after(5)
+        self.app.call_service.assert_called_once_with(
+            "input_boolean/turn_off", entity_id="input_boolean.claudia_sleep_mode"
+        )
 
 
 class ForeignWritesAdoptedNotFought(unittest.TestCase):

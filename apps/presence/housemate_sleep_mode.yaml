@@ -9,8 +9,8 @@
 # route). input_boolean.kristine_sleep_mode already exists.
 #
 # ON:  home + battery Charging/Full + inside 21:00-10:00 + room PIR quiet >= 10 min.
-# OFF: unplugged >= 5 min, or away >= leave-grace, or away and unplugged at once, or
-# hard end at 10:00. Nothing else clears it - sensor dropouts hold state. person.* is
+# OFF: Claudia unplugged >= 5 min; Kristine needs wake confirmation while Not Charging.
+# Both: away >= leave-grace, away and unplugged at once, or hard end at 10:00. person.* is
 # UniFi WiFi presence, which can briefly report away; the grace keeps a short blip
 # from clearing the night.
 
@@ -32,6 +32,17 @@ HousemateSleepMode:
       pir_entity: binary_sensor.kristines_room_active
       sleep_entity: input_boolean.kristine_sleep_mode
       helper_name: "Kristine sleep mode"
+      wake_confirmation:
+        # An observed door opening, with the window closed, must last through a short trip.
+        door_entity: binary_sensor.kristines_room_door_contact
+        window_entity: binary_sensor.kristines_room_window_contact
+        door_minutes: 10
+        # Once the door has been open during sleep, the phone can confirm waking even
+        # if the door closes behind her or both door and window are open for ventilation.
+        area_entity: sensor.kristines_iphone_ble_area
+        # Bermuda placed her phone in Living room for 87 minutes overnight.
+        shared_areas: ["Kitchen", "Dining room"]
+        area_minutes: 5
     - name: claudia
       person_entity: person.claudia
       battery_entity: sensor.claudias_iphone_battery_state
