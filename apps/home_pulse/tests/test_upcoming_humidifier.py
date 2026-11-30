@@ -20,17 +20,17 @@ class RefillRow(unittest.TestCase):
     def test_shipped_settings(self):
         self.assertEqual(CFG, {"entity": "sensor.evaporative_humidifier_271a_water_level", "area": "bedroom"})
 
-    def test_low_and_empty_give_one_valid_bedroom_row(self):
-        for level, detail in (("low", "Tank low"), ("empty", "Tank empty, it cannot run")):
-            [row] = humid.rows(CFG, level)
-            self.assertTrue(core.is_valid_row(row), row)
-            self.assertEqual((row["id"], row["kind"], row["area"], row["title"], row["detail"]),
-                             ("maint:humidifier:water", "maint", "bedroom", "Refill the humidifier", detail))
-            self.assertEqual(row["audience"], "admin")
-            self.assertNotIn("at", row)
+    def test_empty_gives_one_valid_bedroom_row(self):
+        [row] = humid.rows(CFG, "empty")
+        self.assertTrue(core.is_valid_row(row), row)
+        self.assertEqual((row["id"], row["kind"], row["area"], row["title"], row["detail"]),
+                         ("maint:humidifier:water", "maint", "bedroom", "Refill the humidifier", "Tank empty, it cannot run"))
+        self.assertEqual(row["icon"], "mdi:water")
+        self.assertEqual(row["audience"], "admin")
+        self.assertNotIn("at", row)
 
     def test_other_levels_give_none(self):
-        for level in ("medium", "high", "unavailable", "unknown", None):
+        for level in ("low", "medium", "high", "unavailable", "unknown", None):
             self.assertEqual(humid.rows(CFG, level), [])
 
     def test_unset_turns_it_off_and_a_bad_value_fails(self):

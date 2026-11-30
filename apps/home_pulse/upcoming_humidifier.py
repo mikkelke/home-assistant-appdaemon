@@ -1,5 +1,4 @@
-"""The bedroom humidifier's tank, for sensor.house_upcoming: one maintenance row while the water level reads low
-or empty, none at medium, high or without a reading. Pure.
+"""The bedroom humidifier's tank, for sensor.house_upcoming: one maintenance row while the tank reads empty. Pure.
 
 The row is untimed, in `humidifier_area`, and never enters the maintenance push: BedroomHumidifier pushes the
 empty tank itself.
@@ -8,8 +7,6 @@ empty tank itself.
 from upcoming_core import make_row
 
 ROW_ID = "maint:humidifier:water"
-DETAILS = {"low": "Tank low", "empty": "Tank empty, it cannot run"}
-ICONS = {"low": "mdi:cup-water", "empty": "mdi:water-off"}
 
 
 def parse(args):
@@ -25,8 +22,8 @@ def parse(args):
 
 
 def rows(cfg, level):
-    """The refill row for a water level of low or empty, else none."""
-    if cfg is None or level not in DETAILS:
+    """The SwitchBot app can still report normal water at the BLE low level."""
+    if cfg is None or level != "empty":
         return []
-    return [make_row(ROW_ID, "maint", "Refill the humidifier", DETAILS[level], icon=ICONS[level], area=cfg["area"],
-                     audience="admin")]
+    return [make_row(ROW_ID, "maint", "Refill the humidifier", "Tank empty, it cannot run",
+                     icon="mdi:water", area=cfg["area"], audience="admin")]

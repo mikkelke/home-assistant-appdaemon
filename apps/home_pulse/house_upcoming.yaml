@@ -100,8 +100,8 @@ HouseUpcoming:
   ice_push_from: "07:00:00"
   ice_push_until: "22:00:00"
 
-  # The bedroom humidifier's water level: a "Refill the humidifier" row in humidifier_area while it reads low or
-  # empty. Never pushed here; BedroomHumidifier pushes the empty tank.
+  # The bedroom humidifier's water level: a "Refill the humidifier" row in humidifier_area when empty.
+  # BedroomHumidifier handles the empty-tank push.
   humidifier_water: sensor.evaporative_humidifier_271a_water_level
   humidifier_area: bedroom
 
