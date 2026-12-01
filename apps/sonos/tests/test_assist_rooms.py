@@ -426,34 +426,45 @@ class DuckGlue(AppTest):
         fire(app.run_in.call_args)
         self.assertEqual(self.ducks(), [(HOST, True), (HOST, False)])
 
-    def test_scoped_kitchen_turn_and_bathroom_answer_release_independently(self):
+    def test_kitchen_tablet_ducks_playing_family_room_and_releases_independently_of_bathroom(self):
         kitchen_voice = "sensor.kitchen_tablet_voice_satellite"
-        kitchen = "media_player.kitchen"
-        kitchen_host = "192.0.2.3"
+        family_hosts = {
+            "kitchen": "192.0.2.3",
+            "dining_room": "192.0.2.4",
+            "living_room": "192.0.2.5",
+        }
+        family_speakers = {area: f"media_player.{area}" for area in family_hosts}
+        rooftop = "media_player.rooftop"
+        p3 = {"state": "playing", "attributes": {"media_title": "P3"}}
         app = make_app(
-            duck_hosts={"bathroom": HOST, "kitchen": kitchen_host},
-            states={kitchen: state(), kitchen_voice: {"state": "idle"}},
-            speakers={"bathroom": BATHROOM, "kitchen": kitchen},
+            duck_hosts={"bathroom": HOST, "rooftop": "192.0.2.6", **family_hosts},
+            states={**dict.fromkeys(family_speakers.values(), p3), rooftop: p3,
+                    kitchen_voice: {"state": "idle"}},
+            speakers={"bathroom": BATHROOM, "rooftop": rooftop, **family_speakers},
             answer_sensors=[],
             activity_sensors=[
                 {"entity": ANSWER, "area": "bathroom", "states": ["on"]},
-                {"entity": kitchen_voice, "area": "kitchen",
+                {"entity": kitchen_voice, "areas": list(family_hosts),
                  "states": ["listening", "processing", "responding"]},
             ],
         )
-        self.assertIn(kitchen_voice, [call.args[1] for call in app.listen_state.call_args_list])
+        listeners = [call.args[1] for call in app.listen_state.call_args_list]
+        self.assertEqual(listeners.count(kitchen_voice), 1)
 
         answer(app, "on")
         self.assertEqual(self.ducks(), [(HOST, True)])
         for value in ("listening", "processing", "responding"):
             feed(app, kitchen_voice, value)
-        self.assertEqual(self.ducks(), [(HOST, True)] + [(kitchen_host, True)] * 3)
+        busy_calls = [(HOST, True)] + [(host, True) for host in family_hosts.values()] * 3
+        self.assertEqual(self.ducks(), busy_calls)
         app.run_in.assert_not_called()
 
         feed(app, kitchen_voice, "idle")
-        self.assertEqual(app.run_in.call_args.args[1], ar.QUIET_S)
-        fire(app.run_in.call_args)
-        self.assertEqual(self.ducks()[-1], (kitchen_host, False))
+        timers = app.run_in.call_args_list
+        self.assertEqual([timer.args[1] for timer in timers], [ar.QUIET_S] * 3)
+        for timer in timers:
+            fire(timer)
+        self.assertEqual(self.ducks()[len(busy_calls):], [(host, False) for host in family_hosts.values()])
         self.assertEqual(app._ducked, {"bathroom"})
 
         answer(app, "off")

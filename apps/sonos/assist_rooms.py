@@ -1,7 +1,7 @@
 """Room-local music controls for Assist satellites.
 
 satellites maps Assist satellite entities to HA areas for listening and processing.
-activity_sensors maps each additional sensor and its busy states to one area.
+activity_sensors maps each additional sensor and its busy states to one or more areas.
 speakers maps areas to Music Assistant players, and duck_hosts maps areas to the
 Sonos local API host. Each state change while a room is busy ducks its
 speaker through Sonos's own duck if Music Assistant says it is playing, which also
@@ -195,7 +195,8 @@ class AssistRooms(hass.Hass):
             for entity in self.args.get("answer_sensors", [])
         })
         self._activity.update({
-            item["entity"]: ((item["area"],), tuple(item["states"]))
+            item["entity"]: (tuple(item["areas"]) if "areas" in item else (item["area"],),
+                             tuple(item["states"]))
             for item in self.args.get("activity_sensors", [])
         })
         self._ducked = set()

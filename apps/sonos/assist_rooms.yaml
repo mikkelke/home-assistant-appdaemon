@@ -10,7 +10,7 @@ AssistRooms:
   # The tablet reports playback itself. The bathroom uses a dedicated playback sensor.
   activity_sensors:
     - entity: sensor.kitchen_tablet_voice_satellite
-      area: kitchen
+      areas: [kitchen, dining_room, living_room]
       states: [listening, processing, responding]
     - entity: binary_sensor.bathroom_bathroom_display_answer_playing
       area: bathroom
@@ -31,6 +31,8 @@ AssistRooms:
   duck_hosts:
     bathroom: !secret bathroom_sonos_host
     kitchen: !include /conf/kitchen-sonos-host.yaml
+    dining_room: !include /conf/dining-room-sonos-host.yaml
+    living_room: !include /conf/living-room-sonos-host.yaml
 
   master_select: input_select.sonos_master_speaker
   radio: dr_podcasts://radio/p3
