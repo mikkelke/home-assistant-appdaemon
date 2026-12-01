@@ -79,6 +79,13 @@ class IntentDecisions(unittest.TestCase):
         self.assertEqual(self.decide("assist_music_here", state("paused"), master_state=state()),
                          [service("media_play")])
 
+    def test_music_here_starts_radio_on_an_idle_existing_group(self):
+        actions = ar.intent_actions("assist_music_here", BATHROOM, state("idle", grouped=True),
+                                    None, None, RADIO, coordinator=BEDROOM)
+        expected = radio_action()
+        expected["data"]["entity_id"] = BEDROOM
+        self.assertEqual(actions, [expected])
+
     def test_music_here_starts_radio_otherwise(self):
         for value in ("idle", "off", "unavailable"):
             with self.subTest(value=value):

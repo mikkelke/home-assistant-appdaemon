@@ -97,7 +97,7 @@ def intent_actions(event_name, speaker, state, master, master_state, radio, *, c
                      "data": {"entity_id": coordinator or speaker}}]
         if master and master != speaker and (master_state or {}).get("state") == "playing":
             return [_join(master, speaker)]
-        return [_play_radio(speaker, radio)]
+        return [_play_radio(coordinator or speaker, radio)]
     if event_name == "assist_music_leave":
         if grouped:
             return [unjoin]
