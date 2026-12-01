@@ -105,7 +105,7 @@ class IntentDecisions(unittest.TestCase):
             self.assertEqual(ar.intent_actions(event, None, state(), BEDROOM, state(), RADIO), [])
 
 
-def make_app(duck_hosts=None, states=None):
+def make_app(duck_hosts=None, states=None, **app_args):
     app = ar.AssistRooms.__new__(ar.AssistRooms)
     app.args = {
         "satellites": {SATELLITE: "bathroom", HALLWAY: "hallway"},
@@ -113,6 +113,7 @@ def make_app(duck_hosts=None, states=None):
         "master_select": MASTER, "radio": RADIO,
         "answer_sensors": [ANSWER],
         "duck_hosts": {"bathroom": HOST} if duck_hosts is None else duck_hosts,
+        **app_args,
     }
     app.states = {BATHROOM: state(), BEDROOM: state(),
                   SATELLITE: {"state": "idle"}, ANSWER: {"state": "off"},
@@ -421,6 +422,38 @@ class DuckGlue(AppTest):
         answer(app, "off")
         fire(app.run_in.call_args)
         self.assertEqual(self.ducks(), [(HOST, True), (HOST, False)])
+
+    def test_scoped_kitchen_turn_and_bathroom_answer_release_independently(self):
+        kitchen_voice = "sensor.kitchen_tablet_voice_satellite"
+        kitchen = "media_player.kitchen"
+        kitchen_host = "192.0.2.3"
+        app = make_app(
+            duck_hosts={"bathroom": HOST, "kitchen": kitchen_host},
+            states={kitchen: state(), kitchen_voice: {"state": "idle"}},
+            speakers={"bathroom": BATHROOM, "kitchen": kitchen},
+            answer_sensors={ANSWER: "bathroom"},
+            voice_sensors={kitchen_voice: "kitchen"},
+        )
+        self.assertIn(kitchen_voice, [call.args[1] for call in app.listen_state.call_args_list])
+
+        answer(app, "on")
+        self.assertEqual(self.ducks(), [(HOST, True)])
+        for value in ("listening", "processing", "responding"):
+            feed(app, kitchen_voice, value)
+        self.assertEqual(self.ducks(), [(HOST, True)] + [(kitchen_host, True)] * 3)
+        app.run_in.assert_not_called()
+
+        feed(app, kitchen_voice, "idle")
+        self.assertEqual(app.run_in.call_args.args[1], ar.QUIET_S)
+        fire(app.run_in.call_args)
+        self.assertEqual(self.ducks()[-1], (kitchen_host, False))
+        self.assertEqual(app._ducked, {"bathroom"})
+
+        answer(app, "off")
+        fire(app.run_in.call_args)
+        self.assertEqual(self.ducks()[-1], (HOST, False))
+        self.assertFalse(app._ducked)
+        app.call_service.assert_not_called()
 
     def test_satellite_ducks_only_its_own_room(self):
         app = make_app(duck_hosts={"bathroom": HOST, "bedroom": BEDROOM_HOST})

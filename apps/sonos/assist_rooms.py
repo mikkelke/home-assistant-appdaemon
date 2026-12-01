@@ -1,10 +1,9 @@
 """Room-local music controls for Assist satellites.
 
-satellites maps each Assist satellite entity to its HA area id; speakers maps areas
-to Music Assistant players; duck_hosts maps areas to the Sonos local API host of the
-room speaker. A satellite is busy while it is listening or processing; answer_sensors
-(on while a satellite's answer plays on a speaker) name no room, so one that is on
-makes every room in duck_hosts busy. Each state change while a room is busy ducks its
+satellites maps Assist satellite entities to HA areas for listening and processing.
+voice_sensors maps voice status sensors to areas and includes responding. answer_sensors
+maps binary playback sensors to areas. speakers maps areas to Music Assistant players;
+duck_hosts maps areas to the Sonos local API host. Each state change while a room is busy ducks its
 speaker through Sonos's own duck if Music Assistant says it is playing, which also
 catches music that starts mid-conversation, and renews a duck already held; Sonos lifts
 a duck itself after DUCK_MS. A held duck is lifted once its room has been quiet for
@@ -191,19 +190,32 @@ def move_leave_actions(sources, targets, states):
 
 class AssistRooms(hass.Hass):
     def initialize(self):
-        self.satellites = self.args.get("satellites", {})
         self.speakers = self.args.get("speakers", {})
         self.duck_hosts = self.args.get("duck_hosts", {})
         self.master_select = self.args.get("master_select", "input_select.sonos_master_speaker")
         self.radio = self.args.get("radio", "dr_podcasts://radio/p3")
-        self.answer_sensors = self.args.get("answer_sensors", [])
+        self._activity = {
+            entity: ((area,), ("listening", "processing"))
+            for entity, area in self.args.get("satellites", {}).items()
+        }
+        self._activity.update({
+            entity: ((area,), ("listening", "processing", "responding"))
+            for entity, area in self.args.get("voice_sensors", {}).items()
+        })
+        answer_sensors = self.args.get("answer_sensors", {})
+        if isinstance(answer_sensors, list):
+            # Older configurations treated an unscoped answer as busy in every duck room.
+            self._activity.update({entity: (tuple(self.duck_hosts), ("on",))
+                                   for entity in answer_sensors})
+        else:
+            self._activity.update({entity: ((area,), ("on",))
+                                   for entity, area in answer_sensors.items()})
         self._ducked = set()
         self._gen = {}
 
-        watched = [*self.satellites, *self.answer_sensors]
-        for entity in watched:
+        self._seen = {entity: self.get_state(entity) for entity in self._activity}
+        for entity in self._activity:
             self.listen_state(self._on_state, entity)
-        self._seen = {entity: self.get_state(entity) for entity in watched}
         for event in ("assist_music_here", "assist_music_leave", "assist_radio"):
             self.listen_event(self._on_intent, event)
         self.listen_event(self._on_group_intent, "assist_music_group")
@@ -216,7 +228,7 @@ class AssistRooms(hass.Hass):
         if old == new:
             return
         self._seen[entity] = new
-        areas = [self.satellites[entity]] if entity in self.satellites else list(self.duck_hosts)
+        areas, _ = self._activity[entity]
         for area in areas:
             speaker = self.speakers.get(area)
             if not speaker:
@@ -231,9 +243,8 @@ class AssistRooms(hass.Hass):
                 self.run_in(self._on_quiet, QUIET_S, area=area, generation=self._gen[area])
 
     def _busy(self, area):
-        satellites = [entity for entity, room in self.satellites.items() if room == area]
-        return (any(self._seen.get(entity) in ("listening", "processing") for entity in satellites)
-                or any(self._seen.get(sensor) == "on" for sensor in self.answer_sensors))
+        return any(area in rooms and self._seen.get(entity) in states
+                   for entity, (rooms, states) in self._activity.items())
 
     def _on_quiet(self, kwargs):
         area = kwargs["area"]

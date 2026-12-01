@@ -7,9 +7,13 @@ AssistRooms:
   satellites:
     assist_satellite.bathroom_bathroom_display_assist_satellite: bathroom
 
-  # Sensors that are on while a satellite's answer plays on a speaker.
+  # Kiosk Satellite reports the whole voice turn, from listening through playback.
+  voice_sensors:
+    sensor.kitchen_tablet_voice_satellite: kitchen
+
+  # Binary playback sensor -> its own room.
   answer_sensors:
-    - binary_sensor.bathroom_bathroom_display_answer_playing
+    binary_sensor.bathroom_bathroom_display_answer_playing: bathroom
 
   # HA area id -> Music Assistant player. Only these rooms can be grouped by voice;
   # the housemates' room speakers are left out on purpose.
@@ -25,6 +29,7 @@ AssistRooms:
   # HA area id -> Sonos local API host of the room speaker the satellite ducks.
   duck_hosts:
     bathroom: !secret bathroom_sonos_host
+    kitchen: !secret kitchen_sonos_host
 
   master_select: input_select.sonos_master_speaker
   radio: dr_podcasts://radio/p3
