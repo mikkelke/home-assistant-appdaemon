@@ -7,13 +7,14 @@ AssistRooms:
   satellites:
     assist_satellite.bathroom_bathroom_display_assist_satellite: bathroom
 
-  # Kiosk Satellite reports the whole voice turn, from listening through playback.
-  voice_sensors:
-    sensor.kitchen_tablet_voice_satellite: kitchen
-
-  # Binary playback sensor -> its own room.
-  answer_sensors:
-    binary_sensor.bathroom_bathroom_display_answer_playing: bathroom
+  # The tablet reports playback itself. The bathroom uses a dedicated playback sensor.
+  activity_sensors:
+    - entity: sensor.kitchen_tablet_voice_satellite
+      area: kitchen
+      states: [listening, processing, responding]
+    - entity: binary_sensor.bathroom_bathroom_display_answer_playing
+      area: bathroom
+      states: ["on"]
 
   # HA area id -> Music Assistant player. Only these rooms can be grouped by voice;
   # the housemates' room speakers are left out on purpose.

@@ -1,9 +1,9 @@
 """Room-local music controls for Assist satellites.
 
 satellites maps Assist satellite entities to HA areas for listening and processing.
-voice_sensors maps voice status sensors to areas and includes responding. answer_sensors
-maps binary playback sensors to areas. speakers maps areas to Music Assistant players;
-duck_hosts maps areas to the Sonos local API host. Each state change while a room is busy ducks its
+activity_sensors maps each additional sensor and its busy states to one area.
+speakers maps areas to Music Assistant players, and duck_hosts maps areas to the
+Sonos local API host. Each state change while a room is busy ducks its
 speaker through Sonos's own duck if Music Assistant says it is playing, which also
 catches music that starts mid-conversation, and renews a duck already held; Sonos lifts
 a duck itself after DUCK_MS. A held duck is lifted once its room has been quiet for
@@ -198,18 +198,15 @@ class AssistRooms(hass.Hass):
             entity: ((area,), ("listening", "processing"))
             for entity, area in self.args.get("satellites", {}).items()
         }
+        # Legacy unscoped answer sensors continue to apply to every configured duck room.
         self._activity.update({
-            entity: ((area,), ("listening", "processing", "responding"))
-            for entity, area in self.args.get("voice_sensors", {}).items()
+            entity: (tuple(self.duck_hosts), ("on",))
+            for entity in self.args.get("answer_sensors", [])
         })
-        answer_sensors = self.args.get("answer_sensors", {})
-        if isinstance(answer_sensors, list):
-            # Older configurations treated an unscoped answer as busy in every duck room.
-            self._activity.update({entity: (tuple(self.duck_hosts), ("on",))
-                                   for entity in answer_sensors})
-        else:
-            self._activity.update({entity: ((area,), ("on",))
-                                   for entity, area in answer_sensors.items()})
+        self._activity.update({
+            item["entity"]: ((item["area"],), tuple(item["states"]))
+            for item in self.args.get("activity_sensors", [])
+        })
         self._ducked = set()
         self._gen = {}
 

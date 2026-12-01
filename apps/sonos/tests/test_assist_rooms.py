@@ -431,8 +431,12 @@ class DuckGlue(AppTest):
             duck_hosts={"bathroom": HOST, "kitchen": kitchen_host},
             states={kitchen: state(), kitchen_voice: {"state": "idle"}},
             speakers={"bathroom": BATHROOM, "kitchen": kitchen},
-            answer_sensors={ANSWER: "bathroom"},
-            voice_sensors={kitchen_voice: "kitchen"},
+            answer_sensors=[],
+            activity_sensors=[
+                {"entity": ANSWER, "area": "bathroom", "states": ["on"]},
+                {"entity": kitchen_voice, "area": "kitchen",
+                 "states": ["listening", "processing", "responding"]},
+            ],
         )
         self.assertIn(kitchen_voice, [call.args[1] for call in app.listen_state.call_args_list])
 
