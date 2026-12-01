@@ -19,6 +19,9 @@ when grouped, otherwise pauses a playing speaker. assist_radio switches the firs
 room's existing group to radio by starting it on the coordinator. Its area_id may name
 several rooms (a list or a comma separated string). Any requested rooms outside the
 group join it RADIO_JOIN_S later.
+assist_music_everywhere carries the same room list as target_areas, with an optional
+origin area_id. It adds those rooms to a playing group or starts the default radio
+once and waits for playback before joining them.
 Group requests use GroupManager's custom events. Unknown areas warn and do nothing;
 satellites without a configured room speaker are ignored.
 
@@ -48,6 +51,8 @@ MOVE_GIVE_UP_S = 15
 SONOS_LOCAL_KEY = "123e4567-e89b-12d3-a456-426655440000"
 QUIET_S = 2
 RADIO_JOIN_S = 2
+MUSIC_START_POLL_S = 1
+MUSIC_START_GIVE_UP_S = 15
 # Sonos lifts a duck itself after this; every busy edge renews it.
 DUCK_MS = 60000
 
@@ -203,6 +208,7 @@ class AssistRooms(hass.Hass):
         })
         self._ducked = set()
         self._gen = {}
+        self._music_start_generation = 0
 
         self._seen = {entity: self.get_state(entity) for entity in self._activity}
         for entity in self._activity:
@@ -210,14 +216,16 @@ class AssistRooms(hass.Hass):
         for event in ("assist_music_here", "assist_music_leave", "assist_radio"):
             self.listen_event(self._on_intent, event)
         self.listen_event(self._on_group_intent, "assist_music_group")
+        self.listen_event(self._on_music_everywhere, "assist_music_everywhere")
 
     def _read(self, entity):
         state = self.get_state(entity, attribute="all")
         return state if isinstance(state, dict) else {}
 
-    def _radio_group(self, speaker):
+    def _radio_group(self, speaker, states=None):
         """Use the coordinator's group list, as the dashboard does."""
-        states = self.get_state("media_player") or {}
+        if states is None:
+            states = self.get_state("media_player") or {}
         for candidate in self.sonos:
             raw = _attributes(states.get(candidate)).get("group_members")
             if not isinstance(raw, list):
@@ -290,6 +298,54 @@ class AssistRooms(hass.Hass):
         master_state = self._read(master) if isinstance(master, str) and master.startswith("media_player.") else {}
         self._run_actions(area, intent_actions(event_name, speaker, self._read(speaker),
                                               master, master_state, self.radio))
+
+    def _on_music_everywhere(self, event_name, data, kwargs):
+        area = data.get("area_id")
+        targets = self._group_speakers(data.get("target_areas"), event_name)
+        if not targets:
+            self.log(f"{event_name}: no target speakers", level="WARNING")
+            return
+        self._music_start_generation += 1
+        origin = self.speakers.get(area) if isinstance(area, str) else None
+        master = self.get_state(self.master_select, attribute="master_entity_id")
+        preferred = [speaker for speaker in (origin, master) if speaker in targets]
+        states = self.get_state("media_player") or {}
+        groups = [self._radio_group(speaker, states)
+                  for speaker in dict.fromkeys(preferred + targets)]
+
+        for leader, members in groups:
+            if _playing(states.get(leader)):
+                self._join_music_targets(leader, members, targets)
+                return
+
+        # A fresh radio start must stay inside the explicitly requested rooms.
+        source = next((leader for leader, members in groups
+                       if all(member in targets for member in members)
+                       and states.get(leader, {}).get("state") in ("idle", "paused", "off")), None)
+        if source is None:
+            self.log(f"{event_name}: no in-scope speaker group to start radio", level="WARNING")
+            return
+        self._run_actions("music everywhere", [_play_radio(source, self.radio)])
+        self.run_in(self._join_started_music, MUSIC_START_POLL_S, source=source,
+                    targets=targets, generation=self._music_start_generation,
+                    waited=MUSIC_START_POLL_S)
+
+    def _join_started_music(self, kwargs):
+        if kwargs["generation"] != self._music_start_generation:
+            return
+        states = self.get_state("media_player") or {}
+        leader, members = self._radio_group(kwargs["source"], states)
+        if leader in kwargs["targets"] and _playing(states.get(leader)):
+            self._join_music_targets(leader, members, kwargs["targets"])
+        elif kwargs["waited"] < MUSIC_START_GIVE_UP_S:
+            self.run_in(self._join_started_music, MUSIC_START_POLL_S,
+                        **dict(kwargs, waited=kwargs["waited"] + MUSIC_START_POLL_S))
+        else:
+            self.log("assist_music_everywhere: radio did not become visible", level="WARNING")
+
+    def _join_music_targets(self, leader, members, targets):
+        self._run_actions("music everywhere", [_join(leader, speaker) for speaker in targets
+                                               if speaker != leader and speaker not in members])
 
     def _group_speakers(self, areas, event_name="assist_music_group"):
         if isinstance(areas, str):
