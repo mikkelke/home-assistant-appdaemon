@@ -274,11 +274,16 @@ class AssistRooms(hass.Hass):
                 return candidate, members
         return speaker, [speaker]
 
-    def _oldest_playing_group(self, origin, states):
+    def _oldest_playing_group(self, origin, states, groups=None):
         speakers = set(self.speakers.values())
-        groups = dict(self._radio_group(speaker, states) for speaker in speakers)
+        if groups is None:
+            groups = {
+                leader: members for speaker in speakers
+                for leader, members in (self._radio_group(speaker, states),)
+                if leader in speakers
+            }
         playing = [(leader, members) for leader, members in groups.items()
-                   if leader in speakers and _playing(states.get(leader))
+                   if _playing(states.get(leader))
                    and not _plays_tv_audio(states.get(leader))]
         if not playing:
             return None
@@ -351,6 +356,8 @@ class AssistRooms(hass.Hass):
         speaker = self.speakers.get(area) if isinstance(area, str) else None
         if not speaker:
             self.log(f"{event_name}: no speaker configured for area {area!r}", level="WARNING")
+            if event_name == "assist_music_here" and (request := data.get("request")):
+                self.fire_event("assist_music_here_result", request=request, status="unknown_room")
             return
         if event_name == "assist_music_here":
             states = self.get_state("media_player") or {}
@@ -379,12 +386,10 @@ class AssistRooms(hass.Hass):
         groups = [self._radio_group(speaker, states)
                   for speaker in dict.fromkeys(preferred + targets)]
 
-        for leader, members in groups:
-            if _playing(states.get(leader)):
-                self._join_music_targets(leader, members, targets)
-                return
-
-        if playing_group := self._oldest_playing_group(origin, states):
+        playing_group = self._oldest_playing_group(origin, states, dict(groups))
+        if playing_group is None:
+            playing_group = self._oldest_playing_group(origin, states)
+        if playing_group:
             leader, members = playing_group
             self._join_music_targets(leader, members, targets)
             return

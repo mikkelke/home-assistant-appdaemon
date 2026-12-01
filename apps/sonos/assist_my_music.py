@@ -240,7 +240,9 @@ class AssistMyMusic(hass.Hass):
 
     def initialize(self):
         self.satellites = self.args.get("satellites", {})
-        self.personal_satellites = {**self.satellites, **self.args.get("personal_satellites", {})}
+        self.personal_satellites = dict(self.satellites)
+        if kitchen_satellite := self.args.get("kitchen_satellite"):
+            self.personal_satellites[kitchen_satellite] = "kitchen"
         self.speakers = self.args.get("speakers", {})
         self.sonos = list(self.args.get("sonos", []))
         self.accounts = dict(self.args.get("accounts", {}))

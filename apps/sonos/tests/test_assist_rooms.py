@@ -398,6 +398,23 @@ class MusicEverywhere(AppTest):
         app.call_service.assert_not_called()
         app.run_in.assert_not_called()
 
+    def test_shared_request_prefers_earliest_music_in_scope_and_ignores_tv(self):
+        app = make_app(speakers={"bathroom": BATHROOM, "bedroom": BEDROOM,
+                                 "kitchen": KITCHEN, "guest_bathroom": GUEST_BATHROOM},
+                       states={
+                           BATHROOM: dict(state(), last_changed="2026-10-01T08:20:00Z"),
+                           BEDROOM: dict({"state": "playing", "attributes": {"source": "TV"}}, last_changed="2026-10-01T07:00:00Z"),
+                           KITCHEN: dict(state(), last_changed="2026-10-01T08:00:00Z"),
+                           GUEST_BATHROOM: state("idle"),
+                       })
+        self.request(app, targets=("bathroom", "bedroom", "kitchen", "guest_bathroom"))
+        self.assertEqual(app.fire_event.call_args_list, [
+            call("request_sonos_group_join", master_entity_id=KITCHEN, slave_entity_id=BATHROOM),
+            call("request_sonos_group_join", master_entity_id=KITCHEN, slave_entity_id=BEDROOM),
+            call("request_sonos_group_join", master_entity_id=KITCHEN, slave_entity_id=GUEST_BATHROOM),
+        ])
+        app.call_service.assert_not_called()
+
     def test_explicit_join_only_never_resumes_or_starts_radio(self):
         app = make_app(states={BATHROOM: state("paused"), BEDROOM: state("idle")})
         self.request(app, targets=("bathroom", "bedroom"), join_only=True)
