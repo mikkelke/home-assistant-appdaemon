@@ -1,7 +1,7 @@
 """HouseUpcoming - what is coming up in the house that only the server can know, for the dashboard's
 Now timeline: maintenance (the Rober2 parts, the appliances' run-based tasks, the drum clean and the
 hygiene run at their cheapest start, batteries by their replace-by day and
-offline devices, houseplants that need water, one-off tasks and the bedroom humidifier's tank
+offline devices, houseplants that need water, one-off tasks and the bedroom humidifier's refill and cleaning
 (upcoming_humidifier); admin only),
 rain, forecast or falling, while a terrace door is open (exploratory), and ice in the terrace ice bath.
 
@@ -25,8 +25,10 @@ tapped ones are closed by the house_upcoming_done event the dashboard fires for 
 {"row": <row id>}, and reopened by house_upcoming_undo; both reach the rows at once, and each is
 appended to house_upcoming_done_log.jsonl, which keeps every Done
 for working out the real interval of a task (the dryer's plinth filter is a log until it is known).
-The houseplants without a moisture sensor are tapped tasks counted in days (upcoming_plants), and the
-one-off tasks tapped tasks with a day on them (upcoming_once), with their anchors in the same state.
+The houseplants without a moisture sensor, the humidifier cleaning and one-off tasks are tapped
+calendar tasks, with their anchors in the same state. The humidifier's daily tank rinse appears while
+humidification has been observed in the last 24 hours. On startup the existing run log also supplies
+recent finished runs. Neither humidifier cleaning task sends a push.
 The toothbrush task keeps replacement dates in toothbrush_head_state.json. Only its linked HA
 account sees it on the dashboard and can mark it done or undo; its history stays on its own row.
 
@@ -156,6 +158,7 @@ class HouseUpcoming(hass.Hass):
                 self.toothbrush_cfg = None
         self.ice_cfg = ice.parse(a)
         self.humid_cfg = humid.parse(a)
+        self.humid_maintenance = humid.parse_maintenance(a, self.humid_cfg)
         self.inventory = maint.parse_inventory(a.get("batteries"))
         self.plants = plants.parse_plants(a.get("plants"))
         self.timed_plants = plants.parse_timed(a.get("plants"))
@@ -187,7 +190,13 @@ class HouseUpcoming(hass.Hass):
         self._anchors = runs.valid_anchors(
             saved.get("done"), self.run_tasks,
             [plants.anchor_key(plant) for plant in self.timed_plants.values()]
-            + [once.anchor_key(task) for task in self.once_tasks.values()])
+            + [once.anchor_key(task) for task in self.once_tasks.values()]
+            + (list(humid.TASKS) if self.humid_maintenance else []))
+        self._humid_last_used = maint.parse_iso(saved.get("humid_last_used"))
+        if self.humid_maintenance:
+            logged = humid.recent_logged_use(self.humid_maintenance["log"], self.get_now())
+            if logged and (self._humid_last_used is None or logged > self._humid_last_used):
+                self._humid_last_used = logged
         self._ice = ice.restore(saved.get("ice"))
         self._ice_retry_at = None
         self._ledger_files = {}
@@ -236,6 +245,8 @@ class HouseUpcoming(hass.Hass):
             sources.append(self.toothbrush_cfg["person"])
         if self.humid_cfg:
             sources.append(self.humid_cfg["entity"])
+        if self.humid_maintenance:
+            sources.append(self.humid_maintenance["activity"])
         if self.yale_operators:
             sources += [self.yale_lock, self.yale_operator]
             sources += [item["person"] for item in self.yale_operators.values()]
@@ -365,14 +376,17 @@ class HouseUpcoming(hass.Hass):
         self._evaluate(publish=True)
 
     def _calendar_item(self, row):
-        """(anchor key, what the log calls it, whether it is done for good) of the plant watered by the
-        calendar or the one-off task whose row id is `row`, None for any other id."""
+        """(anchor key, log label, whether already closed for good) for a tapped calendar task."""
         plant = plants.timed_by_row(row, self.timed_plants)
         if plant:
             return plants.anchor_key(plant), f"water the {plant['name']}", False
         job = once.by_row(row, self.once_tasks)
         if job:
             return once.anchor_key(job), job["title"], once.is_done(self._anchors.get(once.anchor_key(job)))
+        if self.humid_maintenance:
+            for key, title in humid.TASKS.items():
+                if row == f"maint:{key}" and key in self._anchors:
+                    return key, title, False
         return None
 
     def _head_action(self, data, undo):
@@ -519,6 +533,11 @@ class HouseUpcoming(hass.Hass):
         rows.extend(ice.rows(self._ice, self.ice_cfg, now))
         if self.humid_cfg:
             rows.extend(humid.rows(self.humid_cfg, self._state_of(self.humid_cfg["entity"])))
+        if self.humid_maintenance:
+            self._anchors = humid.seed(self._anchors, self.humid_maintenance, now)
+            self._humid_last_used = humid.observe(
+                self._humid_last_used, self._state_of(self.humid_maintenance["activity"]), now)
+            rows.extend(humid.cleaning_rows(self.humid_maintenance, self._anchors, self._humid_last_used, now))
         # Informative notes never enter maintenance push conditions.
         rows.extend(yale.rows(self._yale_notes, self.yale_operators))
 
@@ -869,7 +888,7 @@ class HouseUpcoming(hass.Hass):
         data = {"version": STATE_VERSION, "rober2": self._rober2, "rober2_rate": self._rober2_rate,
                 "batteries": self._batteries, "plants": self._plant_latches, "pushed": self._pushed,
                 "facts": self._facts, "content": self._content, "done": self._anchors, "yale": self._yale_notes,
-                "ice": self._ice}
+                "ice": self._ice, "humid_last_used": core.utc_iso(self._humid_last_used) if self._humid_last_used else None}
         text = json.dumps(data, sort_keys=True)
         if text == self._state_text:
             return

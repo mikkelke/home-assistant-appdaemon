@@ -7,7 +7,8 @@ docs in apps/appliances/docs cite): the dishwasher's Rengoring og vedligeholdels
 washer's pp. 15, 37-41 and 45-46, the dryer's pp. 11 and 40-45. The washer's drum clean adds the
 usual household care: the door seal, oxygen bleach rather than vinegar. The Rober2 guides are the
 Roborock Q8 Max routine for each part. The xBloom Studio guides are the usual care of its parts,
-provisional like their intervals until the xBloom manual is checked.
+provisional like their intervals until the xBloom manual is checked. The humidifier guides follow the
+SwitchBot Evaporative Humidifier manual's Care and Maintenance section.
 """
 
 from typing import NamedTuple
@@ -19,6 +20,26 @@ class Guide(NamedTuple):
 
 
 GUIDES = {
+    "humidifier:tank": Guide(
+        steps=(
+            "Switch off and unplug the humidifier. Lift out the water tank.",
+            "Empty it and rinse it with clean water.",
+            "Refill with fresh water if you plan to use the humidifier. Put the tank back in place.",
+        ),
+        warn="Never tip the humidifier to empty it.",
+    ),
+    "humidifier:monthly": Guide(
+        steps=(
+            "Switch off and unplug. Remove the tank and the side prefilter, then slide out the water tray.",
+            "Vacuum the prefilters or rinse them with clean water. Wipe the housing with a soft cloth.",
+            "Empty and rinse the tray with clean water. Leave the float assembled.",
+            "Take the wick out of its frame. Rinse the frame and wash the wick in clean or lukewarm water.",
+            "Refit the wick while it is moist and reassemble. Repeat wick cleaning when the filter light comes on, "
+            "after about 240 hours of use.",
+            "After cleaning the wick, hold Reset for 3 seconds or reset its usage time in the SwitchBot app.",
+        ),
+        warn="Never tip the unit to empty it. Do not brush or tumble-dry the wick.",
+    ),
     "dishwasher:hygiene": Guide(
         steps=(
             "Run the Intensive 75 C programme with a normal load of dishes. Heavily soiled pots and pans are ideal for it.",
