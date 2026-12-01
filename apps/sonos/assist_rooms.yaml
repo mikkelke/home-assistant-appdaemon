@@ -30,7 +30,7 @@ AssistRooms:
   # HA area id -> Sonos local API host of the room speaker the satellite ducks.
   duck_hosts:
     bathroom: !secret bathroom_sonos_host
-    kitchen: !secret kitchen_sonos_host
+    kitchen: !include /conf/kitchen-sonos-host.yaml
 
   master_select: input_select.sonos_master_speaker
   radio: dr_podcasts://radio/p3
