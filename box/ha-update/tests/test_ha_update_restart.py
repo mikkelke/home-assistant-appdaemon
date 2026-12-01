@@ -14,10 +14,18 @@ LOADER.exec_module(hur)
 AT = dt.datetime(2026, 11, 25, 10, 0, tzinfo=hur.CPH)
 HOME = {"state": "0", "last_changed": "2026-11-25T08:30:00+00:00",
         "attributes": {"latitude": 55.6681, "longitude": 12.53468}}
+FITNESS = {"state": "0", "attributes": {"latitude": 55.66865, "longitude": 12.53468,
+                                         "radius": 25, "passive": False}}
 
 
 def fix(lat, lon, accuracy=10):
     return {"attributes": {"latitude": lat, "longitude": lon, "gps_accuracy": accuracy}}
+
+
+def fitness_fix(accuracy=10, age=dt.timedelta(minutes=1), offset=0):
+    attrs = FITNESS["attributes"]
+    return {**fix(attrs["latitude"] + offset, attrs["longitude"], accuracy),
+            "last_updated": (AT - age).isoformat()}
 
 
 def parcel(status, start=None, end=None):
@@ -62,6 +70,54 @@ class GpsGate(unittest.TestCase):
 
     def test_any_near_tracker_blocks(self):
         self.assertFalse(hur.gps_gate(HOME, {"Kristine": fix(55.3653, 10.4268), "Mikkel": fix(55.669, 12.535)})[0])
+
+    def test_fitness_passes_for_recent_precise_fix(self):
+        trackers = {"Kristine": fitness_fix(accuracy=9, age=dt.timedelta(minutes=15)),
+                    "Mikkel": fitness_fix(accuracy=42, offset=0.00035)}
+        ok, text = hur.gps_gate(HOME, trackers, FITNESS, AT)
+        self.assertTrue(ok)
+        self.assertIn("Kristine Fitness", text)
+        self.assertIn("Mikkel Fitness", text)
+
+    def test_fitness_blocks_if_accuracy_circle_reaches_home(self):
+        # The circle intersects Fitness but also reaches within 25 m of home.
+        tracker = fitness_fix(accuracy=30, offset=-0.0001)
+        self.assertFalse(hur.gps_gate(HOME, {"Mikkel": tracker}, FITNESS, AT)[0])
+
+    def test_fitness_requires_each_near_tracker_to_pass(self):
+        trackers = {"Kristine": fitness_fix(), "Mikkel": fix(55.6681, 12.53468)}
+        ok, text = hur.gps_gate(HOME, trackers, FITNESS, AT)
+        self.assertFalse(ok)
+        self.assertIn("Kristine Fitness", text)
+        self.assertIn("Mikkel 0.0 km (+-10 m) BLOCK", text)
+
+    def test_fitness_blocks_old_future_or_nonmatching_fix(self):
+        cases = (
+            fitness_fix(age=dt.timedelta(minutes=15, seconds=1)),
+            fitness_fix(age=dt.timedelta(seconds=-1)),
+            fitness_fix(accuracy=51),
+            fitness_fix(offset=0.00035),
+            fitness_fix(accuracy=None),
+            fitness_fix(accuracy=0),
+            fitness_fix(accuracy="invalid"),
+            fitness_fix(accuracy=float("nan")),
+            fitness_fix(accuracy=float("inf")),
+        )
+        for tracker in cases:
+            with self.subTest(tracker=tracker):
+                self.assertFalse(hur.gps_gate(HOME, {"Mikkel": tracker}, FITNESS, AT)[0])
+
+    def test_fitness_requires_an_active_zone_with_valid_attributes(self):
+        invalid_zones = (
+            None,
+            {"state": "unavailable", "attributes": FITNESS["attributes"]},
+            {**FITNESS, "attributes": {**FITNESS["attributes"], "passive": True}},
+            {**FITNESS, "attributes": {**FITNESS["attributes"], "radius": None}},
+            {**FITNESS, "attributes": {**FITNESS["attributes"], "latitude": float("nan")}},
+        )
+        for zone in invalid_zones:
+            with self.subTest(zone=zone):
+                self.assertFalse(hur.gps_gate(HOME, {"Mikkel": fitness_fix()}, zone, AT)[0])
 
 
 class DeliveryGate(unittest.TestCase):

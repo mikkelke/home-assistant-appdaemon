@@ -8,7 +8,7 @@ and arms a run:
 
 The timer runs `ha-update-restart run` every 5 minutes. It does nothing unless a run is
 armed and every gate holds: zone.home 0 for at least EMPTY_FOR,
-every resident GPS fix farther than NEAR_M from home, and no parcel out for delivery or due
+every resident GPS fix far from home or matching Fitness, and no parcel out for delivery or due
 within DELIVERY_SOON (a restart takes arrival auto-unlock and the intercom down for minutes).
 Then it checks the configuration, backs up .storage and the compose file, stops HA with a
 long grace period, recreates the container once and verifies:
@@ -56,6 +56,10 @@ CONTAINER = "homeassistant"
 TOKEN_CONTAINER = "ha-mcp"
 EMPTY_FOR = dt.timedelta(minutes=10)
 NEAR_M = 1500
+FITNESS_ZONE = "zone.fitness"
+FITNESS_FIX_MAX_AGE = dt.timedelta(minutes=15)
+FITNESS_MAX_ACCURACY_M = 50
+FITNESS_HOME_CLEARANCE_M = 25
 DELIVERY_SOON = dt.timedelta(minutes=60)
 PARCELS = "sensor.parcel_aggregator_incoming_parcels"
 # GPS trackers of the residents (not the Wi-Fi ones person.* uses); one without a fix is skipped until it reports.
@@ -80,11 +84,11 @@ ROUTES = [("ha.me2go.dk", "http"), ("ma.me2go.dk", "http"), ("rethink.lan", "htt
           ("rtr02-dkcph.edge.visotia.com", "tls")]
 
 PROBE = r'''
-import asyncio, json, os, sys
+import asyncio, json, sys
 import aiohttp
 
 URL = "http://127.0.0.1:8123"
-TOKEN = os.environ["HA_TOKEN"]
+TOKEN = sys.stdin.read()
 H = {"Authorization": "Bearer " + TOKEN}
 
 async def main(what):
@@ -128,8 +132,8 @@ def now():
     return dt.datetime.now(CPH)
 
 
-def sh(*cmd, check=True, timeout=300):
-    return subprocess.run(cmd, capture_output=True, text=True, check=check, timeout=timeout)
+def sh(*cmd, check=True, timeout=300, input=None):
+    return subprocess.run(cmd, capture_output=True, text=True, check=check, timeout=timeout, input=input)
 
 
 def token():
@@ -137,8 +141,8 @@ def token():
 
 
 def probe(what):
-    r = sh("docker", "exec", "-i", "-e", "HA_TOKEN=" + token(), CONTAINER, "python3", "-c", PROBE,
-           json.dumps(what), timeout=180)
+    r = sh("docker", "exec", "-i", CONTAINER, "python3", "-c", PROBE, json.dumps(what),
+           timeout=180, input=token())
     return json.loads(r.stdout)
 
 
@@ -168,9 +172,32 @@ def empty_gate(zone, at):
     return True, f"empty since {since.astimezone(CPH):%H:%M} ok"
 
 
-def gps_gate(zone, trackers):
-    """Every GPS fix must be farther than NEAR_M from home by more than its accuracy. A tracker without a fix
-    (no permission yet) is skipped; any fix counts whatever its age, since iOS only reports after a move."""
+def fitness_matches_fix(zone, tracker, at, home_distance):
+    """Require a recent fix whose accuracy circle intersects Fitness and stays clear of home."""
+    zone = zone or {}
+    attrs = zone.get("attributes") or {}
+    if zone.get("state") in (None, "unknown", "unavailable") or attrs.get("passive") is not False:
+        return False
+    fix = tracker["attributes"]
+    lat, lon, radius = (attrs.get(key) for key in ("latitude", "longitude", "radius"))
+    fix_lat, fix_lon, accuracy = (fix.get(key) for key in ("latitude", "longitude", "gps_accuracy"))
+    bounds = ((lat, 90), (lon, 180), (fix_lat, 90), (fix_lon, 180))
+    if not all(type(value) in (int, float) and abs(value) <= limit for value, limit in bounds):
+        return False
+    if not (type(radius) in (int, float) and math.isfinite(radius) and radius > 0
+            and type(accuracy) in (int, float) and 0 < accuracy <= FITNESS_MAX_ACCURACY_M):
+        return False
+    if home_distance - accuracy <= FITNESS_HOME_CLEARANCE_M:
+        return False
+    try:
+        age = at - parse_ts(tracker["last_updated"])
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return False
+    return dt.timedelta() <= age <= FITNESS_FIX_MAX_AGE and distance_m(lat, lon, fix_lat, fix_lon) <= radius + accuracy
+
+
+def gps_gate(zone, trackers, fitness=None, at=None):
+    """Allow distant fixes of any age and recent GPS evidence of Fitness. Skip trackers without a fix."""
     attrs = (zone or {}).get("attributes", {})
     if attrs.get("latitude") is None:
         return False, "gps: zone.home has no position BLOCK"
@@ -181,9 +208,16 @@ def gps_gate(zone, trackers):
             parts.append(f"{name} no fix")
             continue
         d = distance_m(attrs["latitude"], attrs["longitude"], a["latitude"], a["longitude"])
-        accuracy = float(a.get("gps_accuracy") or 0)
+        try:
+            accuracy = float(a.get("gps_accuracy") or 0)
+        except (TypeError, ValueError):
+            ok = False
+            parts.append(f"{name} invalid GPS accuracy BLOCK")
+            continue
         if d - accuracy > NEAR_M:
             parts.append(f"{name} {d / 1000:.1f} km ok")
+        elif fitness and fitness_matches_fix(fitness, state, at, d):
+            parts.append(f"{name} Fitness (+-{accuracy:.0f} m) ok")
         else:
             ok = False
             parts.append(f"{name} {d / 1000:.1f} km (+-{accuracy:.0f} m) BLOCK")
@@ -216,9 +250,9 @@ def delivery_gate(incoming, at):
 
 def gates(at):
     """(ok, verdicts) of every condition a restart needs."""
-    st = probe({"states": ["zone.home", PARCELS, *GPS_TRACKERS.values()]})["states"]
+    st = probe({"states": ["zone.home", FITNESS_ZONE, PARCELS, *GPS_TRACKERS.values()]})["states"]
     checks = [empty_gate(st["zone.home"], at),
-              gps_gate(st["zone.home"], {n: st[e] for n, e in GPS_TRACKERS.items()}),
+              gps_gate(st["zone.home"], {n: st[e] for n, e in GPS_TRACKERS.items()}, st[FITNESS_ZONE], at),
               delivery_gate(st[PARCELS], at)]
     return all(ok for ok, _ in checks), [v for _, v in checks]
 
