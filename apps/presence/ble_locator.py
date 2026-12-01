@@ -3,13 +3,18 @@ BleLocator - MEASUREMENT ONLY: which room is a tracked Bluetooth device in, from
 hears of it, by the model scripts/ble_locator_train.py fits on the beacon stuck on Rober2. Per device
 it publishes sensor.<name>_ble_room and logs the answer next to Bermuda's own area, to judge the
 model before anything relies on it. Nothing consumes these sensors yet, and the app decides nothing
-and sends no notification.
+and sends no notification. It also publishes live, approximate nearest-phone indicators for fixed
+screen locations from that same Bermuda dump.
 
 TICK. Every interval_s the app calls bermuda.dump_devices once for all devices (the addresses
 separated by spaces, which is how the service reads them), cut off after CALL_TIMEOUT_S. A tick that
 finds the previous one still running is skipped. A dump that fails, times out or holds none of the
-devices skips the tick: nothing is published or logged and no state changes. A device missing from a
-dump that holds others has no readings that tick, warned about once until it is back.
+devices skips the room estimates and logs and clears the fixed-screen estimates. A device missing
+from a dump that holds others has no readings that tick, warned about once until it is back.
+
+SCREEN ESTIMATES. Each fixed display uses its own scanner and the same near signal and margin rule.
+The freshest samples must agree with the recent medians and a competing phone can veto a close
+candidate immediately. No phone addresses, scores or person assignments leave the indicator.
 
 READINGS. A device's fresh readings are its adverts from scanners the model file lists whose stamp is
 0 to fresh_s seconds old on HA's time.monotonic() clock (HA and AppDaemon share the host, so it is
@@ -66,8 +71,10 @@ import json
 import math
 import os
 import time
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
+from statistics import median
 
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 
@@ -78,6 +85,11 @@ WRITE_EVERY_S = 60
 DAY_S = 86400
 RAW_MAX_AGE_S = 30
 RAW_REF_POWER_DB, RAW_DB_PER_DECADE, RAW_FLOOR_DB = -55.0, 30.0, -100.0
+SCREEN_FRESH_S = 6
+SCREEN_WINDOW_S = 16
+SCREEN_MIN_PACKETS = 3
+SCREEN_MARGIN_DB = 8.0
+UNKNOWN = "unknown"
 CONSTANTS = ("ref_power_db", "db_per_decade", "floor_db", "unseen_mean_db", "unseen_sd_db", "p_stay",
              "p_stay_step_s", "emission_power", "emission_floor")
 
@@ -223,10 +235,7 @@ def readings_from(device, model, now, fresh_s):
     return {scanner: model.to_db(metres) for scanner, (_, metres) in newest.items()}
 
 
-def raw_readings(device, now, max_age_s):
-    """{scanner address: dB to the nearest 0.5} of a device's readings from every scanner in its adverts. `now`
-    is the monotonic clock. Each scanner counts by its newest advert that is 0 to max_age_s seconds old and
-    carries a distance above zero."""
+def _newest_scanner_readings(device, now, max_age_s):
     newest = {}
     for advert in (device.get("adverts") or {}).values() if device else ():
         if not isinstance(advert, dict):
@@ -237,8 +246,56 @@ def raw_readings(device, now, max_age_s):
             continue
         if 0 <= now - stamp <= max_age_s and stamp > newest.get(scanner, (-math.inf, 0))[0]:
             newest[scanner] = (stamp, metres)
-    return {scanner: round(max(RAW_REF_POWER_DB - RAW_DB_PER_DECADE * math.log10(metres), RAW_FLOOR_DB) * 2) / 2
-            for scanner, (_, metres) in newest.items()}
+    return newest
+
+
+def _raw_db(metres):
+    return round(max(RAW_REF_POWER_DB - RAW_DB_PER_DECADE * math.log10(metres), RAW_FLOOR_DB) * 2) / 2
+
+
+def raw_readings(device, now, max_age_s):
+    """{scanner address: dB to the nearest 0.5} using each scanner's newest valid advert."""
+    return {scanner: _raw_db(metres)
+            for scanner, (_, metres) in _newest_scanner_readings(device, now, max_age_s).items()}
+
+
+class ScreenAnchor:
+    """Short, independent packet history and one estimate for a fixed scanner location."""
+
+    def __init__(self, spec):
+        self.entity = spec["entity_id"]
+        self.scanner = spec["scanner"].lower()
+        self.label = spec["label"]
+        self.near_db = _finite(spec["near_db"], "screen near_db")
+        self.packets = defaultdict(dict)
+        self.published = None
+
+    def choose(self, readings, now):
+        for person, stamps in self.packets.items():
+            self.packets[person] = {t: db for t, db in stamps.items() if now - t <= SCREEN_WINDOW_S}
+        for person, by_scanner in readings.items():
+            if reading := by_scanner.get(self.scanner):
+                stamp, metres = reading
+                self.packets[person][stamp] = _raw_db(metres)
+
+        # Even a phone with too few packets can veto a candidate if a fresh signal is close.
+        scores = []
+        for person, stamps in self.packets.items():
+            if stamps:
+                latest = max(stamps)
+                if now - latest <= SCREEN_FRESH_S:
+                    scores.append((median(stamps.values()), person, len(stamps), stamps[latest]))
+        if not scores:
+            return UNKNOWN
+        scores.sort(reverse=True)
+        score, person, count, latest_db = scores[0]
+        confidence_floor = min(score, latest_db)
+        if count < SCREEN_MIN_PACKETS or confidence_floor < self.near_db:
+            return UNKNOWN
+        if any(confidence_floor - max(other_score, other_latest) < SCREEN_MARGIN_DB
+               for other_score, _, _, other_latest in scores[1:]):
+            return UNKNOWN
+        return person
 
 
 def append_lines(path, lines):
@@ -250,8 +307,9 @@ def append_lines(path, lines):
 class Track:
     """What the app keeps per device."""
 
-    def __init__(self, name, address, area_entity):
+    def __init__(self, name, address, area_entity, screen_person=None):
         self.name, self.address, self.area_entity = name, address, area_entity
+        self.screen_person = screen_person
         self.entity = f"sensor.{name}_ble_room"
         self.rooms = self.belief = self.belief_at = None
         self.room = self.logged_at = self.model_room = None
@@ -279,11 +337,13 @@ class BleLocator(hass.Hass):
         if not listed or not all(isinstance(d, dict) and d.get("name") and d.get("address") and d.get("bermuda_area")
                                  for d in listed):
             raise ValueError("BleLocator: devices must list at least one {name, address, bermuda_area}")
-        self._tracks = [Track(str(d["name"]), str(d["address"]).lower(), str(d["bermuda_area"])) for d in listed]
+        self._tracks = [Track(str(d["name"]), str(d["address"]).lower(), str(d["bermuda_area"]),
+                              d.get("screen_person")) for d in listed]
         if (len({t.address for t in self._tracks}) != len(self._tracks)
                 or len({t.name for t in self._tracks}) != len(self._tracks)):
             raise ValueError("BleLocator: every device needs its own name and address")
         self._addresses = " ".join(track.address for track in self._tracks)
+        self._screen_anchors = [ScreenAnchor(spec) for spec in (a.get("screen_anchors") or ())]
 
         self._model, self._model_stamp, self._active = None, None, None
         self._problems, self._missing = {}, set()
@@ -311,9 +371,10 @@ class BleLocator(hass.Hass):
         try:
             await self._refresh_model()
             devices = await self._dump()
+            now, epoch = self._monotonic(), self._epoch()
+            await self._publish_screens(devices, now)
             if devices is None:
                 return
-            now, epoch = self._monotonic(), self._epoch()
             self._check_model(epoch)
             lines = []
             for track in self._tracks:
@@ -344,6 +405,32 @@ class BleLocator(hass.Hass):
             self._recovered("tick", "ticks run again")
         finally:
             self._busy = False
+
+    async def _publish_screens(self, devices, now):
+        if not self._screen_anchors:
+            return
+        readings = {}
+        if devices is not None:
+            readings = {
+                track.screen_person: _newest_scanner_readings(devices.get(track.address), now, SCREEN_FRESH_S)
+                for track in self._tracks if track.screen_person
+            }
+        for anchor in self._screen_anchors:
+            if devices is None:
+                anchor.packets.clear()
+                person = UNKNOWN
+            else:
+                person = anchor.choose(readings, now)
+            if person == anchor.published:
+                continue
+            attributes = {"friendly_name": anchor.label, "source": "bluetooth_proximity_estimate"}
+            try:
+                await self.set_state(anchor.entity, state=person, attributes=attributes, replace=True)
+            except Exception as e:
+                self._problem(anchor.entity, f"could not publish {anchor.entity}: {e!a}")
+            else:
+                self._recovered(anchor.entity, f"publishing {anchor.entity} again")
+                anchor.published = person
 
     async def _dump(self):
         try:

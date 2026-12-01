@@ -28,12 +28,20 @@ BleLocator:
   # log_file: /conf/apps/presence/ble_locator_log.jsonl
   # readings_file: /conf/apps/presence/ble_locator_readings.jsonl
 
+  # Fixed-location display estimates only. The kitchen scanner measures the wall mount.
+  # The initial threshold is conservative pending equal-position tests of each phone.
+  screen_anchors:
+    - {entity_id: sensor.kitchen_tablet_nearest_person, scanner: "9c:cc:01:33:d8:d6",
+       label: "Nearest person at kitchen tablet mount (estimate)", near_db: -72}
+    - {entity_id: sensor.bathroom_display_nearest_person, scanner: "10:51:db:8e:da:8a",
+       label: "Nearest person at bathroom display (estimate)", near_db: -72}
+
   # name: the sensor is sensor.<name>_ble_room. address: what bermuda.dump_devices lists the device
   # under. bermuda_area: the device's Bermuda area sensor, the answer whenever the model gives none.
   # The beacon on Rober2 is the regression check: its room against sensor.rober2_current_room while
   # the robot cleans.
   devices:
-    - {name: mikkel, address: "d6462f88944242db9e31bdff598edc25_100_40004", bermuda_area: sensor.bermuda_d6462f88944242db9e31bdff598edc25_100_40004_area}
-    - {name: claudia, address: "89f35c9874aed44c554015fe6eaa3545", bermuda_area: sensor.claudias_iphone_ble_area}
-    - {name: kristine, address: "9dcbf915fd5fc9402c7e0d0001174ad6", bermuda_area: sensor.kristines_iphone_ble_area}
+    - {name: mikkel, screen_person: Mikkel, address: "d6462f88944242db9e31bdff598edc25_100_40004", bermuda_area: sensor.bermuda_d6462f88944242db9e31bdff598edc25_100_40004_area}
+    - {name: claudia, screen_person: Claudia, address: "89f35c9874aed44c554015fe6eaa3545", bermuda_area: sensor.claudias_iphone_ble_area}
+    - {name: kristine, screen_person: Kristine, address: "9dcbf915fd5fc9402c7e0d0001174ad6", bermuda_area: sensor.kristines_iphone_ble_area}
     - {name: rober2_beacon, address: "7c:d9:f4:14:23:77", bermuda_area: sensor.mp1_142377_area}

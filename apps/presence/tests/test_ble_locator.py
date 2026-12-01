@@ -972,6 +972,67 @@ class ReadingsLog(unittest.TestCase):
         self.assertIn((bl.append_lines, app.readings_file), calls)
 
 
+class ScreenProximity(unittest.TestCase):
+    KITCHEN = "sensor.kitchen_tablet_nearest_person"
+    BATHROOM = "sensor.bathroom_display_nearest_person"
+
+    def app(self):
+        return make_app(
+            args={"screen_anchors": [
+                {"entity_id": self.KITCHEN, "scanner": S1, "label": "Kitchen mount estimate", "near_db": -72},
+                {"entity_id": self.BATHROOM, "scanner": S2, "label": "Bathroom estimate", "near_db": -72},
+            ]},
+            devices=(dict(ANNA, screen_person="Anna"), dict(BEN, screen_person="Ben")),
+            world={ANNA["address"]: {S1: -63, S2: -83}, BEN["address"]: {S1: -83, S2: -63}},
+        )
+
+    def states(self, app, entity):
+        return [p["state"] for p in app.published if p["entity"] == entity]
+
+    def test_both_anchors_use_their_own_scanner_without_extra_dumps_or_unchanged_writes(self):
+        app = self.app()
+        ticks(app, 5, 5)
+        self.assertEqual(self.states(app, self.KITCHEN), ["unknown", "Anna"])
+        self.assertEqual(self.states(app, self.BATHROOM), ["unknown", "Ben"])
+        self.assertEqual(len(app.service_calls), 5)
+        published = next(p for p in app.published if p["entity"] == self.KITCHEN)
+        self.assertEqual(published["attributes"], {"friendly_name": "Kitchen mount estimate",
+                                                   "source": "bluetooth_proximity_estimate"})
+
+    def test_a_close_second_phone_vetoes_immediately_and_does_not_choose_a_tie(self):
+        app = self.app()
+        ticks(app, 5, 3)
+        hear(app, {S1: -66}, BEN["address"])
+        ticks(app, 20, 3)
+        self.assertEqual(self.states(app, self.KITCHEN), ["unknown", "Anna", "unknown"])
+
+    def test_failed_dump_clears_the_answer_and_discards_previous_packets(self):
+        app = self.app()
+        ticks(app, 5, 3)
+        dump_ok = app.dump
+        app.dump = lambda: envelope({})
+        tick(app, 20)
+        app.dump = dump_ok
+        ticks(app, 25, 2)
+        self.assertEqual(self.states(app, self.KITCHEN), ["unknown", "Anna", "unknown"])
+        tick(app, 35)
+        self.assertEqual(self.states(app, self.KITCHEN), ["unknown", "Anna", "unknown", "Anna"])
+
+    def test_old_or_repeated_adverts_do_not_count_as_new_packets(self):
+        app = self.app()
+        seen = app.dump()
+        app.dump = lambda: seen
+        ticks(app, 0, 4)
+        self.assertEqual(self.states(app, self.KITCHEN), ["unknown"])
+
+    def test_old_name_clears_when_a_phone_goes_away(self):
+        app = self.app()
+        ticks(app, 5, 3)
+        hear(app, {}, ANNA["address"])
+        ticks(app, 20, 2)
+        self.assertEqual(self.states(app, self.KITCHEN), ["unknown", "Anna", "unknown"])
+
+
 class Setup(unittest.TestCase):
     def test_defaults_and_the_first_tick_one_interval_after_start(self):
         app = make_app()
