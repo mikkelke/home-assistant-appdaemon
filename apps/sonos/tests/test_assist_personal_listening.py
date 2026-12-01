@@ -66,6 +66,15 @@ class PersonalListeningTests(unittest.TestCase):
         ], [{"name": "Played"}])
         self.assertEqual([x["title"] for x in candidates], ["One", "Two", "Three"])
 
+    def test_late_event_cannot_start_playback(self):
+        self.app._play = Mock(side_effect=AssertionError)
+        self.app.fire_event = Mock()
+        fired = datetime.now(timezone.utc) - timedelta(seconds=28)
+        self.app._request(pl.REQUEST, {"request": "t", "action": "play", "language": "da",
+                                      "metadata": {"context": {"id": "current"}, "time_fired": fired.isoformat()}}, {})
+        self.app._play.assert_not_called()
+        self.assertEqual(self.app.fire_event.call_args.kwargs["result"]["status"], "unknown_listener")
+
     def test_followup_plays_the_suggested_episode_without_reranking(self):
         choice = {"show": "Title", "title": "Episode", "uri": "dr_podcasts://podcast_episode/1"}
         self.app.pending = {"bathroom": (choice, monotonic())}
@@ -74,7 +83,8 @@ class PersonalListeningTests(unittest.TestCase):
         self.app.fire_event = Mock()
         self.app._choose = Mock(side_effect=AssertionError)
         self.app._request(pl.REQUEST, {"request": "t", "action": "play_suggested", "language": "da",
-                                      "metadata": {"context": {"id": "current"}}}, {})
+                                      "metadata": {"context": {"id": "current"},
+                                                   "time_fired": datetime.now(timezone.utc).isoformat()}}, {})
         self.app._play.assert_called_once()
         self.assertIs(self.app._play.call_args.args[1], choice)
         self.assertEqual(self.app.fire_event.call_args.kwargs["result"]["status"], "playing")

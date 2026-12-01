@@ -44,15 +44,23 @@ class CatalogConnection(HTTPConnection):
         self.sock.connect(self.path)
 
 
+def utc_age(value, now):
+    try:
+        updated = datetime.fromisoformat(str(value))
+        return (now - updated).total_seconds()
+    except (ValueError, TypeError):
+        return None
+
+
 def recent_reading(state, now):
     if not isinstance(state, dict):
         return False
     try:
         reading = float(state["state"])
-        updated = datetime.fromisoformat(str(state.get("last_updated")))
-        return -115 <= reading <= 0 and 0 <= (now - updated).total_seconds() <= 20
     except (KeyError, ValueError, TypeError):
         return False
+    age = utc_age(state.get("last_updated"), now)
+    return -115 <= reading <= 0 and age is not None and 0 <= age <= 20
 
 
 def episode_key(episode):
@@ -125,7 +133,7 @@ class AssistPersonalListening(hass.Hass):
         played = pool.submit(self._ma, "music/recently_played_items", limit=50, media_types=["podcast_episode"])
         # Use the caller's words and public topic labels as catalog queries.
         # Keep the listening profile out of requests to media providers.
-        terms = list(dict.fromkeys([query[:100] if query.strip() else "", *interests[:3]]))
+        terms = list(dict.fromkeys([" ".join(query.split())[:80], *interests[:3]]))
         searches = [pool.submit(self._ma, "music/search", search_query=term,
                                 media_types=["podcast"], providers=["dr_podcasts"], limit=4)
                     for term in terms if term]
@@ -229,8 +237,12 @@ class AssistPersonalListening(hass.Hass):
                 speech = sentences[status][0 if lang == "da" else 1]
             self.fire_event(RESULT, request=request, result={"status": status, "speech": speech})
 
-        deadline = monotonic() + 24
-        context = (data.get("metadata") or {}).get("context") or {}
+        metadata = data.get("metadata") or {}
+        age = utc_age(metadata.get("time_fired"), datetime.now(timezone.utc))
+        if age is None or not -2 <= age < 24:
+            return reply("unknown_listener")
+        deadline = monotonic() + 24 - max(0, age)
+        context = metadata.get("context") or {}
         area = self._origin(context)
         speaker = self.voice.speakers.get(area)
         if not speaker or not self._mikkel(area):
