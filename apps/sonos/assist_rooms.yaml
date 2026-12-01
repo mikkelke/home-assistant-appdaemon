@@ -27,6 +27,18 @@ AssistRooms:
     guest_bathroom: media_player.guest_bathroom
     rooftop: media_player.rooftop
 
+  # Every Music Assistant Sonos player, in the dashboard's coordinator lookup order.
+  sonos:
+    - media_player.living_room
+    - media_player.kitchen
+    - media_player.dining_room
+    - media_player.bedroom
+    - media_player.bathroom
+    - media_player.guest_bathroom
+    - media_player.claudias_room
+    - media_player.kristines_room
+    - media_player.rooftop
+
   # HA area id -> Sonos local API host of the room speaker the satellite ducks.
   duck_hosts:
     bathroom: !secret bathroom_sonos_host

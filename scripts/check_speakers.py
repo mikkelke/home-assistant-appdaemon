@@ -11,7 +11,7 @@ Checked:
   - state_reset.yaml   speaker list + per-speaker default volumes
   - follow_me.yaml     player list (registry MA entities; extra zones allowed)
   - group_manager.yaml player list
-  - assist_rooms.yaml room speakers (registry Music Assistant entities)
+  - assist_rooms.yaml room speakers and full radio coordinator lookup list
   - family_room_volume_sync.yaml speakers (registry MA ids with <id>_2 twins) + tv_speaker
   - music_attribution.yaml raw_to_base_map pairs
   - ma_twin_watch.yaml pairs
@@ -85,6 +85,9 @@ def main():
     for area, speaker in (ar.get("speakers") or {}).items():
         check(speaker in ma,
               f"{ar_fname}: speaker {speaker} for {area} is not a registry Music Assistant entity")
+    ar_sonos = ar.get("sonos") or []
+    check(set(ar_sonos) == ma and len(ar_sonos) == len(ma),
+          f"{ar_fname}: sonos must list every Music Assistant speaker in the registry once")
 
     mm_fname = "apps/sonos/assist_my_music.yaml"
     mm = next(iter(load(mm_fname).values()))
@@ -155,10 +158,13 @@ def main():
     sp_ts = os.path.join(DASHBOARD, "src/config/speakers.ts")
     if os.path.exists(sp_ts):
         src = open(sp_ts).read()
-        ts_ids = set(re.findall(r"id:\s*'([^']+)'", src))
+        ts_sonos = re.findall(r"id:\s*'([^']+)'", src)
+        ts_ids = set(ts_sonos)
         check(ts_ids == ma,
               f"dashboard speakers.ts != registry: only-in-ts={sorted(ts_ids - ma)} "
               f"missing={sorted(ma - ts_ids)}")
+        check(ar_sonos == ts_sonos,
+              f"{ar_fname}: sonos order differs from dashboard speakers.ts")
 
     if errors:
         print("SPEAKER REGISTRY DRIFT:")

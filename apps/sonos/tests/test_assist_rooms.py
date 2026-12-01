@@ -30,6 +30,7 @@ BATHROOM = "media_player.bathroom"
 BEDROOM = "media_player.bedroom"
 KITCHEN = "media_player.kitchen"
 GUEST_BATHROOM = "media_player.guest_bathroom"
+CLAUDIAS_ROOM = "media_player.claudias_room"
 SATELLITE = "assist_satellite.bathroom_bathroom_display_assist_satellite"
 HALLWAY = "assist_satellite.hallway"
 ANSWER = "binary_sensor.bathroom_bathroom_display_answer_playing"
@@ -114,6 +115,9 @@ def make_app(duck_hosts=None, states=None, **app_args):
     app.states.update(states or {})
 
     def get_state(entity, attribute=None):
+        if entity == "media_player":
+            return {key: value for key, value in app.states.items()
+                    if key.startswith("media_player.")}
         full = app.states.get(entity, {})
         if attribute == "all":
             return full
@@ -197,14 +201,35 @@ class AssistRoomsGlue(AppTest):
             "request_sonos_group_join", master_entity_id=BEDROOM, slave_entity_id=BATHROOM)
         app.call_service.assert_not_called()
 
-    def test_kitchen_radio_switches_existing_group_on_its_coordinator(self):
-        app = make_app(speakers={"kitchen": KITCHEN})
+    def test_kitchen_radio_uses_coordinator_even_with_empty_or_stale_follower_list(self):
+        for follower_members in ([], [GUEST_BATHROOM, KITCHEN, BEDROOM]):
+            with self.subTest(follower_members=follower_members):
+                app = make_app(speakers={"kitchen": KITCHEN},
+                               sonos=[KITCHEN, GUEST_BATHROOM, CLAUDIAS_ROOM])
+                app.states[KITCHEN] = {"state": "playing", "attributes": {
+                    "group_members": follower_members, "source": "Spotify",
+                }}
+                app.states[CLAUDIAS_ROOM] = {"state": "playing", "attributes": {
+                    "group_members": [CLAUDIAS_ROOM, KITCHEN, BATHROOM],
+                }}
+                app._on_intent("assist_radio", {"area_id": "kitchen"}, {})
+                app.call_service.assert_called_once_with(
+                    "media_player/play_media", entity_id=CLAUDIAS_ROOM,
+                    media_content_id=RADIO, media_content_type="music")
+                app.fire_event.assert_not_called()
+                app.run_in.assert_not_called()
+
+    def test_kitchen_radio_plays_solo_if_claimed_coordinator_does_not_list_it(self):
+        app = make_app(speakers={"kitchen": KITCHEN}, sonos=[KITCHEN, GUEST_BATHROOM])
         app.states[KITCHEN] = {"state": "playing", "attributes": {
-            "group_members": [GUEST_BATHROOM, KITCHEN, BEDROOM], "source": "Spotify",
+            "group_members": [GUEST_BATHROOM, KITCHEN],
+        }}
+        app.states[GUEST_BATHROOM] = {"state": "playing", "attributes": {
+            "group_members": [GUEST_BATHROOM, BEDROOM],
         }}
         app._on_intent("assist_radio", {"area_id": "kitchen"}, {})
         app.call_service.assert_called_once_with(
-            "media_player/play_media", entity_id=GUEST_BATHROOM,
+            "media_player/play_media", entity_id=KITCHEN,
             media_content_id=RADIO, media_content_type="music")
         app.fire_event.assert_not_called()
         app.run_in.assert_not_called()
@@ -227,8 +252,9 @@ class MultiRoomRadio(AppTest):
                     "request_sonos_group_join", master_entity_id=BATHROOM, slave_entity_id=BEDROOM)
 
     def test_multi_room_radio_keeps_existing_group_and_adds_only_missing_rooms(self):
-        app = make_app(speakers={"kitchen": KITCHEN, "bathroom": BATHROOM, "bedroom": BEDROOM})
-        app.states[KITCHEN] = {"state": "playing", "attributes": {
+        app = make_app(speakers={"kitchen": KITCHEN, "bathroom": BATHROOM, "bedroom": BEDROOM,
+                                 "guest_bathroom": GUEST_BATHROOM})
+        app.states[GUEST_BATHROOM] = {"state": "playing", "attributes": {
             "group_members": [GUEST_BATHROOM, KITCHEN, BATHROOM],
         }}
         app._on_intent("assist_radio", {"area_id": ["kitchen", "bathroom", "bedroom"]}, {})

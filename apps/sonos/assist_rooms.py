@@ -3,7 +3,8 @@
 satellites maps Assist satellite entities to HA areas for listening and processing.
 activity_sensors maps each additional sensor and its busy states to one or more areas.
 speakers maps areas to Music Assistant players, and duck_hosts maps areas to the
-Sonos local API host. Each state change while a room is busy ducks its
+Sonos local API host. sonos lists all players that could coordinate a radio group.
+Each state change while a room is busy ducks its
 speaker through Sonos's own duck if Music Assistant says it is playing, which also
 catches music that starts mid-conversation, and renews a duck already held; Sonos lifts
 a duck itself after DUCK_MS. A held duck is lifted once its room has been quiet for
@@ -182,6 +183,7 @@ def move_leave_actions(sources, targets, states):
 class AssistRooms(hass.Hass):
     def initialize(self):
         self.speakers = self.args.get("speakers", {})
+        self.sonos = self.args.get("sonos", list(self.speakers.values()))
         self.duck_hosts = self.args.get("duck_hosts", {})
         self.master_select = self.args.get("master_select", "input_select.sonos_master_speaker")
         self.radio = self.args.get("radio", "dr_podcasts://radio/p3")
@@ -212,6 +214,18 @@ class AssistRooms(hass.Hass):
     def _read(self, entity):
         state = self.get_state(entity, attribute="all")
         return state if isinstance(state, dict) else {}
+
+    def _radio_group(self, speaker):
+        """Use the coordinator's group list, as the dashboard does."""
+        states = self.get_state("media_player") or {}
+        for candidate in self.sonos:
+            raw = _attributes(states.get(candidate)).get("group_members")
+            if not isinstance(raw, list):
+                continue
+            members = [member for member in raw if isinstance(member, str) and member]
+            if len(members) > 1 and members[0] == candidate and speaker in members:
+                return candidate, members
+        return speaker, [speaker]
 
     def _on_state(self, entity, attribute, old, new, kwargs):
         if old == new:
@@ -262,8 +276,7 @@ class AssistRooms(hass.Hass):
             if not speakers:
                 self.log(f"{event_name}: no speaker configured for area {area!r}", level="WARNING")
                 return
-            first = speakers[0]
-            leader, members = _group_of(first, self._read(first))
+            leader, members = self._radio_group(speakers[0])
             actions = [_play_radio(leader, self.radio)]
             actions.extend(dict(_join(leader, speaker), delay=RADIO_JOIN_S)
                            for speaker in speakers[1:] if speaker not in members)
