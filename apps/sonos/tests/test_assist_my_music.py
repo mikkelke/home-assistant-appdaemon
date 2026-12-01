@@ -7,6 +7,7 @@ import types
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -219,3 +220,134 @@ class SongRadioIdentity(unittest.TestCase):
         self.app._speaker_in.assert_called_once_with("bathroom", allow_room_owner=False)
         self.app.radio_contexts = {"sat": ("run", 0)}
         self.assertIsNone(self.app._radio_listener({"id": "run"}))
+
+
+class PersonalRoomMusic(unittest.TestCase):
+    def setUp(self):
+        self.app = object.__new__(mm.AssistMyMusic)
+        self.app.accounts = ACCOUNTS
+        self.app.speakers = {"bathroom": BATH, "kitchen": KITCHEN, "bedroom": "media_player.bedroom"}
+        self.app.sonos = list(self.app.speakers.values())
+        self.app.satellites = {"bath-sat": "bathroom"}
+        self.app.personal_satellites = {"bath-sat": "bathroom", "kitchen-sat": "kitchen"}
+        self.app.radio_contexts = {"bath-sat": ("bath-run", 90), "kitchen-sat": ("kitchen-run", 99)}
+        self.app.ble_areas = {"Kristine": "ble.kristine", "Mikkel": "ble.mikkel"}
+        self.app.identity = {"bathroom": {"entity": "display", "state": "mikkel", "person": "Mikkel"}}
+        self.app.owners = {"bathroom": "Mikkel"}
+        self.app.last = {}
+        self.app.recent_days = 7
+        self.app.personal_room_generation = {}
+        self.app.started_here = {}
+        self.app.fire_event = Mock()
+        self.app.call_service = Mock(return_value={"success": True})
+        self.app.run_in = Mock()
+        self.app.log = Mock()
+        self.states = {KITCHEN: speaker(), BATH: speaker(), ACCOUNTS["Kristine"]: account(),
+                       "ble.kristine": {"state": "Kitchen"}, "ble.mikkel": {"state": "Bedroom"},
+                       "person.mikkel": {"attributes": {"user_id": "mikkel-id"}},
+                       "person.kristine": {"attributes": {"user_id": "kristine-id"}}}
+        self.app.get_state = self.get_state
+        clock = patch.object(mm, "monotonic", return_value=100)
+        self.clock = clock.start()
+        self.addCleanup(clock.stop)
+
+    def get_state(self, entity, attribute=None):
+        if entity == "media_player":
+            return {key: value for key, value in self.states.items() if key.startswith("media_player.")}
+        state = self.states.get(entity, {})
+        if attribute == "all":
+            return state
+        if attribute:
+            return state.get("attributes", {}).get(attribute)
+        return state.get("state")
+
+    def request(self, area="kitchen", context=None, request="test"):
+        data = {"request": request, "area_id": area,
+                "metadata": {"context": {"id": "kitchen-run", "user_id": "mikkel-id"} if context is None else context}}
+        self.app._on_personal_room_music(mm.PERSONAL_ROOM_EVENT, data, {})
+
+    def run_scheduled(self):
+        callback, _delay = self.app.run_in.call_args.args
+        callback(self.app.run_in.call_args.kwargs)
+
+    def assert_status(self, status, request="test"):
+        self.app.fire_event.assert_called_with(mm.PERSONAL_ROOM_RESULT, request=request, status=status)
+
+    def test_device_account_does_not_override_present_listener_or_pause_phone(self):
+        self.request()
+        self.assert_status("requested")
+        self.assertEqual(self.app.started_here[KITCHEN]["person"], "Kristine")
+        uri = self.states[ACCOUNTS["Kristine"]]["attributes"]["media_content_id"]
+        self.app.call_service.assert_called_once_with(
+            "music_assistant/play_media", entity_id=KITCHEN, media_id=uri, enqueue="replace", hass_timeout=3)
+        self.run_scheduled()
+        self.app.call_service.assert_called_with(
+            "music_assistant/play_media", entity_id=KITCHEN, media_id=uri, enqueue="add", radio_mode=True,
+            hass_timeout=3)
+
+    def test_missing_origin_does_not_default_to_bathroom(self):
+        self.request(area=None)
+        self.assert_status("unknown_room")
+        self.app.call_service.assert_not_called()
+
+    def test_unmatched_context_at_shared_satellite_never_uses_device_account(self):
+        self.request(context={"id": "different", "user_id": "mikkel-id"})
+        self.assert_status("ambiguous")
+        self.app.call_service.assert_not_called()
+
+    def test_conflicting_bathroom_presence_does_not_use_room_owner(self):
+        self.states["ble.kristine"] = {"state": "Bathroom"}
+        self.states["display"] = {"state": "mikkel"}
+        self.request(area="bathroom", context={"id": "bath-run"})
+        self.assert_status("ambiguous")
+        self.app.call_service.assert_not_called()
+
+    def test_own_local_solo_spotify_can_keep_playing(self):
+        self.states[KITCHEN] = speaker("playing")
+        self.states[ACCOUNTS["Kristine"]] = account(source="Kitchen")
+        self.request()
+        self.assert_status("already_playing")
+        self.app.call_service.assert_not_called()
+
+    def test_other_room_spotify_neither_joins_nor_pauses(self):
+        self.states[ACCOUNTS["Kristine"]] = account(source="Bathroom")
+        self.request()
+        self.assert_status("requested")
+        self.app.fire_event.assert_called_once_with(mm.PERSONAL_ROOM_RESULT, request="test", status="requested")
+        self.assertEqual(self.app.call_service.call_args.kwargs["entity_id"], KITCHEN)
+
+    def test_group_leader_is_not_detached_or_replaced(self):
+        self.states[KITCHEN] = speaker("playing", [KITCHEN, BATH])
+        self.request()
+        self.app.fire_event.assert_called_once_with(mm.PERSONAL_ROOM_RESULT, request="test", status="group_busy")
+        self.app.call_service.assert_not_called()
+
+    def test_follower_waits_for_coordinator_to_lose_it_and_rechecks_before_add(self):
+        self.states[BATH] = speaker("playing", [BATH, KITCHEN])
+        self.request()
+        self.app.fire_event.assert_called_once_with("request_sonos_group_unjoin", entity_id=KITCHEN)
+        self.app.call_service.assert_not_called()
+        self.states[BATH] = speaker("playing")
+        self.run_scheduled()
+        self.assert_status("requested")
+        self.states[BATH] = speaker("playing", [BATH, KITCHEN])
+        self.run_scheduled()
+        self.assertEqual(self.app.call_service.call_count, 1)
+
+    def test_failed_unjoin_never_replaces_any_queue(self):
+        self.states[BATH] = speaker("playing", [BATH, KITCHEN])
+        self.request()
+        self.clock.return_value = 110
+        self.run_scheduled()
+        self.assert_status("group_busy")
+        self.app.call_service.assert_not_called()
+
+    def test_recent_personal_spotify_used_and_failed_play_does_not_account_or_add(self):
+        self.states[ACCOUNTS["Kristine"]] = account(state="idle")
+        self.app.last["Kristine"] = {"uri": "spotify:track:recent", "at": datetime.now(timezone.utc).isoformat()}
+        self.app.call_service.return_value = {"success": False}
+        self.request()
+        self.assert_status("unavailable")
+        self.assertEqual(self.app.call_service.call_args.kwargs["media_id"], "spotify:track:recent")
+        self.assertEqual(self.app.started_here, {})
+        self.app.run_in.assert_not_called()

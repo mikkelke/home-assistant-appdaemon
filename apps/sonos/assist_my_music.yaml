@@ -11,6 +11,10 @@ AssistMyMusic:
   satellites:
     assist_satellite.bathroom_bathroom_display_assist_satellite: bathroom
 
+  # Additional real satellites for room-only personal music.
+  personal_satellites:
+    assist_satellite.kitchen_tablet_assist_satellite: kitchen
+
   # HA area id -> Music Assistant player that plays "my music" there (same rooms as AssistRooms).
   speakers:
     bathroom: media_player.bathroom

@@ -32,6 +32,11 @@ title and artist, else the first playing room elsewhere. Who: residents whose ac
 speaker's group ("Kristine's Jam with Mikkel" for several, the host being the one sensor.music_sessions
 names first), else the person this app last played music for there (until the speaker stops), else
 the session's started_by when it names a person.
+
+ROOM-ONLY PERSONAL MUSIC. A separate event requires an explicit origin. A matched
+satellite turn uses unambiguous room presence instead of a device account or room
+owner. A group follower can leave, but queue operations wait for verified solo
+playback. A coordinator cannot replace the shared queue.
 """
 
 import json
@@ -44,9 +49,13 @@ import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 from spotify_song_radio import SongRadio
 
 RESULT_EVENT = "assist_my_music_result"
+PERSONAL_ROOM_EVENT = "assist_personal_music_here"
+PERSONAL_ROOM_RESULT = "assist_personal_music_here_result"
 NOT_PEOPLE = ("someone", "outside home assistant")
 MA_SOURCE = "Music Assistant Playback"
 RADIO_AFTER_S = 2
+ROOM_UNJOIN_TIMEOUT_S = 4
+ROOM_UNJOIN_POLL_S = 0.25
 FAMILY_AREAS = ["dining_room", "kitchen", "living_room"]
 FAMILY_ROOM = "family room"
 
@@ -231,6 +240,7 @@ class AssistMyMusic(hass.Hass):
 
     def initialize(self):
         self.satellites = self.args.get("satellites", {})
+        self.personal_satellites = {**self.satellites, **self.args.get("personal_satellites", {})}
         self.speakers = self.args.get("speakers", {})
         self.sonos = list(self.args.get("sonos", []))
         self.accounts = dict(self.args.get("accounts", {}))
@@ -243,16 +253,18 @@ class AssistMyMusic(hass.Hass):
             os.path.dirname(os.path.abspath(__file__)), "assist_my_music_state.json")
         self.last = self._load()
         self.started_here = {}
+        self.personal_room_generation = {}
         for person, entity in self.accounts.items():
             if person not in self.last:
                 self._seed(person, entity)
             self.listen_state(self._on_account, entity, attribute="all", person=person)
         self.song_radio = SongRadio(self._service_response, self.args["music_assistant_entry"])
         self.radio_contexts = {}
-        for satellite in self.satellites:
+        for satellite in self.personal_satellites:
             self.listen_event(self._on_radio_satellite_state, "state_changed", entity_id=satellite)
         self.listen_event(self._on_song_radio, "assist_spotify_song_radio")
         self.listen_event(self._on_my_music, "assist_my_music")
+        self.listen_event(self._on_personal_room_music, PERSONAL_ROOM_EVENT)
         self.listen_event(self._on_what_playing, "assist_what_playing")
         self.log(f"Remembered last Spotify songs for {', '.join(sorted(self.last)) or 'nobody'}", level="INFO")
 
@@ -343,9 +355,119 @@ class AssistMyMusic(hass.Hass):
                     return person
             return None
         for satellite, (run, at) in self.radio_contexts.items():
-            if run and context.get("id") == run and monotonic() - at <= 120:
+            if satellite in self.satellites and run and context.get("id") == run and monotonic() - at <= 120:
                 return self._speaker_in(self.satellites[satellite], allow_room_owner=False)
         return None
+
+    def _personal_room_listener(self, area, context):
+        context_ids = {context.get("id"), context.get("parent_id")}
+        origins = {self.personal_satellites[satellite]
+                   for satellite, (run, at) in self.radio_contexts.items()
+                   if run and run in context_ids and 0 <= monotonic() - at <= 120}
+        if not origins and area not in self.personal_satellites.values() and context.get("user_id"):
+            return self._radio_listener(context)
+        if origins != {area}:
+            return None
+        # A stationary satellite's HA user is the device, so use room evidence.
+        nearby = {person for person, entity in self.ble_areas.items()
+                  if area_key(self.get_state(entity)) == area_key(area)}
+        display = self.identity.get(area) or {}
+        if display and self.get_state(display["entity"]) == display["state"]:
+            # A visit can retain its display identity. Treat a disagreement as
+            # ambiguous and require current Bermuda presence to select anyone.
+            if nearby - {display.get("person")}:
+                return None
+        person = next(iter(nearby)) if len(nearby) == 1 else None
+        return person if person in self.accounts else None
+
+    def _personal_room_group(self, speaker, states):
+        groups = [members for candidate in self.sonos
+                  if len(members := _members(states.get(candidate))) > 1
+                  and members[0] == candidate and speaker in members]
+        if groups:
+            return groups[0] if len(groups) == 1 else None
+        reported = ((states.get(speaker) or {}).get("attributes") or {}).get("group_members")
+        return [speaker] if isinstance(reported, list) and all(member == speaker for member in reported) else None
+
+    def _personal_room_result(self, request, status):
+        self.fire_event(PERSONAL_ROOM_RESULT, request=request, status=status)
+
+    def _on_personal_room_music(self, event_name, data, kwargs):
+        request = data.get("request")
+        area = data.get("area_id")
+        speaker = self.speakers.get(area) if isinstance(area, str) else None
+        if not speaker:
+            self._personal_room_result(request, "unknown_room")
+            return
+        context = (data.get("metadata") or {}).get("context") or {}
+        person = self._personal_room_listener(area, context)
+        if not person:
+            self._personal_room_result(request, "ambiguous")
+            return
+        generation = self.personal_room_generation.get(speaker, 0) + 1
+        self.personal_room_generation[speaker] = generation
+
+        states = self.get_state("media_player") or {}
+        group = self._personal_room_group(speaker, states)
+        room = states.get(speaker) or {}
+        if not group or (len(group) > 1 and group[0] == speaker):
+            self._personal_room_result(request, "group_busy")
+            return
+        item = item_from_state(self._read(self.accounts[person]))
+        room_name = (room.get("attributes") or {}).get("friendly_name") or area_label(speaker)
+        if (group == [speaker] and room.get("state") == "playing" and item
+                and item["state"] == "playing" and device_key(item["source"]) == device_key(room_name)):
+            self._personal_room_result(request, "already_playing")
+            return
+        if not item:
+            recent = self.last.get(person) or {}
+            at = _parse(recent.get("at"))
+            if at and timedelta(0) <= datetime.now(timezone.utc) - at <= timedelta(days=self.recent_days):
+                item = recent
+        uri = (item or {}).get("uri")
+        if not isinstance(uri, str) or not uri.startswith("spotify:"):
+            self._personal_room_result(request, "unavailable")
+            return
+
+        operation = dict(request=request, speaker=speaker, person=person, uri=uri,
+                         generation=generation, deadline=monotonic() + ROOM_UNJOIN_TIMEOUT_S)
+        if group != [speaker]:
+            self.fire_event("request_sonos_group_unjoin", entity_id=speaker)
+        self._start_personal_room_music(operation)
+
+    def _start_personal_room_music(self, operation):
+        speaker = operation["speaker"]
+        request = operation["request"]
+        if self.personal_room_generation.get(speaker) != operation["generation"]:
+            self._personal_room_result(request, "superseded")
+            return
+        group = self._personal_room_group(speaker, self.get_state("media_player") or {})
+        if group != [speaker]:
+            if monotonic() < operation["deadline"] and (not group or group[0] != speaker):
+                self.run_in(self._start_personal_room_music, ROOM_UNJOIN_POLL_S, **operation)
+            else:
+                self._personal_room_result(request, "group_busy")
+            return
+        try:
+            playback = self.call_service("music_assistant/play_media", entity_id=speaker,
+                                         media_id=operation["uri"], enqueue="replace", hass_timeout=3)
+        except Exception as error:
+            self.log(f"Personal room playback failed: {type(error).__name__}", level="WARNING")
+            playback = None
+        if not (playback or {}).get("success"):
+            self._personal_room_result(request, "unavailable")
+            return
+        self.started_here[speaker] = {"person": operation["person"], "at": datetime.now(timezone.utc).isoformat()}
+        self._personal_room_result(request, "requested")
+        self.run_in(self._add_personal_room_radio, RADIO_AFTER_S,
+                    speaker=speaker, uri=operation["uri"], generation=operation["generation"])
+
+    def _add_personal_room_radio(self, operation):
+        speaker = operation["speaker"]
+        if (self.personal_room_generation.get(speaker) == operation["generation"]
+                and self._personal_room_group(speaker, self.get_state("media_player") or {}) == [speaker]):
+            self.call_service("music_assistant/play_media", entity_id=speaker, media_id=operation["uri"],
+                              enqueue="add", radio_mode=True, hass_timeout=3)
 
     def _on_song_radio(self, event_name, data, kwargs):
         source = self._satellite_area({})
