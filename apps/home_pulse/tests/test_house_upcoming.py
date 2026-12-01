@@ -779,6 +779,78 @@ def done_log(app):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
+class HumidifierCleaningTests(unittest.TestCase):
+    ACTIVITY = CONFIG["humidifier_activity"]
+    TANK = "maint:humidifier:tank"
+    MONTHLY = "maint:humidifier:monthly"
+    DECEMBER = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+
+    def test_tank_rinse_tracks_actual_use_and_expires_after_inactivity(self):
+        app = make_app(now=self.DECEMBER)
+        self.assertIn(self.ACTIVITY, {entity for entity, _ in app.listened})
+        for state in ("off", "drying", "no_water", "unknown"):
+            fire(app, self.ACTIVITY, full(state))
+            self.assertNotIn(self.TANK, rows(app))
+        fire(app, self.ACTIVITY, full("manual"))
+        fire(app, self.ACTIVITY, full("off"))
+        self.assertEqual(rows(app)[self.TANK]["detail"], "Due today")
+        self.assertEqual(rows(app)[self.TANK]["done"], "tap")
+        app.terminate()
+        resumed = make_app(app.states, now=app.now, state_dir=app.state_dir)
+        self.assertIn(self.TANK, rows(resumed))
+        tick(resumed, DAY + MIN)
+        self.assertNotIn(self.TANK, rows(resumed))
+
+    def test_tank_done_restarts_the_daily_cycle_and_can_be_undone(self):
+        app = make_app(now=self.DECEMBER)
+        fire(app, self.ACTIVITY, full("humidifying"))
+        app._on_done(None, {"row": self.TANK}, {})
+        self.assertNotIn(self.TANK, rows(app))
+        app._on_undo(None, {"row": self.TANK}, {})
+        self.assertIn(self.TANK, rows(app))
+        app._on_done(None, {"row": self.TANK}, {})
+        tick(app, DAY)
+        self.assertIn(self.TANK, rows(app))
+        self.assertEqual([entry["event"] for entry in done_log(app)], ["done", "undo", "done"])
+
+    def test_tank_does_not_become_due_again_without_use_since_rinsing(self):
+        app = make_app(now=self.DECEMBER)
+        fire(app, self.ACTIVITY, full("humidifying"))
+        fire(app, self.ACTIVITY, full("off"))
+        tick(app, MIN)
+        app._on_done(None, {"row": self.TANK}, {})
+        tick(app, 12 * 60 * MIN)
+        self.assertNotIn(self.TANK, rows(app))
+        fire(app, self.ACTIVITY, full("humidifying"))
+        self.assertIn(self.TANK, rows(app))
+
+    def test_startup_reads_recent_humidification_from_the_existing_log(self):
+        now = self.DECEMBER
+        with tempfile.TemporaryDirectory() as work:
+            log = Path(work) / "humidifier.jsonl"
+            for kind, stop, shown in (("humidify", now - 2 * DAY, False),
+                                      ("dry", now - MIN, False),
+                                      ("humidify", now - MIN, True)):
+                log.write_text(f'{json.dumps({"kind": kind, "stop": iso(stop)})}\n{{partial\n')
+                app = make_app(now=now, humidifier_log_file=str(log))
+                self.assertEqual(self.TANK in rows(app), shown)
+
+    def test_monthly_clean_dates_from_installation_or_done_and_is_quiet(self):
+        app = make_app(now=self.DECEMBER)
+        item = rows(app)[self.MONTHLY]
+        self.assertEqual(item["at"], "2026-12-24T08:00:00+00:00")
+        self.assertEqual((item["audience"], item["area"], item["done"]), ("admin", "bedroom", "tap"))
+        self.assertIn("240 hours", " ".join(item["steps"]))
+        tick(app, 23 * DAY)
+        self.assertEqual(rows(app)[self.MONTHLY]["detail"], "Due today")
+        self.assertNotIn("at", rows(app)[self.MONTHLY])
+        self.assertNotIn(item["title"], {title for title, push in app._conditions if push})
+        app._on_done(None, {"row": self.MONTHLY}, {})
+        self.assertEqual(rows(app)[self.MONTHLY]["at"], "2027-01-24T08:00:00+00:00")
+        app._on_undo(None, {"row": self.MONTHLY}, {})
+        self.assertEqual(rows(app)[self.MONTHLY]["detail"], "Due today")
+
+
 def after(count, name="dishwasher", first=NOW, make=None):
     """`count` more runs of `name` finishing one every two days from a day after `first`."""
     make = make or RUN_MAKERS[name][0]
