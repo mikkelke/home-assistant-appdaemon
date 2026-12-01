@@ -35,6 +35,7 @@ SATELLITE = "assist_satellite.bathroom_bathroom_display_assist_satellite"
 HALLWAY = "assist_satellite.hallway"
 ANSWER = "binary_sensor.bathroom_bathroom_display_answer_playing"
 MASTER = "input_select.sonos_master_speaker"
+SESSIONS = "sensor.music_sessions"
 RADIO = "dr_podcasts://radio/p3"
 HOST = "192.0.2.10"
 BEDROOM_HOST = "10.21.0.160"
@@ -55,33 +56,35 @@ def radio_action():
 
 
 class IntentDecisions(unittest.TestCase):
-    def decide(self, event, full=None, master=BEDROOM, master_state=None):
-        return ar.intent_actions(event, BATHROOM, full or state(), master,
-                                 master_state or state("idle"), RADIO)
+    def decide(self, event, full=None, playing_group=None):
+        return ar.intent_actions(event, BATHROOM, full or state(), RADIO,
+                                 playing_group=playing_group)
 
     def test_decisions_do_not_mutate_state(self):
         full = state(grouped=True)
         before = copy.deepcopy(full)
-        ar.intent_actions("assist_music_leave", BATHROOM, full, BEDROOM, state(), RADIO)
+        ar.intent_actions("assist_music_leave", BATHROOM, full, RADIO)
         self.assertEqual(full, before)
 
-    def test_music_here_joins_playing_master_when_room_is_idle(self):
-        self.assertEqual(self.decide("assist_music_here", state("idle"), master_state=state()), [{
-            "event": "request_sonos_group_join",
-            "data": {"master_entity_id": BEDROOM, "slave_entity_id": BATHROOM},
-        }])
+    def test_music_here_joins_elected_group_before_local_playback(self):
+        for playback in ("idle", "paused", "playing"):
+            with self.subTest(playback=playback):
+                self.assertEqual(self.decide("assist_music_here", state(playback),
+                                             playing_group=(BEDROOM, [BEDROOM])), [{
+                    "event": "request_sonos_group_join",
+                    "data": {"master_entity_id": BEDROOM, "slave_entity_id": BATHROOM},
+                }])
 
     def test_music_here_resumes_paused_room(self):
         self.assertEqual(self.decide("assist_music_here", state("paused")), [service("media_play")])
 
-    def test_music_here_keeps_its_session_when_another_room_is_playing(self):
-        self.assertEqual(self.decide("assist_music_here", state("playing"), master_state=state()), [])
-        self.assertEqual(self.decide("assist_music_here", state("paused"), master_state=state()),
-                         [service("media_play")])
+    def test_music_here_stays_in_elected_group_it_already_belongs_to(self):
+        self.assertEqual(self.decide("assist_music_here", state("idle"),
+                                     playing_group=(BEDROOM, [BEDROOM, BATHROOM])), [])
 
     def test_music_here_starts_radio_on_an_idle_existing_group(self):
         actions = ar.intent_actions("assist_music_here", BATHROOM, state("idle", grouped=True),
-                                    None, None, RADIO, coordinator=BEDROOM)
+                                    RADIO, coordinator=BEDROOM)
         expected = radio_action()
         expected["data"]["entity_id"] = BEDROOM
         self.assertEqual(actions, [expected])
@@ -90,10 +93,6 @@ class IntentDecisions(unittest.TestCase):
         for value in ("idle", "off", "unavailable"):
             with self.subTest(value=value):
                 self.assertEqual(self.decide("assist_music_here", state(value)), [radio_action()])
-        self.assertEqual(self.decide("assist_music_here", state("idle"),
-                                     master=BATHROOM, master_state=state()),
-                         [radio_action()])
-        self.assertEqual(self.decide("assist_music_here", state("idle"), master=None), [radio_action()])
 
     def test_music_leave_unjoins_group_before_pausing(self):
         self.assertEqual(self.decide("assist_music_leave", state(grouped=True)), [{
@@ -109,7 +108,7 @@ class IntentDecisions(unittest.TestCase):
 
     def test_no_speaker_has_no_intent_actions(self):
         for event in ("assist_music_here", "assist_music_leave"):
-            self.assertEqual(ar.intent_actions(event, None, state(), BEDROOM, state(), RADIO), [])
+            self.assertEqual(ar.intent_actions(event, None, state(), RADIO), [])
 
 
 def make_app(duck_hosts=None, states=None, **app_args):
@@ -207,7 +206,7 @@ class AssistRoomsGlue(AppTest):
                     self.assertTrue(any(call.kwargs.get("level") == "WARNING"
                                         for call in app.log.call_args_list))
 
-    def test_master_attribute_drives_join_payload(self):
+    def test_music_here_uses_active_room(self):
         app = make_app(states={BATHROOM: state("idle")})
         app._on_intent("assist_music_here", {"area_id": "bathroom"}, {})
         app.fire_event.assert_called_once_with(
@@ -217,8 +216,10 @@ class AssistRoomsGlue(AppTest):
     def test_music_here_keeps_origin_group_when_follower_state_is_stale(self):
         for playback, follower in (("playing", "idle"), ("paused", "playing")):
             with self.subTest(playback=playback):
-                app = make_app(sonos=[BATHROOM, BEDROOM, GUEST_BATHROOM], states={
+                app = make_app(speakers={"bathroom": BATHROOM, "guest_bathroom": GUEST_BATHROOM,
+                                         "bedroom": BEDROOM}, states={
                     BATHROOM: state(follower),
+                    BEDROOM: state("idle"),
                     GUEST_BATHROOM: {"state": playback, "attributes": {
                         "group_members": [GUEST_BATHROOM, BATHROOM],
                     }},
@@ -230,6 +231,87 @@ class AssistRoomsGlue(AppTest):
                 else:
                     app.call_service.assert_not_called()
                 app.fire_event.assert_not_called()
+
+    def test_music_here_prefers_earliest_session_over_selected_master_and_playing_origin(self):
+        app = make_app(speakers={"bathroom": BATHROOM, "bedroom": BEDROOM, "kitchen": KITCHEN},
+                       states={
+                           KITCHEN: state(),
+                           SESSIONS: {"attributes": {"rooms": {
+                               KITCHEN: {"started_at": "2026-10-01T10:00:00+02:00"},
+                               BEDROOM: {"started_at": "2026-10-01T08:10:00Z"},
+                               BATHROOM: {"started_at": "2026-10-01T08:20:00Z"},
+                           }}},
+                       })
+        app._on_intent("assist_music_here", {"area_id": "bathroom"}, {})
+        app.fire_event.assert_called_once_with(
+            "request_sonos_group_join", master_entity_id=KITCHEN, slave_entity_id=BATHROOM)
+        app.call_service.assert_not_called()
+
+    def test_music_here_uses_follower_record_for_missing_leader_then_falls_back_to_last_changed(self):
+        for follower_record, expected in (
+            ({"started_at": "2026-10-01T08:00:00Z"}, KITCHEN),
+            ({}, BEDROOM),
+            ({"started_at": "2026-10-01T09:00:00Z"}, BEDROOM),
+            ({"started_at": "2026-10-01T07:00:00Z"}, BEDROOM),
+            ({"started_at": "2026-10-01T08:00:00Z", "stopped_at": "2026-10-01T08:05:00Z"}, BEDROOM),
+            ({"started_at": "invalid"}, BEDROOM),
+        ):
+            with self.subTest(follower_record=follower_record):
+                app = make_app(speakers={"bathroom": BATHROOM, "bedroom": BEDROOM,
+                                         "kitchen": KITCHEN, "guest_bathroom": GUEST_BATHROOM},
+                               states={
+                                   BATHROOM: state("paused"),
+                                   KITCHEN: {"state": "playing", "attributes": {
+                                       "group_members": [KITCHEN, GUEST_BATHROOM],
+                                   }, "last_changed": "2026-10-01T08:20:00Z"},
+                                   GUEST_BATHROOM: state(),
+                                   BEDROOM: dict(state(), last_changed="2026-10-01T08:10:00Z"),
+                                   SESSIONS: {"attributes": {"rooms": {
+                                       KITCHEN: {"started_at": "2026-10-01T07:00:00Z",
+                                                 "stopped_at": "2026-10-01T07:05:00Z"},
+                                       BEDROOM: {"started_at": "2099-10-01T08:10:00Z"},
+                                       GUEST_BATHROOM: follower_record,
+                                   }}},
+                               })
+                app._on_intent("assist_music_here", {"area_id": "bathroom"}, {})
+                app.fire_event.assert_called_once_with(
+                    "request_sonos_group_join", master_entity_id=expected, slave_entity_id=BATHROOM)
+                app.call_service.assert_not_called()
+
+    def test_music_here_ignores_private_coordinator_when_public_room_follows_it(self):
+        app = make_app(sonos=[BATHROOM, BEDROOM, CLAUDIAS_ROOM], states={
+            BATHROOM: state("idle"),
+            CLAUDIAS_ROOM: {"state": "playing", "attributes": {
+                "group_members": [CLAUDIAS_ROOM, BEDROOM],
+            }},
+        })
+        app._on_intent("assist_music_here", {"area_id": "bathroom"}, {})
+        app.call_service.assert_called_once_with(
+            "media_player/play_media", entity_id=BATHROOM,
+            media_content_id=RADIO, media_content_type="music")
+        app.fire_event.assert_not_called()
+
+    def test_music_here_prefers_origin_when_start_times_are_unknown(self):
+        app = make_app()
+        app._on_intent("assist_music_here", {"area_id": "bathroom"}, {})
+        app.fire_event.assert_not_called()
+        app.call_service.assert_not_called()
+
+    def test_music_here_skips_tv_even_when_it_started_first(self):
+        for tv in ({"source": "TV"}, {"app_id": "tv"},
+                   {"media_content_id": "x-sonos-htastream:example"}):
+            with self.subTest(tv=tv):
+                app = make_app(speakers={"bathroom": BATHROOM, "bedroom": BEDROOM, "kitchen": KITCHEN},
+                               states={
+                                   BATHROOM: state("idle"),
+                                   KITCHEN: {"state": "playing", "attributes": tv,
+                                             "last_changed": "2026-10-01T08:00:00Z"},
+                                   BEDROOM: dict(state(), last_changed="2026-10-01T08:10:00Z"),
+                               })
+                app._on_intent("assist_music_here", {"area_id": "bathroom"}, {})
+                app.fire_event.assert_called_once_with(
+                    "request_sonos_group_join", master_entity_id=BEDROOM, slave_entity_id=BATHROOM)
+                app.call_service.assert_not_called()
 
     def test_kitchen_radio_uses_coordinator_even_with_empty_or_stale_follower_list(self):
         for follower_members in ([], [GUEST_BATHROOM, KITCHEN, BEDROOM]):

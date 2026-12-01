@@ -12,9 +12,9 @@ QUIET_S, which bridges the gap between an answer and a follow-up turn. Nothing i
 no volume is written and ducking never pauses a group. Only ducks made here are lifted;
 a request that fails is logged and owns nothing.
 
-Intent events carry area_id. assist_music_here joins a different playing master,
-otherwise resumes a paused room speaker, otherwise starts radio. The master comes
-from master_select's master_entity_id attribute. assist_music_leave requests unjoin
+Intent events carry area_id. assist_music_here joins the oldest playing Sonos group
+in the voice-configured rooms, otherwise resumes the origin's paused group or starts
+radio. assist_music_leave requests unjoin
 when grouped, otherwise pauses a playing speaker. assist_radio switches the first
 room's existing group to radio by starting it on the coordinator. Its area_id may name
 several rooms (a list or a comma separated string). Any requested rooms outside the
@@ -43,6 +43,7 @@ rooms that voice never groups out of it.
 import json
 import ssl
 import urllib.request
+from datetime import datetime, timezone
 
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 
@@ -81,7 +82,7 @@ def sonos_duck(host, duck):
         pass
 
 
-def intent_actions(event_name, speaker, state, master, master_state, radio, *, coordinator=None):
+def intent_actions(event_name, speaker, state, radio, *, coordinator=None, playing_group=None):
     """Decide services and group requests without changing the supplied states."""
     if not speaker:
         return []
@@ -90,13 +91,14 @@ def intent_actions(event_name, speaker, state, master, master_state, radio, *, c
     grouped = len(members) > 1
     unjoin = {"event": "request_sonos_group_unjoin", "data": {"entity_id": speaker}}
     if event_name == "assist_music_here":
+        if playing_group is not None:
+            leader, members = playing_group
+            return [] if speaker in members else [_join(leader, speaker)]
         if playback == "playing":
             return []
         if playback == "paused":
             return [{"service": "media_player/media_play",
                      "data": {"entity_id": coordinator or speaker}}]
-        if master and master != speaker and (master_state or {}).get("state") == "playing":
-            return [_join(master, speaker)]
         return [_play_radio(coordinator or speaker, radio)]
     if event_name == "assist_music_leave":
         if grouped:
@@ -114,6 +116,48 @@ def _play_radio(speaker, radio):
 
 def _playing(state):
     return (state or {}).get("state") == "playing"
+
+
+def _plays_tv_audio(state):
+    attrs = _attributes(state)
+    content = str(attrs.get("media_content_id") or "")
+    return (attrs.get("app_id") == "tv" or attrs.get("source") == "TV"
+            or content.startswith(("homeTheater", "x-sonos-htastream")))
+
+
+def _playback_time(value, now):
+    try:
+        at = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return at if at <= now else None
+
+
+def _ongoing_start(row, now):
+    if isinstance(row, dict) and not row.get("stopped_at"):
+        return _playback_time(row.get("started_at"), now)
+    return None
+
+
+def _group_started(leader, members, states, sessions, now):
+    leader_record = sessions.get(leader)
+    start = _ongoing_start(leader_record, now)
+    if start is not None:
+        return start
+    stopped = (_playback_time(leader_record.get("stopped_at"), now)
+               if isinstance(leader_record, dict) else None)
+    changed = _playback_time(states[leader].get("last_changed"), now)
+    # A follower can retain a previous queue's record until attribution settles.
+    # Use a unique plausible start from playing followers only when the leader has no record.
+    follower_starts = {
+        start for member in members if member != leader and _playing(states.get(member))
+        if (start := _ongoing_start(sessions.get(member), now)) is not None
+        and (stopped is None or start > stopped)
+        and (changed is None or start <= changed)
+    }
+    return next(iter(follower_starts)) if len(follower_starts) == 1 else changed
 
 
 def _group_of(speaker, state):
@@ -194,6 +238,7 @@ class AssistRooms(hass.Hass):
         self.sonos = self.args.get("sonos", list(self.speakers.values()))
         self.duck_hosts = self.args.get("duck_hosts", {})
         self.master_select = self.args.get("master_select", "input_select.sonos_master_speaker")
+        self.sessions_sensor = self.args.get("sessions_sensor", "sensor.music_sessions")
         self.radio = self.args.get("radio", "dr_podcasts://radio/p3")
         self._activity = {
             entity: ((area,), ("listening", "processing"))
@@ -237,6 +282,25 @@ class AssistRooms(hass.Hass):
             if len(members) > 1 and members[0] == candidate and speaker in members:
                 return candidate, members
         return speaker, [speaker]
+
+    def _oldest_playing_group(self, origin, states):
+        speakers = set(self.speakers.values())
+        groups = dict(self._radio_group(speaker, states) for speaker in speakers)
+        playing = [(leader, members) for leader, members in groups.items()
+                   if leader in speakers and _playing(states.get(leader))
+                   and not _plays_tv_audio(states.get(leader))]
+        if not playing:
+            return None
+        sessions = self.get_state(self.sessions_sensor, attribute="rooms")
+        sessions = sessions if isinstance(sessions, dict) else {}
+        now = datetime.now(timezone.utc)
+
+        def rank(group):
+            leader, members = group
+            start = _group_started(leader, speakers.intersection(members), states, sessions, now)
+            return (start is None, start or now, origin not in members, leader)
+
+        return min(playing, key=rank)
 
     def _on_state(self, entity, attribute, old, new, kwargs):
         if old == new:
@@ -299,18 +363,17 @@ class AssistRooms(hass.Hass):
             return
         room_state = self._read(speaker)
         coordinator = None
+        playing_group = None
         if event_name == "assist_music_here":
             states = self.get_state("media_player") or {}
+            playing_group = self._oldest_playing_group(speaker, states)
             leader, _ = self._radio_group(speaker, states)
             leader_state = states.get(leader, {})
             if leader_state.get("state") in ("playing", "paused", "idle", "off"):
                 room_state = leader_state
                 coordinator = leader
-        master = self.get_state(self.master_select, attribute="master_entity_id")
-        master_state = self._read(master) if isinstance(master, str) and master.startswith("media_player.") else {}
-        self._run_actions(area, intent_actions(event_name, speaker, room_state,
-                                              master, master_state, self.radio,
-                                              coordinator=coordinator))
+        self._run_actions(area, intent_actions(event_name, speaker, room_state, self.radio,
+                                              coordinator=coordinator, playing_group=playing_group))
 
     def _on_music_everywhere(self, event_name, data, kwargs):
         area = data.get("area_id")
