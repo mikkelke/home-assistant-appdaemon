@@ -65,8 +65,8 @@ class IntentDecisions(unittest.TestCase):
         ar.intent_actions("assist_music_leave", BATHROOM, full, BEDROOM, state(), RADIO)
         self.assertEqual(full, before)
 
-    def test_music_here_joins_playing_master_before_resuming_room(self):
-        self.assertEqual(self.decide("assist_music_here", state("paused"), master_state=state()), [{
+    def test_music_here_joins_playing_master_when_room_is_idle(self):
+        self.assertEqual(self.decide("assist_music_here", state("idle"), master_state=state()), [{
             "event": "request_sonos_group_join",
             "data": {"master_entity_id": BEDROOM, "slave_entity_id": BATHROOM},
         }])
@@ -74,13 +74,19 @@ class IntentDecisions(unittest.TestCase):
     def test_music_here_resumes_paused_room(self):
         self.assertEqual(self.decide("assist_music_here", state("paused")), [service("media_play")])
 
+    def test_music_here_keeps_its_session_when_another_room_is_playing(self):
+        self.assertEqual(self.decide("assist_music_here", state("playing"), master_state=state()), [])
+        self.assertEqual(self.decide("assist_music_here", state("paused"), master_state=state()),
+                         [service("media_play")])
+
     def test_music_here_starts_radio_otherwise(self):
-        for value in ("playing", "idle", "unavailable"):
+        for value in ("idle", "off", "unavailable"):
             with self.subTest(value=value):
                 self.assertEqual(self.decide("assist_music_here", state(value)), [radio_action()])
-        self.assertEqual(self.decide("assist_music_here", master=BATHROOM, master_state=state()),
+        self.assertEqual(self.decide("assist_music_here", state("idle"),
+                                     master=BATHROOM, master_state=state()),
                          [radio_action()])
-        self.assertEqual(self.decide("assist_music_here", master=None), [radio_action()])
+        self.assertEqual(self.decide("assist_music_here", state("idle"), master=None), [radio_action()])
 
     def test_music_leave_unjoins_group_before_pausing(self):
         self.assertEqual(self.decide("assist_music_leave", state(grouped=True)), [{
@@ -195,11 +201,28 @@ class AssistRoomsGlue(AppTest):
                                         for call in app.log.call_args_list))
 
     def test_master_attribute_drives_join_payload(self):
-        app = make_app()
+        app = make_app(states={BATHROOM: state("idle")})
         app._on_intent("assist_music_here", {"area_id": "bathroom"}, {})
         app.fire_event.assert_called_once_with(
             "request_sonos_group_join", master_entity_id=BEDROOM, slave_entity_id=BATHROOM)
         app.call_service.assert_not_called()
+
+    def test_music_here_keeps_origin_group_when_follower_state_is_stale(self):
+        for playback, follower in (("playing", "idle"), ("paused", "playing")):
+            with self.subTest(playback=playback):
+                app = make_app(sonos=[BATHROOM, BEDROOM, GUEST_BATHROOM], states={
+                    BATHROOM: state(follower),
+                    GUEST_BATHROOM: {"state": playback, "attributes": {
+                        "group_members": [GUEST_BATHROOM, BATHROOM],
+                    }},
+                })
+                app._on_intent("assist_music_here", {"area_id": "bathroom"}, {})
+                if playback == "paused":
+                    app.call_service.assert_called_once_with(
+                        "media_player/media_play", entity_id=GUEST_BATHROOM)
+                else:
+                    app.call_service.assert_not_called()
+                app.fire_event.assert_not_called()
 
     def test_kitchen_radio_uses_coordinator_even_with_empty_or_stale_follower_list(self):
         for follower_members in ([], [GUEST_BATHROOM, KITCHEN, BEDROOM]):

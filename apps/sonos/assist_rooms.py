@@ -81,7 +81,7 @@ def sonos_duck(host, duck):
         pass
 
 
-def intent_actions(event_name, speaker, state, master, master_state, radio):
+def intent_actions(event_name, speaker, state, master, master_state, radio, *, coordinator=None):
     """Decide services and group requests without changing the supplied states."""
     if not speaker:
         return []
@@ -90,11 +90,13 @@ def intent_actions(event_name, speaker, state, master, master_state, radio):
     grouped = len(members) > 1
     unjoin = {"event": "request_sonos_group_unjoin", "data": {"entity_id": speaker}}
     if event_name == "assist_music_here":
-        if master and master != speaker and (master_state or {}).get("state") == "playing":
-            return [{"event": "request_sonos_group_join",
-                     "data": {"master_entity_id": master, "slave_entity_id": speaker}}]
+        if playback == "playing":
+            return []
         if playback == "paused":
-            return [{"service": "media_player/media_play", "data": {"entity_id": speaker}}]
+            return [{"service": "media_player/media_play",
+                     "data": {"entity_id": coordinator or speaker}}]
+        if master and master != speaker and (master_state or {}).get("state") == "playing":
+            return [_join(master, speaker)]
         return [_play_radio(speaker, radio)]
     if event_name == "assist_music_leave":
         if grouped:
@@ -295,10 +297,20 @@ class AssistRooms(hass.Hass):
         if not speaker:
             self.log(f"{event_name}: no speaker configured for area {area!r}", level="WARNING")
             return
+        room_state = self._read(speaker)
+        coordinator = None
+        if event_name == "assist_music_here":
+            states = self.get_state("media_player") or {}
+            leader, _ = self._radio_group(speaker, states)
+            leader_state = states.get(leader, {})
+            if leader_state.get("state") in ("playing", "paused", "idle", "off"):
+                room_state = leader_state
+                coordinator = leader
         master = self.get_state(self.master_select, attribute="master_entity_id")
         master_state = self._read(master) if isinstance(master, str) and master.startswith("media_player.") else {}
-        self._run_actions(area, intent_actions(event_name, speaker, self._read(speaker),
-                                              master, master_state, self.radio))
+        self._run_actions(area, intent_actions(event_name, speaker, room_state,
+                                              master, master_state, self.radio,
+                                              coordinator=coordinator))
 
     def _on_music_everywhere(self, event_name, data, kwargs):
         area = data.get("area_id")
