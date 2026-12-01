@@ -15,10 +15,6 @@ RESET_WEDGE_TIMEOUT_S = 120
 FAMILY_DETACH_S = 30
 FAMILY_DETACH_ROUND_DELAY_S = 1.5
 
-# Assist unjoins before it calls play_media. Once the radio item arrives,
-# playback state protects it independently of this startup grace.
-RADIO_START_GRACE_S = 10
-
 class SonosGroupManager(hass.Hass):
     """
     Comprehensive Sonos group management that:
@@ -71,7 +67,6 @@ class SonosGroupManager(hass.Hass):
         # Non-family speaker -> epoch until which Auto-Group keeps the zone out of its group
         self._family_detached = {}
         self._family_detach_handle = None
-        self._radio_start_until = {}
         
         # Operation queue for serializing group operations
         self._group_operation_queue = []  # Queue of pending group operations
@@ -497,22 +492,6 @@ class SonosGroupManager(hass.Hass):
             pass  # Ignore if sensor missing
         return current_family_zone
 
-    def _auto_group_can_join(self, speaker):
-        """Keep independently playing radio out of an existing group."""
-        until = self._radio_start_until.get(speaker)
-        if until is not None:
-            if self.datetime().timestamp() < until:
-                return False
-            self._radio_start_until.pop(speaker, None)
-
-        full = self._safe_get_state(speaker, attribute="all", default={}) or {}
-        attrs = full.get("attributes") or {}
-        content = attrs.get("media_content_id") or ""
-        return not (
-            full.get("state") in ("playing", "paused")
-            and content.startswith("library://radio/")
-        )
-
     def _check_family_zone_synchronization(self, kwargs=None):
         """
         Auto-group family-zone speakers (kitchen, dining, living, docked rooftop) when
@@ -596,13 +575,15 @@ class SonosGroupManager(hass.Hass):
                 level="INFO",
             )
 
-            # 3. Identify missing family members available for automatic grouping.
+            # 3. Identify missing family members
             missing_members = [
-                member for member in current_family_zone
-                if member not in target_group and self._auto_group_can_join(member)
+                m for m in current_family_zone
+                if m not in target_group
             ]
 
             if not missing_members:
+                # Everyone is already together
+                self.log(f"Family Zone Auto-Group: All family members already in group. No action needed.", level="DEBUG")
                 return
 
             self.log(
@@ -871,11 +852,6 @@ class SonosGroupManager(hass.Hass):
             op_type = operation["type"]
             target = operation["target"]
             members = operation["members"]
-            # Radio may have started since the automatic join was queued.
-            if op_type == "join" and operation["priority"] == "normal":
-                members = [member for member in members if self._auto_group_can_join(member)]
-                if not members:
-                    return
 
             self._execute_group_operation(op_type, target, members)
             self.log(f"Completed queued {op_type} operation", level="INFO")
@@ -1602,10 +1578,6 @@ class SonosGroupManager(hass.Hass):
         if entity_id not in self.speakers:
             self.log(f"Group unjoin request: Entity '{entity_id}' not in configured all_speakers list. Aborting.", level="WARNING")
             return
-
-        if data.get("starting_radio") and entity_id in self._current_family_zone_members():
-            # Cover the unjoin/play gap until Music Assistant reports the radio item.
-            self._radio_start_until[entity_id] = self.datetime().timestamp() + RADIO_START_GRACE_S
 
         # Route through queue with high priority (user-initiated action)
         self.log(f"Queueing unjoin request (high priority): {entity_id}", level="INFO")

@@ -28,6 +28,8 @@ import assist_rooms as ar  # noqa: E402
 
 BATHROOM = "media_player.bathroom"
 BEDROOM = "media_player.bedroom"
+KITCHEN = "media_player.kitchen"
+GUEST_BATHROOM = "media_player.guest_bathroom"
 SATELLITE = "assist_satellite.bathroom_bathroom_display_assist_satellite"
 HALLWAY = "assist_satellite.hallway"
 ANSWER = "binary_sensor.bathroom_bathroom_display_answer_playing"
@@ -59,7 +61,7 @@ class IntentDecisions(unittest.TestCase):
     def test_decisions_do_not_mutate_state(self):
         full = state(grouped=True)
         before = copy.deepcopy(full)
-        ar.intent_actions("assist_radio", BATHROOM, full, BEDROOM, state(), RADIO)
+        ar.intent_actions("assist_music_leave", BATHROOM, full, BEDROOM, state(), RADIO)
         self.assertEqual(full, before)
 
     def test_music_here_joins_playing_master_before_resuming_room(self):
@@ -91,18 +93,8 @@ class IntentDecisions(unittest.TestCase):
         for value in ("paused", "idle", "off", "unavailable"):
             self.assertEqual(self.decide("assist_music_leave", state(value)), [])
 
-    def test_radio_unjoins_then_plays_later(self):
-        delayed = {**radio_action(), "delay": 1}
-        self.assertEqual(self.decide("assist_radio", state(grouped=True)), [{
-            "event": "request_sonos_group_unjoin",
-            "data": {"entity_id": BATHROOM, "starting_radio": True},
-        }, delayed])
-
-    def test_radio_alone_plays_immediately(self):
-        self.assertEqual(self.decide("assist_radio"), [radio_action()])
-
     def test_no_speaker_has_no_intent_actions(self):
-        for event in ("assist_music_here", "assist_music_leave", "assist_radio"):
+        for event in ("assist_music_here", "assist_music_leave"):
             self.assertEqual(ar.intent_actions(event, None, state(), BEDROOM, state(), RADIO), [])
 
 
@@ -205,19 +197,17 @@ class AssistRoomsGlue(AppTest):
             "request_sonos_group_join", master_entity_id=BEDROOM, slave_entity_id=BATHROOM)
         app.call_service.assert_not_called()
 
-    def test_grouped_radio_is_delayed_and_keeps_target(self):
-        app = make_app()
-        app.states[BATHROOM] = state(grouped=True)
-        app._on_intent("assist_radio", {"area_id": "bathroom"}, {})
-        app.fire_event.assert_called_once_with(
-            "request_sonos_group_unjoin", entity_id=BATHROOM, starting_radio=True)
-        app.call_service.assert_not_called()
-        timer = app.run_in.call_args
-        self.assertEqual(timer.args[1], 1)
-        timer.args[0](timer.kwargs)
+    def test_kitchen_radio_switches_existing_group_on_its_coordinator(self):
+        app = make_app(speakers={"kitchen": KITCHEN})
+        app.states[KITCHEN] = {"state": "playing", "attributes": {
+            "group_members": [GUEST_BATHROOM, KITCHEN, BEDROOM], "source": "Spotify",
+        }}
+        app._on_intent("assist_radio", {"area_id": "kitchen"}, {})
         app.call_service.assert_called_once_with(
-            "media_player/play_media", entity_id=BATHROOM,
+            "media_player/play_media", entity_id=GUEST_BATHROOM,
             media_content_id=RADIO, media_content_type="music")
+        app.fire_event.assert_not_called()
+        app.run_in.assert_not_called()
 
 
 class MultiRoomRadio(AppTest):
@@ -236,11 +226,22 @@ class MultiRoomRadio(AppTest):
                 app.fire_event.assert_called_once_with(
                     "request_sonos_group_join", master_entity_id=BATHROOM, slave_entity_id=BEDROOM)
 
-    def test_grouped_leader_leaves_first_then_the_others_join(self):
-        actions = ar.radio_actions([BATHROOM, BEDROOM], {BATHROOM: state(grouped=True)}, RADIO)
-        self.assertEqual([a.get("delay", 0) for a in actions], [0, 1, 1 + ar.RADIO_JOIN_S])
-        self.assertEqual(actions[0]["event"], "request_sonos_group_unjoin")
-        self.assertEqual(actions[2]["data"], {"master_entity_id": BATHROOM, "slave_entity_id": BEDROOM})
+    def test_multi_room_radio_keeps_existing_group_and_adds_only_missing_rooms(self):
+        app = make_app(speakers={"kitchen": KITCHEN, "bathroom": BATHROOM, "bedroom": BEDROOM})
+        app.states[KITCHEN] = {"state": "playing", "attributes": {
+            "group_members": [GUEST_BATHROOM, KITCHEN, BATHROOM],
+        }}
+        app._on_intent("assist_radio", {"area_id": ["kitchen", "bathroom", "bedroom"]}, {})
+        app.call_service.assert_called_once_with(
+            "media_player/play_media", entity_id=GUEST_BATHROOM,
+            media_content_id=RADIO, media_content_type="music")
+        app.fire_event.assert_not_called()
+        self.assertEqual(app.run_in.call_count, 1)
+        timer = app.run_in.call_args
+        self.assertEqual(timer.args[1], ar.RADIO_JOIN_S)
+        fire(timer)
+        app.fire_event.assert_called_once_with(
+            "request_sonos_group_join", master_entity_id=GUEST_BATHROOM, slave_entity_id=BEDROOM)
 
     def test_one_room_in_a_list_is_the_single_room_path(self):
         app = make_app()

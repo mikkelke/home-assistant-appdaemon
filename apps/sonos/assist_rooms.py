@@ -14,10 +14,10 @@ a request that fails is logged and owns nothing.
 Intent events carry area_id. assist_music_here joins a different playing master,
 otherwise resumes a paused room speaker, otherwise starts radio. The master comes
 from master_select's master_entity_id attribute. assist_music_leave requests unjoin
-when grouped, otherwise pauses a playing speaker. assist_radio requests unjoin when
-grouped and starts radio one second later; a solo speaker starts immediately. Its area_id
-may name several rooms (a list or a comma separated string): the first room starts the
-radio that way and the others join it RADIO_JOIN_S later, so they play as one group.
+when grouped, otherwise pauses a playing speaker. assist_radio switches the first
+room's existing group to radio by starting it on the coordinator. Its area_id may name
+several rooms (a list or a comma separated string). Any requested rooms outside the
+group join it RADIO_JOIN_S later.
 Group requests use GroupManager's custom events. Unknown areas warn and do nothing;
 satellites without a configured room speaker are ignored.
 
@@ -82,35 +82,25 @@ def intent_actions(event_name, speaker, state, master, master_state, radio):
     members = _attributes(state).get("group_members") or []
     grouped = len(members) > 1
     unjoin = {"event": "request_sonos_group_unjoin", "data": {"entity_id": speaker}}
-    play_radio = {"service": "media_player/play_media",
-                  "data": {"entity_id": speaker, "media_content_id": radio,
-                           "media_content_type": "music"}}
     if event_name == "assist_music_here":
         if master and master != speaker and (master_state or {}).get("state") == "playing":
             return [{"event": "request_sonos_group_join",
                      "data": {"master_entity_id": master, "slave_entity_id": speaker}}]
         if playback == "paused":
             return [{"service": "media_player/media_play", "data": {"entity_id": speaker}}]
-        return [play_radio]
+        return [_play_radio(speaker, radio)]
     if event_name == "assist_music_leave":
         if grouped:
             return [unjoin]
         if playback == "playing":
             return [{"service": "media_player/media_pause", "data": {"entity_id": speaker}}]
-    if event_name == "assist_radio":
-        if grouped:
-            return [dict(unjoin, data={"entity_id": speaker, "starting_radio": True}),
-                    dict(play_radio, delay=1)]
-        return [play_radio]
     return []
 
 
-def radio_actions(speakers, states, radio):
-    """Radio in the first speaker, the others joining it once it plays."""
-    leader = speakers[0]
-    actions = intent_actions("assist_radio", leader, states.get(leader), None, {}, radio)
-    start = max((action.get("delay", 0) for action in actions), default=0) + RADIO_JOIN_S
-    return actions + [dict(_join(leader, speaker), delay=start) for speaker in speakers[1:]]
+def _play_radio(speaker, radio):
+    return {"service": "media_player/play_media",
+            "data": {"entity_id": speaker, "media_content_id": radio,
+                     "media_content_type": "music"}}
 
 
 def _playing(state):
@@ -268,11 +258,16 @@ class AssistRooms(hass.Hass):
         area = data.get("area_id")
         if event_name == "assist_radio":
             speakers = self._group_speakers(area, event_name)
-            if len(speakers) > 1:
-                self._run_actions("radio", radio_actions(
-                    speakers, {entity: self._read(entity) for entity in speakers}, self.radio))
+            if not speakers:
+                self.log(f"{event_name}: no speaker configured for area {area!r}", level="WARNING")
                 return
-            area = next((room for room, entity in self.speakers.items() if [entity] == speakers), None)
+            first = speakers[0]
+            leader, members = _group_of(first, self._read(first))
+            actions = [_play_radio(leader, self.radio)]
+            actions.extend(dict(_join(leader, speaker), delay=RADIO_JOIN_S)
+                           for speaker in speakers[1:] if speaker not in members)
+            self._run_actions(area, actions)
+            return
         speaker = self.speakers.get(area) if isinstance(area, str) else None
         if not speaker:
             self.log(f"{event_name}: no speaker configured for area {area!r}", level="WARNING")
