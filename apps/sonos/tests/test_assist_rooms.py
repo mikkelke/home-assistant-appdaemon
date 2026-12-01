@@ -94,7 +94,8 @@ class IntentDecisions(unittest.TestCase):
     def test_radio_unjoins_then_plays_later(self):
         delayed = {**radio_action(), "delay": 1}
         self.assertEqual(self.decide("assist_radio", state(grouped=True)), [{
-            "event": "request_sonos_group_unjoin", "data": {"entity_id": BATHROOM},
+            "event": "request_sonos_group_unjoin",
+            "data": {"entity_id": BATHROOM, "starting_radio": True},
         }, delayed])
 
     def test_radio_alone_plays_immediately(self):
@@ -208,7 +209,8 @@ class AssistRoomsGlue(AppTest):
         app = make_app()
         app.states[BATHROOM] = state(grouped=True)
         app._on_intent("assist_radio", {"area_id": "bathroom"}, {})
-        app.fire_event.assert_called_once_with("request_sonos_group_unjoin", entity_id=BATHROOM)
+        app.fire_event.assert_called_once_with(
+            "request_sonos_group_unjoin", entity_id=BATHROOM, starting_radio=True)
         app.call_service.assert_not_called()
         timer = app.run_in.call_args
         self.assertEqual(timer.args[1], 1)

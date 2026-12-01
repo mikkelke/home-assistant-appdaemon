@@ -99,7 +99,8 @@ def intent_actions(event_name, speaker, state, master, master_state, radio):
             return [{"service": "media_player/media_pause", "data": {"entity_id": speaker}}]
     if event_name == "assist_radio":
         if grouped:
-            return [unjoin, dict(play_radio, delay=1)]
+            return [dict(unjoin, data={"entity_id": speaker, "starting_radio": True}),
+                    dict(play_radio, delay=1)]
         return [play_radio]
     return []
 

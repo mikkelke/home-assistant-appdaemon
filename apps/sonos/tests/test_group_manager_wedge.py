@@ -56,6 +56,7 @@ def make_app():
     app._family_zone_recheck_pending = False
     app._family_detached = {}
     app._family_detach_handle = None
+    app._radio_start_until = {}
 
     app.log_calls = []      # (level, message)
     app.scheduled = []      # (callback, delay, kwargs, handle)
