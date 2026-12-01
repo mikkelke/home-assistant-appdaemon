@@ -1,0 +1,9 @@
+AssistPersonalListening:
+  module: assist_personal_listening
+  class: AssistPersonalListening
+  dependencies:
+    - AssistMyMusic
+  log: sonos_log
+  catalog_socket: /conf/private/listening/catalog.sock
+  profile_path: /conf/private/listening/profile.json
+  ai_task: ai_task.openai_evaluation
