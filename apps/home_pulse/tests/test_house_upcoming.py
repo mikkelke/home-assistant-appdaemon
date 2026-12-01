@@ -780,60 +780,30 @@ def done_log(app):
 
 
 class HumidifierCleaningTests(unittest.TestCase):
-    ACTIVITY = CONFIG["humidifier_activity"]
-    TANK = "maint:humidifier:tank"
     MONTHLY = "maint:humidifier:monthly"
+    WATER = "maint:humidifier:water"
     DECEMBER = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
 
-    def test_tank_rinse_tracks_actual_use_and_expires_after_inactivity(self):
+    def test_old_daily_anchor_is_dropped_and_rinse_is_part_of_empty_tank_refill(self):
         app = make_app(now=self.DECEMBER)
-        self.assertIn(self.ACTIVITY, {entity for entity, _ in app.listened})
-        for state in ("off", "drying", "no_water", "unknown"):
-            fire(app, self.ACTIVITY, full(state))
-            self.assertNotIn(self.TANK, rows(app))
-        fire(app, self.ACTIVITY, full("manual"))
-        fire(app, self.ACTIVITY, full("off"))
-        self.assertEqual(rows(app)[self.TANK]["detail"], "Due today")
-        self.assertEqual(rows(app)[self.TANK]["done"], "tap")
-        app.terminate()
-        resumed = make_app(app.states, now=app.now, state_dir=app.state_dir)
-        self.assertIn(self.TANK, rows(resumed))
-        tick(resumed, DAY + MIN)
-        self.assertNotIn(self.TANK, rows(resumed))
+        app._on_done(None, {"row": self.MONTHLY}, {})
+        saved = state_file(app)
+        saved["done"]["humidifier:tank"] = {"at": core.utc_iso(app.now)}
+        saved["humid_last_used"] = core.utc_iso(app.now)
+        app.state_file.write_text(json.dumps(saved))
 
-    def test_tank_done_restarts_the_daily_cycle_and_can_be_undone(self):
-        app = make_app(now=self.DECEMBER)
-        fire(app, self.ACTIVITY, full("humidifying"))
-        app._on_done(None, {"row": self.TANK}, {})
-        self.assertNotIn(self.TANK, rows(app))
-        app._on_undo(None, {"row": self.TANK}, {})
-        self.assertIn(self.TANK, rows(app))
-        app._on_done(None, {"row": self.TANK}, {})
-        tick(app, DAY)
-        self.assertIn(self.TANK, rows(app))
-        self.assertEqual([entry["event"] for entry in done_log(app)], ["done", "undo", "done"])
+        app = make_app(now=self.DECEMBER, state_dir=app.state_dir)
+        self.assertEqual(app._anchors["humidifier:monthly"], saved["done"]["humidifier:monthly"])
+        self.assertNotIn("humidifier:tank", app._anchors)
+        self.assertNotIn("humid_last_used", state_file(app))
+        self.assertEqual({key for key in rows(app) if key.startswith("maint:humidifier:")}, {self.MONTHLY})
 
-    def test_tank_does_not_become_due_again_without_use_since_rinsing(self):
-        app = make_app(now=self.DECEMBER)
-        fire(app, self.ACTIVITY, full("humidifying"))
-        fire(app, self.ACTIVITY, full("off"))
-        tick(app, MIN)
-        app._on_done(None, {"row": self.TANK}, {})
-        tick(app, 12 * 60 * MIN)
-        self.assertNotIn(self.TANK, rows(app))
-        fire(app, self.ACTIVITY, full("humidifying"))
-        self.assertIn(self.TANK, rows(app))
-
-    def test_startup_reads_recent_humidification_from_the_existing_log(self):
-        now = self.DECEMBER
-        with tempfile.TemporaryDirectory() as work:
-            log = Path(work) / "humidifier.jsonl"
-            for kind, stop, shown in (("humidify", now - 2 * DAY, False),
-                                      ("dry", now - MIN, False),
-                                      ("humidify", now - MIN, True)):
-                log.write_text(f'{json.dumps({"kind": kind, "stop": iso(stop)})}\n{{partial\n')
-                app = make_app(now=now, humidifier_log_file=str(log))
-                self.assertEqual(self.TANK in rows(app), shown)
+        fire(app, CONFIG["humidifier_water"], full("empty"))
+        self.assertEqual({key for key in rows(app) if key.startswith("maint:humidifier:")}, {self.MONTHLY, self.WATER})
+        self.assertIn("Rinse before refilling", rows(app)[self.WATER]["detail"])
+        self.assertNotIn("done", rows(app)[self.WATER])
+        fire(app, CONFIG["humidifier_water"], full("medium"))
+        self.assertNotIn(self.WATER, rows(app))
 
     def test_monthly_clean_dates_from_installation_or_done_and_is_quiet(self):
         app = make_app(now=self.DECEMBER)

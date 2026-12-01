@@ -22,7 +22,7 @@ XBLOOM = ("coffee:rinse", "coffee:burrs", "coffee:descale")
 class CoverageTests(unittest.TestCase):
     def test_every_task_and_every_rober2_part_has_a_guide_and_nothing_else_does(self):
         wanted = {task.key for task in runs.TASKS} | {f"rober2:{part}" for part, _, _ in maint.ROBER2_PARTS}
-        wanted.update(humid.TASKS)
+        wanted.update((humid.WATER, humid.MONTHLY))
         wanted.add("stick:clogged")
         self.assertEqual(set(guides.GUIDES), wanted)
         self.assertEqual(set(MIELE) | set(XBLOOM) | {"stick:filters"}, {task.key for task in runs.TASKS})

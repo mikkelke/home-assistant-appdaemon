@@ -24,6 +24,8 @@ heavily stained, dirty, damaged or substantially shrunken, or if water
 consumption fails to recover after cleaning. SwitchBot bases wick life on
 water quality, usage and regular care.
 
-The Home Assistant timeline uses one task for the tank and one for the monthly
-clean. The device's Clean Filter lamp remains the indicator for operating hours.
+The household rinses the tank whenever it refills it. Home Assistant includes
+the rinse in the empty-tank refill reminder and keeps the monthly clean as
+its own task. The device's Clean Filter lamp remains the indicator for
+operating hours.
 [SwitchBot care and maintenance](https://support.switch-bot.com/hc/en-us/articles/20579856621463-Care-and-Maintenance-For-SwitchBot-Evaporative-Humidifier)

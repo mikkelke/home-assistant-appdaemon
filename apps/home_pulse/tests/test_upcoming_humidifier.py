@@ -24,10 +24,14 @@ class RefillRow(unittest.TestCase):
         [row] = humid.rows(CFG, "empty")
         self.assertTrue(core.is_valid_row(row), row)
         self.assertEqual((row["id"], row["kind"], row["area"], row["title"], row["detail"]),
-                         ("maint:humidifier:water", "maint", "bedroom", "Refill the humidifier", "Tank empty, it cannot run"))
+                         ("maint:humidifier:water", "maint", "bedroom", "Refill the humidifier",
+                          "Tank empty. Rinse before refilling."))
         self.assertEqual(row["icon"], "mdi:water")
         self.assertEqual(row["audience"], "admin")
         self.assertNotIn("at", row)
+        self.assertNotIn("done", row)
+        self.assertEqual(row["steps"][1], "Empty it and rinse it with clean water.")
+        self.assertIn("Refill", row["steps"][2])
 
     def test_other_levels_give_none(self):
         for level in ("low", "medium", "high", "unavailable", "unknown", None):
