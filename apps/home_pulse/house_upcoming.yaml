@@ -100,12 +100,11 @@ HouseUpcoming:
   ice_push_from: "07:00:00"
   ice_push_until: "22:00:00"
 
-  # The bedroom humidifier's water level: a "Refill the humidifier" row in humidifier_area when empty.
+  # When empty, the "Refill the humidifier" row includes the tank rinse.
   # BedroomHumidifier handles the empty-tank push.
   humidifier_water: sensor.evaporative_humidifier_271a_water_level
   humidifier_area: bedroom
-  # Calendar cleaning counts from installation until the first Done. Show the daily rinse after actual use.
-  humidifier_activity: sensor.bedroom_humidifier
+  # Monthly cleaning counts from installation until the first Done.
   humidifier_maintenance_from: "2026-11-24"
 
   # One line per houseplant: name, area and water (optional, the litres to pour, which the row's title

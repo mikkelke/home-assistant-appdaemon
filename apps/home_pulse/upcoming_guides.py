@@ -20,11 +20,11 @@ class Guide(NamedTuple):
 
 
 GUIDES = {
-    "humidifier:tank": Guide(
+    "humidifier:water": Guide(
         steps=(
             "Switch off and unplug the humidifier. Lift out the water tank.",
             "Empty it and rinse it with clean water.",
-            "Refill with fresh water if you plan to use the humidifier. Put the tank back in place.",
+            "Refill with fresh water and put the tank back in place.",
         ),
         warn="Never tip the humidifier to empty it.",
     ),
