@@ -7,3 +7,5 @@ AssistPersonalListening:
   catalog_socket: /conf/private/listening/catalog.sock
   profile_path: /conf/private/listening/profile.json
   ai_task: ai_task.openai_evaluation
+  kitchen_satellite: assist_satellite.kitchen_tablet_assist_satellite
+  kitchen_phone_address: "d6462f88944242db9e31bdff598edc25_100_40004"

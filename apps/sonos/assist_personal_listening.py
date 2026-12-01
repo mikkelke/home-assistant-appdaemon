@@ -63,6 +63,37 @@ def recent_reading(state, now):
     return -115 <= reading <= 0 and age is not None and 0 <= age <= 20
 
 
+def kitchen_model_match(state):
+    attrs = state.get("attributes") or {}
+    confidence = attrs.get("confidence")
+    scanners = attrs.get("fresh_scanners")
+    return (
+        area_key(state.get("state")) == "kitchen" and attrs.get("source") == "model"
+        and type(confidence) in (float, int) and 0.85 <= confidence <= 1
+        and type(scanners) is int and scanners >= 3
+    )
+
+
+def locator_recent(state, now):
+    # AppDaemon merges timestamps from its own HA set_state replies into attributes.
+    attributes = state.get("attributes") or {}
+    reports = (state.get("last_reported"), attributes.get("last_reported"))
+    timestamps = [report for report in reports if report] or [state.get("last_updated")]
+    return any(age is not None and 0 <= age <= 30 for age in (utc_age(stamp, now) for stamp in timestamps))
+
+
+def kitchen_advert_received(envelope, address, now):
+    response = (envelope or {}).get("result", {}).get("response") or {}
+    device = response.get("devices", response).get(address) or {}
+    if device.get("area_id") != "kitchen":
+        return False
+    for advert in (device.get("adverts") or {}).values():
+        stamp = advert.get("stamp")
+        if advert.get("area_id") == "kitchen" and type(stamp) in (int, float) and 0 < stamp <= now <= stamp + 45:
+            return True
+    return False
+
+
 def episode_key(episode):
     return area_key(episode.get("name"))
 
@@ -99,7 +130,16 @@ class AssistPersonalListening(hass.Hass):
         self.voice = self.get_app("AssistMyMusic")
         self.profile_path = Path(self.args["profile_path"])
         self.pending = {}
+        self.kitchen_run = (None, 0)
+        if satellite := self.args.get("kitchen_satellite"):
+            self.listen_event(self._on_kitchen_satellite, "state_changed", entity_id=satellite, pin=False)
         self.listen_event(self._request, REQUEST)
+
+    def _on_kitchen_satellite(self, _event, data, _kwargs):
+        state = data.get("new_state") or {}
+        if state.get("state") == "listening":
+            # Keep the originating pipeline context when later state changes no longer carry it.
+            self.kitchen_run = ((state.get("context") or {}).get("id"), monotonic())
 
     def _ma(self, command, **args):
         connection = CatalogConnection(self.args["catalog_socket"])
@@ -116,17 +156,49 @@ class AssistPersonalListening(hass.Hass):
     def _origin(self, context):
         if not context.get("id") or context.get("user_id"):
             return None
+        run, started = self.kitchen_run
+        if context["id"] == run and 0 <= monotonic() - started <= 120:
+            return "kitchen"
         for satellite, (run, started) in self.voice.radio_contexts.copy().items():
             if run == context["id"] and 0 <= monotonic() - started <= 120:
                 return self.voice.satellites.get(satellite)
         return None
 
     def _mikkel(self, area):
-        display = self.get_state("sensor.bathroom_display", attribute="all") or {}
         ble = {person: self.get_state(entity) for person, entity in self.voice.ble_areas.items()}
+        if area == "kitchen":
+            return self._mikkel_in_kitchen(ble)
+        display = self.get_state("sensor.bathroom_display", attribute="all") or {}
         rssi = self.get_state("sensor.bathroom_display_mikkel_phone_rssi", attribute="all")
         occupied = self.get_state("binary_sensor.bathroom_active") == "on"
         return listener_is_mikkel(area, display, recent_reading(rssi, datetime.now(timezone.utc)), occupied, ble)
+
+    def _mikkel_in_kitchen(self, ble):
+        activity = self.get_state("binary_sensor.kitchen_active", attribute="all") or {}
+        if (
+            activity.get("state") != "on" or activity.get("attributes", {}).get("stale") not in (False, "false")
+            or {person for person, room in ble.items() if area_key(room) == "kitchen"} != {"Mikkel"}
+        ):
+            return False
+
+        owner = self.get_state("sensor.mikkel_ble_room", attribute="all") or {}
+        now = datetime.now(timezone.utc)
+        if not kitchen_model_match(owner) or not locator_recent(owner, now):
+            return False
+        for person in ble.keys() - {"Mikkel"}:
+            model = self.get_state(f"sensor.{person.lower()}_ble_room", attribute="all") or {}
+            if kitchen_model_match(model) and locator_recent(model, now):
+                return False
+
+        try:
+            address = self.args["kitchen_phone_address"]
+            snapshot = self.call_service(
+                "bermuda/dump_devices", addresses=address, redact=False, return_response=True,
+                hass_timeout=2, suppress_log_messages=True,
+            )
+            return kitchen_advert_received(snapshot, address, monotonic())
+        except Exception:
+            return False
 
     def _series(self, pool, query, interests):
         library = pool.submit(self._ma, "music/podcasts/library_items", limit=20)
