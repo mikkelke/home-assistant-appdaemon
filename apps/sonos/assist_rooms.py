@@ -20,8 +20,9 @@ room's existing group to radio by starting it on the coordinator. Its area_id ma
 several rooms (a list or a comma separated string). Any requested rooms outside the
 group join it RADIO_JOIN_S later.
 assist_music_everywhere carries the same room list as target_areas, with an optional
-origin area_id. It adds those rooms to a playing group or starts the default radio
-once and waits for playback before joining them.
+origin area_id. It adds those rooms to a playing group, preferring the origin's
+coordinator. With nothing playing it resumes the origin's paused in-scope group or
+starts the default radio. It waits for playback before joining more rooms.
 Group requests use GroupManager's custom events. Unknown areas warn and do nothing;
 satellites without a configured room speaker are ignored.
 
@@ -318,14 +319,19 @@ class AssistRooms(hass.Hass):
                 self._join_music_targets(leader, members, targets)
                 return
 
-        # A fresh radio start must stay inside the explicitly requested rooms.
+        # A new start or resume must stay inside the explicitly requested rooms.
         source = next((leader for leader, members in groups
                        if all(member in targets for member in members)
                        and states.get(leader, {}).get("state") in ("idle", "paused", "off")), None)
         if source is None:
             self.log(f"{event_name}: no in-scope speaker group to start radio", level="WARNING")
             return
-        self._run_actions("music everywhere", [_play_radio(source, self.radio)])
+        origin_leader = groups[0][0] if origin in targets else None
+        if source == origin_leader and states[source]["state"] == "paused":
+            action = {"service": "media_player/media_play", "data": {"entity_id": source}}
+        else:
+            action = _play_radio(source, self.radio)
+        self._run_actions("music everywhere", [action])
         self.run_in(self._join_started_music, MUSIC_START_POLL_S, source=source,
                     targets=targets, generation=self._music_start_generation,
                     waited=MUSIC_START_POLL_S)
@@ -341,7 +347,7 @@ class AssistRooms(hass.Hass):
             self.run_in(self._join_started_music, MUSIC_START_POLL_S,
                         **dict(kwargs, waited=kwargs["waited"] + MUSIC_START_POLL_S))
         else:
-            self.log("assist_music_everywhere: radio did not become visible", level="WARNING")
+            self.log("assist_music_everywhere: playback did not become visible", level="WARNING")
 
     def _join_music_targets(self, leader, members, targets):
         self._run_actions("music everywhere", [_join(leader, speaker) for speaker in targets

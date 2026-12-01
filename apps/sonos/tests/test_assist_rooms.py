@@ -276,19 +276,75 @@ class MusicEverywhere(AppTest):
             "request_sonos_group_join", master_entity_id=BATHROOM, slave_entity_id=KITCHEN)
         self.assertEqual(app.call_service.call_count, 1)
 
-    def test_does_not_start_radio_on_an_idle_group_with_out_of_scope_members(self):
-        app = make_app(speakers={"bathroom": BATHROOM, "bedroom": BEDROOM},
-                       sonos=[BATHROOM, BEDROOM, GUEST_BATHROOM])
+    def test_resumes_paused_origin_coordinator_and_keeps_already_grouped_bathrooms(self):
+        app = make_app(speakers={"bathroom": BATHROOM, "bedroom": BEDROOM,
+                                 "guest_bathroom": GUEST_BATHROOM})
         app.states[BATHROOM] = state("idle")
         app.states[BEDROOM] = state("idle")
-        app.states[GUEST_BATHROOM] = {"state": "idle", "attributes": {
+        app.states[GUEST_BATHROOM] = {"state": "paused", "attributes": {
             "group_members": [GUEST_BATHROOM, BATHROOM],
         }}
+        self.request(app, targets=("bathroom", "guest_bathroom", "bedroom"))
+        app.call_service.assert_called_once_with("media_player/media_play", entity_id=GUEST_BATHROOM)
+        fire(app.run_in.call_args)
+        app.fire_event.assert_not_called()
+        app.states[GUEST_BATHROOM]["state"] = "playing"
+        fire(app.run_in.call_args)
+        app.fire_event.assert_called_once_with(
+            "request_sonos_group_join", master_entity_id=GUEST_BATHROOM, slave_entity_id=BEDROOM)
+
+    def test_origin_playing_coordinator_wins_over_the_selected_playing_master(self):
+        app = make_app(speakers={"bathroom": BATHROOM, "bedroom": BEDROOM,
+                                 "guest_bathroom": GUEST_BATHROOM})
+        app.states[BATHROOM] = state("idle")
+        app.states[GUEST_BATHROOM] = {"state": "playing", "attributes": {
+            "group_members": [GUEST_BATHROOM, BATHROOM],
+        }}
+        self.request(app, targets=("bathroom", "guest_bathroom", "bedroom"))
+        app.call_service.assert_not_called()
+        app.fire_event.assert_called_once_with(
+            "request_sonos_group_join", master_entity_id=GUEST_BATHROOM, slave_entity_id=BEDROOM)
+
+    def test_extends_active_in_scope_playback_before_resuming_paused_origin(self):
+        app = make_app()
+        app.states[BATHROOM] = state("paused")
+        self.request(app, targets=("bathroom", "bedroom"))
+        app.call_service.assert_not_called()
+        app.fire_event.assert_called_once_with(
+            "request_sonos_group_join", master_entity_id=BEDROOM, slave_entity_id=BATHROOM)
+
+    def test_does_not_start_or_resume_an_idle_or_paused_group_with_out_of_scope_members(self):
+        app = make_app(speakers={"bathroom": BATHROOM, "bedroom": BEDROOM},
+                       sonos=[BATHROOM, BEDROOM, GUEST_BATHROOM])
+        app.states[BEDROOM] = state("idle")
+        for playback in ("idle", "paused"):
+            with self.subTest(playback=playback):
+                app.call_service.reset_mock()
+                app.states[BATHROOM] = state(playback)
+                app.states[GUEST_BATHROOM] = {"state": playback, "attributes": {
+                    "group_members": [GUEST_BATHROOM, BATHROOM],
+                }}
+                self.request(app, targets=("bathroom", "bedroom"))
+                app.call_service.assert_called_once_with(
+                    "media_player/play_media", entity_id=BEDROOM,
+                    media_content_id=RADIO, media_content_type="music")
+                app.fire_event.assert_not_called()
+
+    def test_unavailable_origin_starts_p3_on_an_available_target_without_pairing_bathrooms(self):
+        app = make_app(speakers={"bathroom": BATHROOM, "bedroom": BEDROOM,
+                                 "guest_bathroom": GUEST_BATHROOM})
+        app.states.update({
+            BATHROOM: state("unavailable"), BEDROOM: state("idle"), GUEST_BATHROOM: state("idle"),
+        })
         self.request(app, targets=("bathroom", "bedroom"))
         app.call_service.assert_called_once_with(
             "media_player/play_media", entity_id=BEDROOM,
             media_content_id=RADIO, media_content_type="music")
         app.fire_event.assert_not_called()
+        app.states[BEDROOM] = state("playing")
+        fire(app.run_in.call_args)
+        app.fire_event.assert_called_once_with(
+            "request_sonos_group_join", master_entity_id=BEDROOM, slave_entity_id=BATHROOM)
 
     def test_dispatched_radio_without_visible_playback_does_not_join_rooms(self):
         app = make_app()
@@ -300,7 +356,7 @@ class MusicEverywhere(AppTest):
         app.fire_event.assert_not_called()
         self.assertEqual(app.call_service.call_count, 1)
         self.assertEqual(logged(app, "assist_music_everywhere", level="WARNING"),
-                         ["assist_music_everywhere: radio did not become visible"])
+                         ["assist_music_everywhere: playback did not become visible"])
 
     def test_new_request_without_origin_uses_master_and_invalidates_old_join_poll(self):
         app = make_app(speakers={"bathroom": BATHROOM, "bedroom": BEDROOM, "kitchen": KITCHEN})
