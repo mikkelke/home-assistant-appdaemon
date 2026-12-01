@@ -9,7 +9,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -51,19 +51,15 @@ def service(name, **data):
     return {"service": f"media_player/{name}", "data": {"entity_id": BATHROOM, **data}}
 
 
-def radio_action():
-    return service("play_media", media_content_id=RADIO, media_content_type="music")
-
-
 class IntentDecisions(unittest.TestCase):
     def decide(self, event, full=None, playing_group=None):
-        return ar.intent_actions(event, BATHROOM, full or state(), RADIO,
+        return ar.intent_actions(event, BATHROOM, full or state(),
                                  playing_group=playing_group)
 
     def test_decisions_do_not_mutate_state(self):
         full = state(grouped=True)
         before = copy.deepcopy(full)
-        ar.intent_actions("assist_music_leave", BATHROOM, full, RADIO)
+        ar.intent_actions("assist_music_leave", BATHROOM, full)
         self.assertEqual(full, before)
 
     def test_music_here_joins_elected_group_before_local_playback(self):
@@ -75,24 +71,14 @@ class IntentDecisions(unittest.TestCase):
                     "data": {"master_entity_id": BEDROOM, "slave_entity_id": BATHROOM},
                 }])
 
-    def test_music_here_resumes_paused_room(self):
-        self.assertEqual(self.decide("assist_music_here", state("paused")), [service("media_play")])
-
     def test_music_here_stays_in_elected_group_it_already_belongs_to(self):
         self.assertEqual(self.decide("assist_music_here", state("idle"),
                                      playing_group=(BEDROOM, [BEDROOM, BATHROOM])), [])
 
-    def test_music_here_starts_radio_on_an_idle_existing_group(self):
-        actions = ar.intent_actions("assist_music_here", BATHROOM, state("idle", grouped=True),
-                                    RADIO, coordinator=BEDROOM)
-        expected = radio_action()
-        expected["data"]["entity_id"] = BEDROOM
-        self.assertEqual(actions, [expected])
-
-    def test_music_here_starts_radio_otherwise(self):
-        for value in ("idle", "off", "unavailable"):
+    def test_music_here_does_not_start_or_resume_without_a_playing_group(self):
+        for value in ("idle", "paused", "off", "unavailable"):
             with self.subTest(value=value):
-                self.assertEqual(self.decide("assist_music_here", state(value)), [radio_action()])
+                self.assertEqual(self.decide("assist_music_here", state(value, grouped=True)), [])
 
     def test_music_leave_unjoins_group_before_pausing(self):
         self.assertEqual(self.decide("assist_music_leave", state(grouped=True)), [{
@@ -108,7 +94,7 @@ class IntentDecisions(unittest.TestCase):
 
     def test_no_speaker_has_no_intent_actions(self):
         for event in ("assist_music_here", "assist_music_leave"):
-            self.assertEqual(ar.intent_actions(event, None, state(), RADIO), [])
+            self.assertEqual(ar.intent_actions(event, None, state()), [])
 
 
 def make_app(duck_hosts=None, states=None, **app_args):
@@ -225,11 +211,7 @@ class AssistRoomsGlue(AppTest):
                     }},
                 })
                 app._on_intent("assist_music_here", {"area_id": "bathroom"}, {})
-                if playback == "paused":
-                    app.call_service.assert_called_once_with(
-                        "media_player/media_play", entity_id=GUEST_BATHROOM)
-                else:
-                    app.call_service.assert_not_called()
+                app.call_service.assert_not_called()
                 app.fire_event.assert_not_called()
 
     def test_music_here_prefers_earliest_session_over_selected_master_and_playing_origin(self):
@@ -286,10 +268,24 @@ class AssistRoomsGlue(AppTest):
             }},
         })
         app._on_intent("assist_music_here", {"area_id": "bathroom"}, {})
-        app.call_service.assert_called_once_with(
-            "media_player/play_media", entity_id=BATHROOM,
-            media_content_id=RADIO, media_content_type="music")
+        app.call_service.assert_not_called()
         app.fire_event.assert_not_called()
+
+    def test_music_here_reports_only_this_correlated_request(self):
+        for local_state, remote_state, status in (
+            ("idle", "playing", "requested"),
+            ("playing", "idle", "already"),
+            ("paused", "idle", "nothing_playing"),
+        ):
+            with self.subTest(status=status):
+                app = make_app(states={BATHROOM: state(local_state), BEDROOM: state(remote_state)})
+                app._on_intent("assist_music_here", {"area_id": "bathroom", "request": "fixture"}, {})
+                app.call_service.assert_not_called()
+                expected = [call("assist_music_here_result", request="fixture", status=status)]
+                if status == "requested":
+                    expected.insert(0, call("request_sonos_group_join",
+                                            master_entity_id=BEDROOM, slave_entity_id=BATHROOM))
+                self.assertEqual(app.fire_event.call_args_list, expected)
 
     def test_music_here_prefers_origin_when_start_times_are_unknown(self):
         app = make_app()
@@ -348,9 +344,9 @@ class AssistRoomsGlue(AppTest):
 
 
 class MusicEverywhere(AppTest):
-    def request(self, app, targets=("bathroom", "bedroom", "kitchen"), origin="bathroom"):
+    def request(self, app, targets=("bathroom", "bedroom", "kitchen"), origin="bathroom", **options):
         app._on_music_everywhere("assist_music_everywhere", {
-            "area_id": origin, "target_areas": list(targets),
+            "area_id": origin, "target_areas": list(targets), **options,
         }, {})
 
     def test_expands_existing_playback_on_its_authoritative_coordinator(self):
@@ -370,6 +366,43 @@ class MusicEverywhere(AppTest):
         self.assertTrue(all(call.args == ("request_sonos_group_join",)
                             for call in app.fire_event.call_args_list))
         app.call_service.assert_not_called()
+        app.run_in.assert_not_called()
+
+    def test_idle_targets_join_oldest_eligible_music_elsewhere(self):
+        app = make_app(speakers={"bathroom": BATHROOM, "bedroom": BEDROOM,
+                                 "kitchen": KITCHEN, "guest_bathroom": GUEST_BATHROOM},
+                       states={
+                           BATHROOM: state("idle"),
+                           BEDROOM: state("idle"),
+                           KITCHEN: dict(state(), last_changed="2026-10-01T08:20:00Z"),
+                           GUEST_BATHROOM: dict(state(), last_changed="2026-10-01T08:10:00Z"),
+                       })
+        self.request(app, targets=("bathroom", "bedroom"))
+        self.assertEqual(app.fire_event.call_args_list, [
+            call("request_sonos_group_join", master_entity_id=GUEST_BATHROOM, slave_entity_id=BATHROOM),
+            call("request_sonos_group_join", master_entity_id=GUEST_BATHROOM, slave_entity_id=BEDROOM),
+        ])
+        app.call_service.assert_not_called()
+        app.run_in.assert_not_called()
+
+    def test_in_scope_playback_wins_over_older_music_elsewhere(self):
+        app = make_app(speakers={"bathroom": BATHROOM, "bedroom": BEDROOM, "kitchen": KITCHEN},
+                       states={
+                           BATHROOM: state("idle"),
+                           BEDROOM: dict(state(), last_changed="2026-10-01T08:20:00Z"),
+                           KITCHEN: dict(state(), last_changed="2026-10-01T08:00:00Z"),
+                       })
+        self.request(app, targets=("bathroom", "bedroom"))
+        app.fire_event.assert_called_once_with(
+            "request_sonos_group_join", master_entity_id=BEDROOM, slave_entity_id=BATHROOM)
+        app.call_service.assert_not_called()
+        app.run_in.assert_not_called()
+
+    def test_explicit_join_only_never_resumes_or_starts_radio(self):
+        app = make_app(states={BATHROOM: state("paused"), BEDROOM: state("idle")})
+        self.request(app, targets=("bathroom", "bedroom"), join_only=True)
+        app.call_service.assert_not_called()
+        app.fire_event.assert_not_called()
         app.run_in.assert_not_called()
 
     def test_dispatches_p3_once_and_waits_until_playback_becomes_visible(self):

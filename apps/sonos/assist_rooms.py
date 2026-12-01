@@ -12,17 +12,13 @@ QUIET_S, which bridges the gap between an answer and a follow-up turn. Nothing i
 no volume is written and ducking never pauses a group. Only ducks made here are lifted;
 a request that fails is logged and owns nothing.
 
-Intent events carry area_id. assist_music_here joins the oldest playing Sonos group
-in the voice-configured rooms, otherwise resumes the origin's paused group or starts
-radio. assist_music_leave requests unjoin
-when grouped, otherwise pauses a playing speaker. assist_radio switches the first
-room's existing group to radio by starting it on the coordinator. Its area_id may name
-several rooms (a list or a comma separated string). Any requested rooms outside the
-group join it RADIO_JOIN_S later.
-assist_music_everywhere carries the same room list as target_areas, with an optional
-origin area_id. It adds those rooms to a playing group, preferring the origin's
-coordinator. With nothing playing it resumes the origin's paused in-scope group or
-starts the default radio. It waits for playback before joining more rooms.
+Intent events carry area_id. assist_music_here joins the oldest playing music
+group. It can return a correlated result when given a request ID. assist_music_leave
+requests unjoin when grouped, otherwise pauses a playing speaker. assist_radio
+switches the first room's existing group to radio by starting it on the coordinator.
+Its area_id may name several rooms (a list or a comma separated string). Any
+requested rooms outside the group join it RADIO_JOIN_S later.
+assist_music_everywhere reuses playing music before it tries to start anything.
 Group requests use GroupManager's custom events. Unknown areas warn and do nothing;
 satellites without a configured room speaker are ignored.
 
@@ -82,7 +78,7 @@ def sonos_duck(host, duck):
         pass
 
 
-def intent_actions(event_name, speaker, state, radio, *, coordinator=None, playing_group=None):
+def intent_actions(event_name, speaker, state, *, playing_group=None):
     """Decide services and group requests without changing the supplied states."""
     if not speaker:
         return []
@@ -91,15 +87,10 @@ def intent_actions(event_name, speaker, state, radio, *, coordinator=None, playi
     grouped = len(members) > 1
     unjoin = {"event": "request_sonos_group_unjoin", "data": {"entity_id": speaker}}
     if event_name == "assist_music_here":
-        if playing_group is not None:
-            leader, members = playing_group
-            return [] if speaker in members else [_join(leader, speaker)]
-        if playback == "playing":
+        if playing_group is None:
             return []
-        if playback == "paused":
-            return [{"service": "media_player/media_play",
-                     "data": {"entity_id": coordinator or speaker}}]
-        return [_play_radio(coordinator or speaker, radio)]
+        leader, members = playing_group
+        return [] if speaker in members else [_join(leader, speaker)]
     if event_name == "assist_music_leave":
         if grouped:
             return [unjoin]
@@ -361,19 +352,18 @@ class AssistRooms(hass.Hass):
         if not speaker:
             self.log(f"{event_name}: no speaker configured for area {area!r}", level="WARNING")
             return
-        room_state = self._read(speaker)
-        coordinator = None
-        playing_group = None
         if event_name == "assist_music_here":
             states = self.get_state("media_player") or {}
             playing_group = self._oldest_playing_group(speaker, states)
-            leader, _ = self._radio_group(speaker, states)
-            leader_state = states.get(leader, {})
-            if leader_state.get("state") in ("playing", "paused", "idle", "off"):
-                room_state = leader_state
-                coordinator = leader
-        self._run_actions(area, intent_actions(event_name, speaker, room_state, self.radio,
-                                              coordinator=coordinator, playing_group=playing_group))
+            actions = intent_actions(event_name, speaker, None, playing_group=playing_group)
+            self._run_actions(area, actions)
+            if request := data.get("request"):
+                status = "nothing_playing" if playing_group is None else (
+                    "requested" if actions else "already"
+                )
+                self.fire_event("assist_music_here_result", request=request, status=status)
+            return
+        self._run_actions(area, intent_actions(event_name, speaker, self._read(speaker)))
 
     def _on_music_everywhere(self, event_name, data, kwargs):
         area = data.get("area_id")
@@ -393,6 +383,13 @@ class AssistRooms(hass.Hass):
             if _playing(states.get(leader)):
                 self._join_music_targets(leader, members, targets)
                 return
+
+        if playing_group := self._oldest_playing_group(origin, states):
+            leader, members = playing_group
+            self._join_music_targets(leader, members, targets)
+            return
+        if data.get("join_only") is True:
+            return
 
         # A new start or resume must stay inside the explicitly requested rooms.
         source = next((leader for leader, members in groups
