@@ -1,0 +1,46 @@
+alias: Bathroom brightness
+description: >-
+  Set all six bathroom spotlights to the explicitly requested brightness percentage. Maximum,
+  full brightness, maks and fuld styrke mean 100. The selected brightness lasts until the lights turn off.
+mode: queued
+fields:
+  brightness_pct:
+    name: Brightness percentage
+    description: Percentage from 0 to 100 inclusive. Maximum is 100. Zero turns the lights off.
+    required: true
+    selector:
+      number:
+        min: 0
+        max: 100
+        step: 1
+        mode: box
+        unit_of_measurement: '%'
+sequence:
+  - if:
+      - condition: template
+        value_template: >-
+          {{ brightness_pct is not defined or not is_number(brightness_pct)
+          or not 0 <= brightness_pct | float <= 100 }}
+    then:
+      - stop: Specify a brightness percentage from 0 to 100.
+        error: true
+  - if:
+      - condition: template
+        value_template: '{{ brightness_pct | float > 0 }}'
+    then:
+      - action: adaptive_lighting.set_manual_control
+        data:
+          entity_id: switch.adaptive_lighting_bathroom
+          lights:
+            - light.bathroom_main_lights
+            - light.bathroom_bath_light
+          manual_control: true
+      - action: light.turn_on
+        target:
+          entity_id: light.bathroom_lights
+        data:
+          brightness_pct: '{{ brightness_pct | float }}'
+    else:
+      - action: light.turn_off
+        target:
+          entity_id: light.bathroom_lights

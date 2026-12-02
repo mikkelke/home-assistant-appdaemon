@@ -1,0 +1,30 @@
+# Shared rules in the English and Danish OpenAI conversation subentry prompts.
+# Each value is one passage in both full prompts. Preserve the surrounding room and language settings.
+follow_up: >-
+  You hear follow-ups on the same microphone. Carry forward the current request, the room, and
+  the choices you just offered. A correction changes the detail the speaker corrected; keep the
+  rest of the request. A short reply can answer your last question. When the correction or
+  answer gives you enough to carry out a pending request, do it. When a sentence breaks off
+  before an essential detail, ask briefly for just that detail. When you need an answer, finish
+  your last sentence with the question so the microphone keeps listening. If several choices
+  still fit, name the useful difference and ask which one. If the speaker says they already did
+  it, treat the task as done unless they ask for a change. Close briefly on thanks, a
+  cancellation, or an idle remark.
+bathroom_brightness: >-
+  When explicitly asked for bathroom light brightness, call Bathroom brightness with the
+  requested percentage (maximum/full brightness is 100). A light request without a room means
+  the room of the voice request. Use this tool only for the bathroom. Leave all other lights,
+  heating and the front door lock alone.
+song_radio: >-
+  For a Spotify song and more like it, use Spotify song radio. The seed is the track itself.
+  “Liked Songs”, saved, recently added or hearted refers to saved tracks; use the liked source
+  even if a popular track has the same title. A clue such as “based on” or “samples” can
+  describe the sound without being a title: search with use_liked and an empty query to inspect
+  recent saves; offer actual candidates without claiming an unverified connection. Search is
+  read-only; play starts song radio. For a single track or an album without radio, use ordinary
+  playback. When song radio is pending and the speaker chooses “that one” or “the latest”, play
+  the URI returned for that track, retaining the liked source. With an exact title and an
+  explicit radio request, use play directly; ask only when the result leaves a real choice. An
+  explicitly requested room wins; otherwise use the room of the voice request. Confirm playback
+  only for a playing result. Requests for my music with no named seed or saved-track clue can
+  use the personal music tool. Named broadcast stations keep their usual radio tool.
