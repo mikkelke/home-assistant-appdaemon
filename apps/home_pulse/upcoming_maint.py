@@ -361,7 +361,7 @@ def battery_row(entity, device, model, st, value, facts, now):
 
 def step_rober2(st, seconds_left, now, *, pressed_at=None, counter_at=None, full_seconds=None):
     """A part is due at zero seconds left; a count that jumps back up clears it only once it has
-    held for HOLD, unless a recent native reset press is followed by a near-full reading."""
+    held for HOLD, unless a native reset press is closely followed by a near-full reading."""
     st = dict(st or {})
     if seconds_left is None:
         return st
@@ -379,14 +379,15 @@ def step_rober2(st, seconds_left, now, *, pressed_at=None, counter_at=None, full
 
 
 def _rober2_reset_confirmed(due_since, pressed_at, counter_at, seconds_left, full_seconds, now):
-    """HA stamps the press before the command runs. Compare source timestamps so the counter
-    and button callbacks can arrive in either order."""
+    """HA stamps the press before the command runs. Compare source timestamps so evidence
+    still counts if the callbacks arrive in either order or the app starts after the reset."""
     if full_seconds is None or not full_seconds - ROBER2_RESET_MARGIN <= seconds_left <= full_seconds:
         return False
     due = parse_iso(due_since)
     pressed = parse_iso(pressed_at)
     changed = parse_iso(counter_at)
-    return bool(due and pressed and changed and due <= pressed <= changed <= now <= pressed + ROBER2_RESET_WINDOW)
+    return bool(due and pressed and changed and due <= pressed <= changed <= now
+                and changed <= pressed + ROBER2_RESET_WINDOW)
 
 
 def rober2_rate(series, now):
