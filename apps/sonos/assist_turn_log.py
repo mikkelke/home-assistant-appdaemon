@@ -79,11 +79,35 @@ def parse_turn(pipeline_id, run, events):
     failure = _first(events, "error")
 
     tool_calls = []
+    watched = {}
     for event in events:
-        calls = _dig(event, "data", "chat_log_delta", "tool_calls")
-        if event.get("type") == "intent-progress" and isinstance(calls, list):
-            tool_calls += [{"name": call.get("tool_name"), "args": call.get("tool_args")}
-                           for call in calls if isinstance(call, dict)]
+        delta = _dig(event, "data", "chat_log_delta")
+        if event.get("type") != "intent-progress" or not isinstance(delta, dict):
+            continue
+        calls = delta.get("tool_calls")
+        for call in calls if isinstance(calls, list) else []:
+            if not isinstance(call, dict):
+                continue
+            entry = {"name": call.get("tool_name"), "args": call.get("tool_args")}
+            tool_calls.append(entry)
+            if call.get("id") and entry["name"] in ("script__bathroom_brightness", "script__spotify_song_radio"):
+                watched[call["id"]] = entry
+        entry = watched.get(delta.get("tool_call_id"))
+        if entry and delta.get("role") == "tool_result" and delta.get("tool_name") == entry["name"]:
+            # Keep the script's actual receipt, never an entire browse result or queue.
+            result = delta.get("result")
+            if not isinstance(result, dict):
+                continue
+            payload = _dig(result, "data", "result")
+            receipt = {"error": result.get("error"), "at": event.get("timestamp")}
+            if isinstance(payload, dict):
+                receipt.update({k: payload[k] for k in ("status", "reason", "room", "queue_items") if k in payload})
+                tracks = payload.get("tracks")
+                if isinstance(tracks, list) and tracks and isinstance(tracks[0], dict):
+                    receipt["track"] = {k: tracks[0][k] for k in ("title", "artist", "uri") if k in tracks[0]}
+                    if payload.get("source") == "recent_liked":
+                        receipt["liked_uris"] = [t["uri"] for t in tracks[:5] if isinstance(t, dict) and t.get("uri")]
+            entry["result"] = receipt
 
     return {
         "v": SCHEMA,

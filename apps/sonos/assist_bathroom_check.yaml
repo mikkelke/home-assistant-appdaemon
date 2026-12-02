@@ -1,0 +1,12 @@
+AssistBathroomCheck:
+  module: assist_bathroom_check
+  class: AssistBathroomCheck
+  log: sonos_log
+  turn_log: /conf/apps/sonos/assist_turn_log.jsonl
+  receipts: /conf/apps/sonos/assist_bathroom_check_state.json
+  satellite: assist_satellite.bathroom_bathroom_display_assist_satellite
+  adaptive: switch.adaptive_lighting_bathroom
+  adaptive_brightness: switch.adaptive_lighting_adapt_brightness_bathroom
+  lights:
+    - light.bathroom_main_lights
+    - light.bathroom_bath_light
