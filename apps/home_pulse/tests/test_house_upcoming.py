@@ -1427,8 +1427,72 @@ class Rober2EstimateTests(unittest.TestCase):
         self.assertNotIn("at", due)
         self.assertEqual([row["id"] for row in last(app)["attributes"]["rows"]].count("maint:rober2:sensor"), 1)
         fire(app, "sensor.rober2_sensor_time_left", full("108000"))
+        self.assertEqual(self.sensor_detail(app), "clean")
         tick(app, 3 * HOUR)
         self.assertEqual(self.sensor_detail(app), "clean by ~20.11 - 37 days")
+
+    def test_a_native_press_and_new_counter_clear_the_due_row_in_either_callback_order(self):
+        for first in ("button", "counter"):
+            with self.subTest(first=first):
+                app = make_app(self.states())
+                button = "button.rober2_reset_sensor_consumable"
+                counter = "sensor.rober2_sensor_time_left"
+                self.assertIn((button, {"attribute": "all"}), app.listened)
+                fire(app, counter, full("-5", changed=NOW))
+                pressed = NOW + MIN
+                app.now = pressed + 2 * MIN
+                changes = (
+                    (button, full(iso(pressed).replace("+00:00", "Z"))),
+                    (counter, full("107880", changed=app.now)),
+                )
+                if first == "counter":
+                    changes = changes[::-1]
+                fire(app, *changes[0])
+                self.assertEqual(self.sensor_detail(app), "clean")
+                fire(app, *changes[1])
+                self.assertEqual(self.sensor_detail(app), "clean by ~20.11 - 37 days")
+
+    def test_every_native_button_clears_its_own_due_part_only_when_its_counter_resets(self):
+        reset_buttons = {
+            "filter": ("button.rober2_reset_air_filter_consumable", "540000"),
+            "main_brush": ("button.rober2_reset_main_brush_consumable", "1080000"),
+            "side_brush": ("button.rober2_reset_side_brush_consumable", "720000"),
+            "sensor": ("button.rober2_reset_sensor_consumable", "108000"),
+        }
+        for part, (button, reset_count) in reset_buttons.items():
+            with self.subTest(part=part):
+                app = make_app(self.states())
+                counter = f"sensor.rober2_{part}_time_left"
+                row = f"maint:rober2:{part}"
+                fire(app, counter, full("-5", changed=NOW))
+                app.now = NOW + MIN
+                fire(app, button, full(iso(app.now)))
+                self.assertNotIn("at", rows(app)[row])
+                app.now += MIN
+                fire(app, counter, full(reset_count, changed=app.now))
+                if part == "main_brush":  # Its estimate is beyond the display horizon after a reset.
+                    self.assertNotIn(row, rows(app))
+                else:
+                    self.assertIn("at", rows(app)[row])
+
+    def test_a_stale_unrelated_or_unconfirmed_press_does_not_clear_a_due_row(self):
+        button = "button.rober2_reset_sensor_consumable"
+        counter = "sensor.rober2_sensor_time_left"
+        for label, pressed_entity, pressed_at, counter_at, seconds in (
+            ("different part", "button.rober2_reset_main_brush_consumable", NOW + MIN, NOW + 2 * MIN, "108000"),
+            ("before due", button, NOW - MIN, NOW + MIN, "108000"),
+            ("old press", button, NOW + 17 * MIN, NOW + 20 * MIN, "108000"),
+            ("old reading", button, NOW + 20 * MIN, NOW + MIN, "108000"),
+            ("partial rise", button, NOW + 18 * MIN, NOW + 19 * MIN, "107879"),
+            ("out of range", button, NOW + 18 * MIN, NOW + 19 * MIN, "109000"),
+        ):
+            with self.subTest(label=label):
+                app = make_app(self.states())
+                fire(app, counter, full("-5", changed=NOW))
+                app.now = NOW + 20 * MIN
+                fire(app, pressed_entity, full(iso(pressed_at)))
+                fire(app, counter, full(seconds, changed=counter_at))
+                self.assertEqual(self.sensor_detail(app), "clean")
 
     def test_estimates_are_never_pushed(self):
         app = make_app(self.states())
