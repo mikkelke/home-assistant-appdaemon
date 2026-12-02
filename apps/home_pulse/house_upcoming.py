@@ -232,6 +232,7 @@ class HouseUpcoming(hass.Hass):
 
     def _sources(self):
         sources = list(self.rober2_entities.values())
+        sources += [button for button, _ in maint.ROBER2_RESETS.values()]
         sources += [self.washer_entity, self.price_entity, self.profiles_entity, self.rain_alert, self.rain_home,
                     self.stick_entity, self.ice_cfg["entity"], self.ice_cfg["air"], self.ice_cfg["person"]]
         sources += list(self.rain_doors) + list(self.inventory["devices"]) + list(self.plants)
@@ -483,9 +484,15 @@ class HouseUpcoming(hass.Hass):
         self._ice = ice.accrue(self._ice, maint.reading(self._state_of(self.ice_cfg["air"])), now)
         rows, conditions = [], []
 
-        left = {part: maint.reading(self._state_of(entity)) for part, entity in self.rober2_entities.items()}
-        for part, seconds in left.items():
-            self._rober2[part] = maint.step_rober2(self._rober2.get(part), seconds, now)
+        left = {}
+        for part, entity in self.rober2_entities.items():
+            counter = self._cache.get(entity) or {}
+            left[part] = maint.reading(counter.get("state"))
+            button, full_seconds = maint.ROBER2_RESETS[part]
+            self._rober2[part] = maint.step_rober2(
+                self._rober2.get(part), left[part], now,
+                pressed_at=self._state_of(button), counter_at=counter.get("last_changed"), full_seconds=full_seconds,
+            )
         found = maint.rober2_rows(self._rober2, self.rober2_area, left, self._rober2_rate, now)
         found += self._run_rows(now)
         stick = maint.stick_rows(self._cache.get(self.stick_entity), self.run_areas["stick"])

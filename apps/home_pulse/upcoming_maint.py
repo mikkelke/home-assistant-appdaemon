@@ -63,6 +63,15 @@ ROBER2_PARTS = (
     ("side_brush", "Rober2 side brush", "replace"),
     ("sensor", "Rober2 sensors", "clean"),
 )
+# Native Roborock reset buttons and the full counters, in seconds.
+ROBER2_RESETS = {
+    "filter": ("button.rober2_reset_air_filter_consumable", 540000),
+    "main_brush": ("button.rober2_reset_main_brush_consumable", 1080000),
+    "side_brush": ("button.rober2_reset_side_brush_consumable", 720000),
+    "sensor": ("button.rober2_reset_sensor_consumable", 108000),
+}
+ROBER2_RESET_WINDOW = timedelta(minutes=2)
+ROBER2_RESET_MARGIN = 120
 ROBER2_ICON = "mdi:robot-vacuum"
 ROBER2_RATE_WINDOW = timedelta(days=30)
 ROBER2_RATE_MIN_SPAN = timedelta(days=7)
@@ -350,9 +359,9 @@ def battery_row(entity, device, model, st, value, facts, now):
 # ---------------------------------------------------------------- Rober2
 
 
-def step_rober2(st, seconds_left, now):
+def step_rober2(st, seconds_left, now, *, pressed_at=None, counter_at=None, full_seconds=None):
     """A part is due at zero seconds left; a count that jumps back up clears it only once it has
-    held for HOLD, so a one-poll spike to the full count changes nothing."""
+    held for HOLD, unless a recent native reset press is followed by a near-full reading."""
     st = dict(st or {})
     if seconds_left is None:
         return st
@@ -361,9 +370,23 @@ def step_rober2(st, seconds_left, now):
             return {"due_since": utc_iso(now)}
         st.pop("clear_since", None)
         return st
-    if "due_since" in st and _held(st, "clear_since", True, now):
+    if "due_since" in st and (
+        _rober2_reset_confirmed(st["due_since"], pressed_at, counter_at, seconds_left, full_seconds, now)
+        or _held(st, "clear_since", True, now)
+    ):
         return {}
     return st
+
+
+def _rober2_reset_confirmed(due_since, pressed_at, counter_at, seconds_left, full_seconds, now):
+    """HA stamps the press before the command runs. Compare source timestamps so the counter
+    and button callbacks can arrive in either order."""
+    if full_seconds is None or not full_seconds - ROBER2_RESET_MARGIN <= seconds_left <= full_seconds:
+        return False
+    due = parse_iso(due_since)
+    pressed = parse_iso(pressed_at)
+    changed = parse_iso(counter_at)
+    return bool(due and pressed and changed and due <= pressed <= changed <= now <= pressed + ROBER2_RESET_WINDOW)
 
 
 def rober2_rate(series, now):

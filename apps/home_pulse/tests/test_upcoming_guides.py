@@ -153,11 +153,17 @@ class StepContentTests(unittest.TestCase):
         self.assertIn("unplug", steps[0].lower())
         self.assertIn("brush", steps[1].lower())
 
-    def test_each_rober2_part_ends_with_resetting_its_counter(self):
+    def test_each_rober2_guide_covers_the_physical_maintenance(self):
+        final_steps = {
+            "filter": "Refit the dust bin.",
+            "main_brush": "Fit the new brush and snap the cover back on.",
+            "side_brush": "Press the new brush on until it sits firm.",
+            "sensor": "Wipe the charging contacts on the robot and on the dock.",
+        }
         for part, _, _ in maint.ROBER2_PARTS:
-            self.assertIn("reset", guides.GUIDES[f"rober2:{part}"].steps[-1].lower(), part)
-            button = "Cleaned" if part == "sensor" else "Done"
-            self.assertIn(f"Tap {button} here to reset", guides.GUIDES[f"rober2:{part}"].steps[-1], part)
+            self.assertEqual(guides.GUIDES[f"rober2:{part}"].steps[-2:], (
+                final_steps[part], "Switch the robot back on and put it on the dock.",
+            ), part)
 
 
 if __name__ == "__main__":
