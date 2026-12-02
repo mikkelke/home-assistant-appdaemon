@@ -156,7 +156,8 @@ class StepContentTests(unittest.TestCase):
     def test_each_rober2_part_ends_with_resetting_its_counter(self):
         for part, _, _ in maint.ROBER2_PARTS:
             self.assertIn("reset", guides.GUIDES[f"rober2:{part}"].steps[-1].lower(), part)
-            self.assertIn("tap done here to reset", guides.GUIDES[f"rober2:{part}"].steps[-1].lower(), part)
+            button = "Cleaned" if part == "sensor" else "Done"
+            self.assertIn(f"Tap {button} here to reset", guides.GUIDES[f"rober2:{part}"].steps[-1], part)
 
 
 if __name__ == "__main__":

@@ -197,7 +197,7 @@ GUIDES = {
             "Wipe the cliff sensors on the underside and the wall sensor on the bumper with a soft dry cloth.",
             "Wipe the charging contacts on the robot and on the dock.",
             "Switch the robot back on and put it on the dock.",
-            "Tap Done here to reset the robot's sensor counter.",
+            "Tap Cleaned here to reset the robot's sensor counter.",
         ),
         warn="",
     ),
