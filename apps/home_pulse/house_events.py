@@ -498,7 +498,9 @@ class HouseEvents(hass.Hass):
 
         # Who came in or went out (sensor.door_entry), and the night.
         self.door_entry = self.args.get("door_entry")
-        self.departure_trackers = self.args.get("departure_trackers", {})
+        self.departure_trackers = {
+            entry["name"]: entry["tracker"] for entry in self.args.get("departure_trackers", [])
+        }
         self._pending_departures = {}
         self._wifi_departures = {}
         if self.door_entry:
@@ -520,7 +522,8 @@ class HouseEvents(hass.Hass):
         # Publish immediately so the dashboard has an entity to read even before
         # the first event (and so the restored feed reappears after a reload).
         self._publish()
-        self.log(f"HouseEvents initialized - {len(self.events)} restored, feed at {self.feed_entity}")
+        self.log(f"HouseEvents initialized - {len(self.events)} restored, feed at {self.feed_entity}, "
+                 f"{len(self.departure_trackers)} departure trackers")
 
     # -- callbacks ----------------------------------------------------------
 

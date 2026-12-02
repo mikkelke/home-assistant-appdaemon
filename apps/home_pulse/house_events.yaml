@@ -22,9 +22,9 @@ HouseEvents:
   # "Came home". For departures, a landing visit must be followed by Wi-Fi reporting away.
   door_entry: sensor.door_entry
   departure_trackers:
-    Mikkel: device_tracker.mikkels_ofx9p
-    Claudia: device_tracker.claudias_iphone_2
-    Kristine: device_tracker.kristines_iphone
+    - {name: Mikkel, tracker: device_tracker.mikkels_ofx9p}
+    - {name: Claudia, tracker: device_tracker.claudias_iphone_2}
+    - {name: Kristine, tracker: device_tracker.kristines_iphone}
   # One "Night mode on" row per night, and one "Went to bed" row per sleeper per night, seen by
   # that sleeper only (admin_sleepers: admins only), left out when it fell with the night row.
   night_entity: input_boolean.house_night_mode
