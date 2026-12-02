@@ -31,8 +31,6 @@ class SonosNotifier(hass.Hass):
         self.default_chime_path = self.args.get("default_chime_path")
         self.tts_platform = self.args.get("tts_platform")
         self.audio_conversion = self.args.get("audio_conversion")
-        self.announce_volume_boost = self.args.get("announce_volume_boost")
-        self.announce_volume_cap = self.args.get("announce_volume_cap")
         self.clip_base_url = (self.args.get("clip_base_url") or "").rstrip("/")
         self.precache_messages = list(dict.fromkeys(m for m in self.args.get("precache_messages") or [] if m))
         self.precache_delay_s = float(self.args.get("precache_delay_s", 60))
@@ -83,8 +81,6 @@ class SonosNotifier(hass.Hass):
             self.log("WARN: 'default_chime_path' is not configured. Chime functionality might be affected if not provided in calls.")
         if not self.tts_platform:
             self.log("Using default TTS platform from chime_tts integration (no explicit tts_platform configured).", level="DEBUG")
-        if self._volume_pct(self.announce_volume_cap) is None:
-            self.log("WARN: 'announce_volume_cap' is missing or not a number. Announcements without a volume_level are not capped.", level="WARNING")
 
         self.log(f"{self.app_name} Initialized. Ready to send notifications.", level=self.log_level)
         self.log(
@@ -209,8 +205,7 @@ class SonosNotifier(hass.Hass):
             override_quiet_hours (bool, optional): Skip the quiet-hours check and announce
                 anyway. For life-safety callers only. Defaults to False.
             volume_level (float, optional): Announcement volume (0.0-1.0) in every target room.
-                When omitted each room announces announce_volume_boost above its own volume, at
-                most announce_volume_cap.
+                When omitted each Sonos speaker uses its own volume.
             **kwargs: cache (default True), offset (default -300) and tts_platform for the
                 chime_tts render. Without tts_platform the voice is AssistTtsFailover's current
                 one, or the configured tts_platform when that app does not answer.
@@ -350,50 +345,23 @@ class SonosNotifier(hass.Hass):
         """The native Sonos entity of a room entity (registry convention: <room>_2)."""
         return room if room.endswith("_2") else f"{room}_2"
 
-    def _announce_groups(self, rooms, volume_level):
-        """{announce volume in percent or None: native entities} for the rooms; one call each.
-
-        A room announces announce_volume_boost above its own volume, at most
-        announce_volume_cap. None means no volume is sent and the speaker plays the clip at its
-        own volume, for a room whose volume cannot be read.
-        """
-        if volume_level is not None:
-            return {self._volume_pct(volume_level): [self._native_twin(room) for room in rooms]}
-        boost_pct = self._volume_pct(self.announce_volume_boost) or 0
-        cap_pct = self._volume_pct(self.announce_volume_cap)
-        groups = {}
-        for room in rooms:
-            pct = self._volume_pct(self.get_state(room, attribute="volume_level"))
-            if pct is not None:
-                pct += boost_pct
-                if cap_pct is not None:
-                    pct = min(pct, cap_pct)
-            groups.setdefault(pct, []).append(self._native_twin(room))
-        return groups
-
     def _play_announcement(self, message, url, rooms, volume_level):
-        """Play the rendered clip as a Sonos audio clip on every room's native entity.
-
-        The calls are dispatched without waiting on each other.
-        Music Assistant is not used because it announces to the members of a Sonos group one
-        after another.
-        """
-        for volume_pct, twins in self._announce_groups(rooms, volume_level).items():
-            extra = {} if volume_pct is None else {"volume": volume_pct}
-            try:
-                self.call_service(
-                    "media_player/play_media",
-                    entity_id=twins,
-                    media_content_id=url,
-                    media_content_type="music",
-                    announce=True,
-                    extra=extra,
-                    callback=lambda result, twins=twins, volume_pct=volume_pct: self._log_announcement_result(
-                        message, twins, volume_pct, result
-                    ),
-                )
-            except Exception as e:
-                self.log(f"Error calling media_player/play_media for {twins}: {e}", level="ERROR")
+        """Send the Sonos audio clip to all native entities in one Home Assistant call."""
+        twins = [self._native_twin(room) for room in rooms]
+        volume_pct = self._volume_pct(volume_level)
+        volume_options = {} if volume_pct is None else {"extra": {"volume": volume_pct}}
+        try:
+            self.call_service(
+                "media_player/play_media",
+                entity_id=twins,
+                media_content_id=url,
+                media_content_type="music",
+                announce=True,
+                callback=lambda result: self._log_announcement_result(message, twins, volume_pct, result),
+                **volume_options,
+            )
+        except Exception as e:
+            self.log(f"Error calling media_player/play_media for {twins}: {e}", level="ERROR")
 
     def _log_announcement_result(self, message, rooms, volume_pct, result):
         volume = "own volume" if volume_pct is None else f"announce volume {volume_pct}%"

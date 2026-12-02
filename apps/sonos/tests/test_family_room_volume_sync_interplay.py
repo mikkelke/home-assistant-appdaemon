@@ -320,20 +320,16 @@ class SonosNotifierInterplay(unittest.TestCase):
         self.rig.advance(30)
         renders = [d for s, d in self.house.calls if s == "chime_tts/say_url"]
         self.assertEqual(len(renders), 1)
-        plays = [d for s, d in self.house.calls if s == "media_player/play_media"]
-        for play in plays:
-            self.assertTrue(play["announce"])
-            self.assertEqual(play["media_content_id"], "http://10.21.0.5:8123/local/chime_tts/clip.mp3")
-        for play in plays:
-            self.assertTrue(all(twin.endswith("_2") for twin in play["entity_id"]))
-        return {twin[: -len("_2")]: play["extra"].get("volume") for play in plays for twin in play["entity_id"]}
+        play, = [d for s, d in self.house.calls if s == "media_player/play_media"]
+        self.assertTrue(play["announce"])
+        self.assertEqual(play["media_content_id"], "http://10.21.0.5:8123/local/chime_tts/clip.mp3")
+        rooms = kwargs.get("target_speakers", self.app.tts_group_all)
+        self.assertCountEqual(play["entity_id"], [f"{room}_2" for room in rooms])
+        return play
 
     def test_an_announcement_while_the_family_group_plays_writes_nothing(self):
-        announced = self.announce()
-        self.assertEqual(sorted(announced), sorted(self.app.tts_group_all))
-        for room in FAMILY:
-            expected = round(self.before[room] * 100) + round(self.app.announce_volume_boost * 100)
-            self.assertEqual(announced[room], min(expected, round(self.app.announce_volume_cap * 100)))
+        play = self.announce()
+        self.assertNotIn("extra", play)
         self.assertEqual(self.house.volume_sets(), [])
         self.assertEqual(self.house.volumes(), self.before)
         self.assertEqual(self.rig.arm_delays, [])
@@ -346,18 +342,18 @@ class SonosNotifierInterplay(unittest.TestCase):
                 for m, v in (volumes or {}).items():
                     self.rig.quietly(m, volume_level=v)
                 before = self.house.volumes()
-                announced = self.announce(
+                play = self.announce(
                     target_speakers=list(self.app.tts_group_all), override_quiet_hours=True, volume_level=0.7
                 )
-                self.assertEqual(set(announced.values()), {70})
+                self.assertEqual(play["extra"], {"volume": 70})
                 self.assertEqual(self.house.volume_sets(), [])
                 self.assertEqual(self.house.volumes(), before)
                 quiet_sync(self, self.rig)
 
     def test_the_kitchen_chime_over_playing_music_writes_nothing(self):
         self.rig.quietly(KITCHEN, media_duration=183, media_position=52)
-        announced = self.announce(target_speakers=[KITCHEN], volume_level=0.15)
-        self.assertEqual(announced, {KITCHEN: 15})
+        play = self.announce(target_speakers=[KITCHEN], volume_level=0.15)
+        self.assertEqual(play["extra"], {"volume": 15})
         self.assertEqual(self.house.volume_sets(), [])
         self.assertEqual(self.house.volumes(), self.before)
         quiet_sync(self, self.rig)

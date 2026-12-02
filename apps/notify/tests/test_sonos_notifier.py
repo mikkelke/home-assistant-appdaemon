@@ -49,7 +49,7 @@ def _say_url_response(url=CLIP_URL, success=True):
     }
 
 
-def _new_app(state=None, now=None, time_constraints_enabled=True, volumes=None, announce_volume_boost=0.03, announce_volume_cap=0.30):
+def _new_app(state=None, now=None, time_constraints_enabled=True, volumes=None):
     app = sn.SonosNotifier.__new__(sn.SonosNotifier)
     app.log_calls = []
     app.log = lambda *a, **kw: app.log_calls.append((a, kw))
@@ -73,8 +73,6 @@ def _new_app(state=None, now=None, time_constraints_enabled=True, volumes=None, 
     app.default_chime_path = "/config/www/chimes/alert.mp3"
     app.tts_platform = "piper"
     app.audio_conversion = AUDIO_CONVERSION
-    app.announce_volume_boost = announce_volume_boost
-    app.announce_volume_cap = announce_volume_cap
     app.clip_base_url = ""
     app.precache_messages = []
     app.precache_delay_s = 60.0
@@ -211,7 +209,6 @@ class RenderAndPlayPayloads(unittest.TestCase):
                 "media_content_id": CLIP_URL,
                 "media_content_type": "music",
                 "announce": True,
-                "extra": {"volume": 23},
             },
         )
 
@@ -299,58 +296,20 @@ class ClipUrl(unittest.TestCase):
 class VolumeLevel(unittest.TestCase):
     ROOMS = ["media_player.living_room", "media_player.kitchen", "media_player.bathroom"]
 
-    def _announced(self, app):
-        return {tuple(p["entity_id"]): p["extra"].get("volume") for p in _plays(app)}
-
-    def test_each_room_announces_a_boost_above_its_own_volume(self):
-        app = _new_app(now=DAYTIME, volumes={"media_player.living_room": 0.14, "media_player.kitchen": 0.13, "media_player.bathroom": 0.2})
+    def test_rooms_share_one_call_without_volume_override(self):
+        app = _new_app(now=DAYTIME, volumes={"media_player.living_room": 0.14, "media_player.kitchen": 0.75})
         app.notify("Hello", target_speakers=self.ROOMS)
-        self.assertEqual(
-            self._announced(app),
-            {("media_player.living_room_2",): 17, ("media_player.kitchen_2",): 16, ("media_player.bathroom_2",): 23},
-        )
-
-    def test_rooms_at_the_same_volume_share_one_call(self):
-        app = _new_app(now=DAYTIME, volumes={r: 0.12 for r in self.ROOMS})
-        app.notify("Hello", target_speakers=self.ROOMS)
-        self.assertEqual(self._announced(app), {tuple(_twins(self.ROOMS)): 15})
-
-    def test_the_cap_limits_the_boosted_volume(self):
-        for music, pct in ((0.26, 29), (0.27, 30), (0.28, 30), (0.6, 30), (1.0, 30)):
-            app = _new_app(now=DAYTIME, volumes={EXPLICIT: music})
-            app.notify("Hello", target_speakers=[EXPLICIT])
-            self.assertEqual(_plays(app)[0]["extra"], {"volume": pct})
-
-    def test_boost_and_cap_follow_the_configuration(self):
-        app = _new_app(now=DAYTIME, volumes={EXPLICIT: 0.2}, announce_volume_boost=0.05, announce_volume_cap=0.22)
-        app.notify("Hello", target_speakers=[EXPLICIT])
-        self.assertEqual(_plays(app)[0]["extra"], {"volume": 22})
-
-    def test_no_usable_boost_announces_at_the_room_volume(self):
-        for boost in (None, "", "loud"):
-            app = _new_app(now=DAYTIME, volumes={EXPLICIT: 0.14}, announce_volume_boost=boost)
-            app.notify("Hello", target_speakers=[EXPLICIT])
-            self.assertEqual(_plays(app)[0]["extra"], {"volume": 14})
-
-    def test_no_usable_cap_leaves_the_boosted_volume_uncapped(self):
-        for cap in (None, "", "loud"):
-            app = _new_app(now=DAYTIME, volumes={EXPLICIT: 0.9}, announce_volume_cap=cap)
-            app.notify("Hello", target_speakers=[EXPLICIT])
-            self.assertEqual(_plays(app)[0]["extra"], {"volume": 93})
-
-    def test_unreadable_room_volume_sends_no_volume(self):
-        app = _new_app(now=DAYTIME, volumes={"media_player.living_room": 0.14})
-        app.notify("Hello", target_speakers=self.ROOMS)
-        self.assertEqual(
-            self._announced(app),
-            {("media_player.living_room_2",): 17, ("media_player.kitchen_2", "media_player.bathroom_2"): None},
-        )
+        play, = _plays(app)
+        self.assertEqual(play["entity_id"], _twins(self.ROOMS))
+        self.assertNotIn("extra", play)
 
     def test_explicit_volume_is_used_as_given_in_one_call(self):
-        for level, pct in ((1.0, 100), (0.7, 70), (0.15, 15), (0.36, 36)):
+        for level, pct in ((1.0, 100), (0.7, 70), (0.15, 15), (0.36, 36), (0.0, 0)):
             app = _new_app(now=DAYTIME, volumes={"media_player.living_room": 0.6, "media_player.kitchen": 0.1})
             app.notify("Hello", target_speakers=self.ROOMS, volume_level=level)
-            self.assertEqual(self._announced(app), {tuple(_twins(self.ROOMS)): pct})
+            play, = _plays(app)
+            self.assertEqual(play["entity_id"], _twins(self.ROOMS))
+            self.assertEqual(play["extra"], {"volume": pct})
 
     def test_volume_is_never_set_on_the_player(self):
         app = _new_app(now=DAYTIME, volumes={EXPLICIT: 0.9})
@@ -371,9 +330,9 @@ class ShippedConfig(unittest.TestCase):
         with open(Path(__file__).resolve().parents[1] / "sonos_notifier.yaml") as f:
             cls.args = next(iter(yaml.safe_load(f).values()))
 
-    def _initialized_app(self, args=None, **kwargs):
+    def _initialized_app(self, **kwargs):
         app = _new_app(now=DAYTIME, **kwargs)
-        app.args = self.args if args is None else args
+        app.args = self.args
         app.initialize()
         return app
 
@@ -389,23 +348,6 @@ class ShippedConfig(unittest.TestCase):
         self.assertNotIn("loudnorm", self.args["audio_conversion"])
         self.assertEqual(_renders(app)[0]["audio_conversion"], self.args["audio_conversion"])
 
-    def test_boost_and_cap_reach_the_announce_volume(self):
-        boost, cap = self.args["announce_volume_boost"], self.args["announce_volume_cap"]
-        self.assertTrue(0 <= boost < cap < 1)
-        app = self._initialized_app(volumes={"media_player.kitchen": 0.13, "media_player.living_room": 1.0})
-        app.notify("Hello", target_speakers=["media_player.kitchen", "media_player.living_room"])
-        announced = {tuple(p["entity_id"]): p["extra"].get("volume") for p in _plays(app)}
-        self.assertEqual(
-            announced,
-            {("media_player.kitchen_2",): 13 + round(boost * 100), ("media_player.living_room_2",): round(cap * 100)},
-        )
-        self.assertFalse(_logged_at(app, "announce_volume_cap", "WARNING"))
-
-    def test_a_missing_cap_is_warned_about(self):
-        args = {k: v for k, v in self.args.items() if k != "announce_volume_cap"}
-        app = self._initialized_app(args=args)
-        self.assertTrue(_logged_at(app, "announce_volume_cap", "WARNING"))
-
     def test_default_routing_protects_each_residents_room(self):
         for mikkel, kristine, claudia in product(("off", "on"), repeat=3):
             with self.subTest(mikkel=mikkel, kristine=kristine, claudia=claudia):
@@ -415,7 +357,8 @@ class ShippedConfig(unittest.TestCase):
                     "input_boolean.claudia_sleep_mode": claudia,
                 })
                 app.notify("Washer finished")
-                rooms = {entity for call in _plays(app) for entity in call["entity_id"]}
+                play, = _plays(app)
+                rooms = set(play["entity_id"])
                 expected = {
                     "media_player.living_room_2", "media_player.kitchen_2", "media_player.dining_room_2",
                     "media_player.bathroom_2", "media_player.guest_bathroom_2", "media_player.rooftop_2",
