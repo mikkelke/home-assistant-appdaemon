@@ -207,11 +207,12 @@ class AdapterTests(unittest.TestCase):
                          [("Probe in the meat · no target set", ["mikkel"])])
         self.assertEqual(self.fake.published["sensor.cook_state"]["attributes"]["next_label"], "No target set")
 
-    def test_uncommanded_cook_goes_to_the_one_person_cooking_in_the_kitchen(self):
+    def test_uncommanded_cook_goes_to_the_only_kitchen_occupant(self):
         start = datetime.fromtimestamp(self.fake.now - 600, timezone.utc).isoformat()
         self.fake.states["sensor.house_scenarios"] = {"state": "1", "attributes": {}}
         self.fake.app.get_state = lambda entity, **kw: (
-            [{"type": "cooking", "start": start, "end": None, "who": ["Kristine"]}]
+            [{"type": "cooking", "start": start, "end": None, "who": [],
+              "facts": {"kitchen_occupants": ["Kristine"]}}]
             if entity == "sensor.house_scenarios" else (self.fake.states.get(entity) or {}).get("state"))
         self.fake.probe(30, 100)
         self.fake.tick(30)

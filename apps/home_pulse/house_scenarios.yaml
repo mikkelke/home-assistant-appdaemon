@@ -18,7 +18,7 @@ HouseScenarios:
   power:
     hob: sensor.hotplate_power_monitor_total_active_power
     oven: sensor.oven_relay_power
-  # Who was in the kitchen while cooking: each resident's phone area from Bermuda.
+  # Kitchen occupancy from Bermuda, used by CookAssistant to route uncommanded cook notifications.
   areas:
     Mikkel: sensor.bermuda_d6462f88944242db9e31bdff598edc25_100_40004_area
     Claudia: sensor.claudias_iphone_ble_area

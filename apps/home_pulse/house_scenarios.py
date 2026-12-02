@@ -203,6 +203,10 @@ class HouseScenarios(hass.Hass):
         except (OSError, ValueError):
             return
         scenarios = [s for s in scenarios if isinstance(s, dict) and s.get("id") and s.get("start")]
+        for scenario in scenarios:
+            if scenario.get("type") == "cooking":
+                scenario["who"] = []
+                scenario["headline"] = core.cooking_headline((scenario.get("facts") or {}).get("sources"))
         self.set_state(entity, state=str(len(scenarios)), replace=True,
                        attributes={"friendly_name": "House scenarios backfill", "icon": "mdi:history",
                                    "scenarios": scenarios})

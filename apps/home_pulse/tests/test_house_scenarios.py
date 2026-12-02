@@ -155,19 +155,24 @@ class MachineTests(unittest.TestCase):
 
 
 class CookingTests(unittest.TestCase):
-    def test_hob_spans_merge_and_name_who_was_in_the_kitchen(self):
+    def test_hob_spans_merge_and_keep_occupancy_separate_from_attribution(self):
         (cooking,) = of(build(), "cooking")
         self.assertEqual(cooking["summary"], "19:29-19:49 · hob 18 min")
-        self.assertEqual(cooking["who"], ["Mikkel", "Claudia"])
+        self.assertEqual(cooking["headline"], "Cooking")
+        self.assertEqual(cooking["who"], [])
+        self.assertEqual(cooking["facts"]["kitchen_occupants"], ["Mikkel", "Claudia"])
 
     def test_a_brief_heat_is_not_cooking(self):
         signals = {"power": {"hob": [(at("2026-11-14T12:40:00"), 900), (at("2026-11-14T12:43:00"), 0)]}}
         self.assertEqual(of(build([], signals), "cooking"), [])
 
     def test_the_oven_still_on_is_ongoing(self):
-        signals = {"power": {"oven": [(at("2026-11-20T11:30:00"), 2100)]}}
+        signals = {"power": {"oven": [(at("2026-11-20T11:30:00"), 2100)]},
+                   "areas": {"Mikkel": [(at("2026-11-20T11:40:00"), "Kitchen")]}}
         (cooking,) = of(build([], signals), "cooking")
         self.assertIsNone(cooking["end"])
+        self.assertEqual(cooking["headline"], "Oven in use")
+        self.assertEqual(cooking["who"], [])
 
 
 class AreaIntakeTests(unittest.TestCase):

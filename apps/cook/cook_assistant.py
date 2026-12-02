@@ -230,7 +230,8 @@ class CookAssistant(hass.Hass):
             if not isinstance(scenario, dict) or scenario.get("type") != "cooking":
                 continue
             end = pub.epoch(scenario.get("end"))
-            who = [str(name).lower() for name in scenario.get("who") or []]
+            occupants = (scenario.get("facts") or {}).get("kitchen_occupants", scenario.get("who"))
+            who = [str(name).lower() for name in occupants or []]
             if (end is None or now - end <= COOKING_RECENT_S) and len(who) == 1 and who[0] in self.people:
                 return who[0]
             return None

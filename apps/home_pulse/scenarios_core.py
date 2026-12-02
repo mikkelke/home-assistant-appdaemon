@@ -16,7 +16,8 @@ Types:
 - night: house night mode on -> off, with the night and bedtime rows.
 - machine: a washer, dryer or dishwasher run, start -> finished -> emptied; a dryer run that starts soon
   after a washer run finished joins it as one laundry scenario.
-- cooking: the hob or oven drawing power, merged across short pauses, with who was in the kitchen.
+- cooking: the hob or oven drawing power, merged across short pauses. Kitchen occupancy is separate
+  from the people attributed to an activity.
 
 Signals (all times epoch seconds, oldest first):
     {"night": [(t, "on"|"off")],
@@ -462,12 +463,18 @@ def cooking_scenarios(rows, signals, owned, now):
             and start - COOK_ROW_MARGIN_S <= _row_time(r) <= stop + COOK_ROW_MARGIN_S
         ]
         owned.update(r["ts"] for r in members)
-        who = present(signals.get("areas") or {}, start, stop, KITCHEN_ZONE)
+        occupants = present(signals.get("areas") or {}, start, stop, KITCHEN_ZONE)
         used = [f"{source} {duration(seconds)}" for source, seconds in sorted(on.items()) if seconds]
         summary = " · ".join([span(start, end)] + used)
-        out.append(_scenario("cooking", start, end, members, "Cooking", summary, who=who, where="Kitchen",
-                             facts={"sources": sorted(on), "on_s": {k: int(v) for k, v in on.items()}}))
+        sources = sorted(on)
+        out.append(_scenario("cooking", start, end, members, cooking_headline(sources), summary, where="Kitchen",
+                             facts={"sources": sources, "on_s": {k: int(v) for k, v in on.items()},
+                                    "kitchen_occupants": occupants}))
     return out
+
+
+def cooking_headline(sources):
+    return "Oven in use" if sources == ["oven"] else "Cooking"
 
 
 def build_scenarios(rows, signals, now):

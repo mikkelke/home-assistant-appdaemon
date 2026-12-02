@@ -19,8 +19,8 @@ things you can see/hear yourself has no value):
    gets no row: opening the door to put the trash out is not news.
 4. Who came in or went out (v6), from sensor.door_entry: a resident coming in names the
    apartment-door unlock row of that opening in `by`, so an opening stays one row; an arrival
-   with no such row (a door left on the latch) gets its own "Came home" row, and a resident
-   going out always gets a "Went out" row. See `entry_groups` and `apply_entry`.
+   with no such row (a door left on the latch) gets its own "Came home" row. A departure
+   gets a "Went out" row once the resident's Wi-Fi tracker confirms it.
 5. The night (v6): one "Night mode on" row per night from the household night boolean, and
    one "Went to bed" row per resident per night, seen only by that resident (and admins),
    left out when it fell with the household row. See `night_key`.
@@ -93,8 +93,10 @@ MAX_TEXT_LEN = 120
 # when someone unlocks to come in.
 ENTRY_MATCH_BEFORE_S = 90
 ENTRY_MATCH_AFTER_S = 60
-# sensor.door_entry decides 30 s after the door opened; an older decision is a replay.
+# A DoorEntry judgement must be fresh when HouseEvents receives it.
 ENTRY_FRESH_S = 120
+# UniFi can take several minutes to report the phone away after a door opening.
+DEPARTURE_CONFIRM_WINDOW = timedelta(minutes=10)
 ENTRY_TEXTS = {"entered": "Came home", "left": "Went out"}
 ENTRY_ICON = "mdi:door-open"
 NIGHT_TEXT = "Night mode on"
@@ -255,7 +257,8 @@ def lock_event(name, old, new, changed_by, arrival_by=None):
     Two kinds of unlock are news:
     - a NAMED unlock: "who came in while I wasn't looking" (a resident by name,
       first-name-trimmed, or a lock user like Cleaning);
-    - an unlock ArrivalUnlock made for `arrival_by`.
+    - an automatic unlock. The lock transition identifies the action. The door-entry
+      judgement supplies the resident if it finds an arrival for the opening.
     Everything else is just the door being used: locking (manual or auto) is the steady state
     the lock always returns to, and an unattributed unlock tells nobody anything. The thumb-turn
     from inside is not news either (trash out, a guest let in): a resident going out gets a
@@ -270,7 +273,7 @@ def lock_event(name, old, new, changed_by, arrival_by=None):
     if new != "unlocked":
         return None
     if arrival_by:
-        return "mdi:lock-open-variant", f"{name} unlocked on arrival", arrival_by
+        return "mdi:lock-open-variant", f"{name} unlocked automatically", None
     if not isinstance(changed_by, str) or not changed_by.strip():
         return None
     who = changed_by.strip()[:MAX_TEXT_LEN]
@@ -289,16 +292,19 @@ def entry_groups(attrs):
     """[(kind, by)] for a sensor.door_entry judgement: ("entered", "Claudia") when anyone came
     in, ("left", "Mikkel and Kristine") when anyone went out, both when both happened; [] for
     an opening no resident's phone explains (state unknown)."""
-    if not isinstance(attrs, dict):
-        return []
     out = []
     for kind in ("entered", "left"):
-        names = attrs.get(kind)
-        if isinstance(names, (list, tuple)):
-            names = [n.strip()[:40] for n in names if isinstance(n, str) and n.strip()]
-            if names:
-                out.append((kind, _names_text(names)))
+        names = _entry_names(attrs, kind)
+        if names:
+            out.append((kind, _names_text(names)))
     return out
+
+
+def _entry_names(attrs, kind):
+    names = attrs.get(kind) if isinstance(attrs, dict) else None
+    if not isinstance(names, (list, tuple)):
+        return []
+    return [name.strip()[:40] for name in names if isinstance(name, str) and name.strip()]
 
 
 def _ts(event):
@@ -309,8 +315,11 @@ def _ts(event):
 
 
 # The lock row an entry kind can name: someone who came in unlocked the door. Going out leaves no
-# lock row (the thumb-turn is not news), so a departure always gets its own "Went out" row.
-ENTRY_LOCK_TEXTS = {"entered": ("{} unlocked", "{} unlocked on arrival"), "left": ()}
+# lock row (the thumb-turn is not news), so a confirmed departure gets its own row.
+ENTRY_LOCK_TEXTS = {
+    "entered": ("{} unlocked", "{} unlocked automatically", "{} unlocked on arrival"),
+    "left": (),
+}
 
 
 def apply_entry(events, lock_names, kind, by, opened_at):
@@ -489,8 +498,13 @@ class HouseEvents(hass.Hass):
 
         # Who came in or went out (sensor.door_entry), and the night.
         self.door_entry = self.args.get("door_entry")
+        self.departure_trackers = self.args.get("departure_trackers", {})
+        self._pending_departures = {}
+        self._wifi_departures = {}
         if self.door_entry:
             self.listen_state(self._on_door_entry, self.door_entry, attribute="decided_at")
+            for resident, tracker in self.departure_trackers.items():
+                self.listen_state(self._on_departure_tracker, tracker, attribute="all", resident=resident)
         self.night_entity = self.args.get("night_entity")
         if self.night_entity:
             self.listen_state(self._on_night, self.night_entity, old="off", new="on")
@@ -589,15 +603,19 @@ class HouseEvents(hass.Hass):
 
     def _on_door_entry(self, entity, attribute, old, new, kwargs):
         attrs = (self.get_state(entity, attribute="all") or {}).get("attributes") or {}
-        try:
-            opened_at = datetime.fromisoformat(attrs["door_opened_at"]).timestamp()
-            decided_at = datetime.fromisoformat(attrs["decided_at"]).timestamp()
-        except (ValueError, TypeError, KeyError):
+        opened_at = _parse_at(attrs.get("door_opened_at"))
+        decided_at = _parse_at(attrs.get("decided_at"))
+        if opened_at is None or decided_at is None:
             return
-        if not 0 <= self.get_now().timestamp() - decided_at <= ENTRY_FRESH_S:
+        if not 0 <= (self.get_now() - decided_at).total_seconds() <= ENTRY_FRESH_S:
             return
+        entered = _entry_names(attrs, "entered")
+        for resident in entered:
+            self._pending_departures.pop(resident, None)
         for kind, by in entry_groups(attrs):
-            events, matched = apply_entry(self.events, list(self.locks.values()), kind, by, opened_at)
+            if kind == "left":
+                continue
+            events, matched = apply_entry(self.events, list(self.locks.values()), kind, by, opened_at.timestamp())
             if matched:
                 self.events = events
                 self._publish()
@@ -605,6 +623,40 @@ class HouseEvents(hass.Hass):
                 self.log(f"Event: apartment door row named {by} ({kind})")
             else:
                 self._add(ENTRY_ICON, ENTRY_TEXTS[kind], by=by, entry_kind=kind)
+
+        left = [resident for resident in _entry_names(attrs, "left") if resident in self.departure_trackers]
+        for resident in left:
+            self._pending_departures[resident] = opened_at
+        self._confirm_departures(left)
+
+    def _on_departure_tracker(self, entity, attribute, old, new, kwargs):
+        resident = kwargs["resident"]
+        old_state = (old or {}).get("state")
+        new_state = (new or {}).get("state")
+        if old_state == new_state:
+            return
+        self._wifi_departures.pop(resident, None)
+        if old_state == "home" and new_state == "not_home":
+            self._wifi_departures[resident] = _parse_at(new.get("last_changed"))
+            self._confirm_departures([resident])
+
+    def _confirm_departures(self, residents):
+        now = self.get_now()
+        confirmed = {}
+        for resident in residents:
+            opened_at = self._pending_departures.get(resident)
+            if opened_at is None:
+                continue
+            if not timedelta() <= now - opened_at <= DEPARTURE_CONFIRM_WINDOW:
+                self._pending_departures.pop(resident, None)
+                continue
+            changed_at = self._wifi_departures.get(resident)
+            if changed_at is not None and opened_at <= changed_at <= now:
+                confirmed.setdefault(opened_at, []).append(resident)
+                self._pending_departures.pop(resident, None)
+                self._wifi_departures.pop(resident, None)
+        for opened_at, names in confirmed.items():
+            self._add(ENTRY_ICON, ENTRY_TEXTS["left"], by=_names_text(names), entry_kind="left", at=opened_at)
 
     def _on_night(self, entity, attribute, old, new, kwargs):
         if not written_tonight(self.events, NIGHT_TEXT, None, self.get_now()):
@@ -673,18 +725,22 @@ class HouseEvents(hass.Hass):
             now = at.astimezone(now.tzinfo)
         now_iso = now.isoformat()
         # Flap guard: identical text by the same person again within the window is noise, not news.
+        # A confirmed departure already has its own opening time and Wi-Fi transition.
         for event in self.events:
             if event.get("text") != text or event.get("by") != by:
                 continue
             try:
-                from datetime import datetime
-
                 prev = datetime.fromisoformat(event["ts"])
-                if (now - prev).total_seconds() < DUP_SUPPRESS_S:
-                    return
+                elapsed = (now - prev).total_seconds()
             except (ValueError, TypeError, KeyError):
-                pass
-            break  # only the most recent occurrence matters
+                elapsed = None
+            if entry_kind == "left":
+                if elapsed == 0:
+                    return
+                continue
+            if elapsed is not None and elapsed < DUP_SUPPRESS_S:
+                return
+            break
         entry = {"ts": now_iso, "icon": icon, "text": text}
         if cause and effect:
             entry["cause"] = cause

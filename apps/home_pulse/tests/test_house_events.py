@@ -352,10 +352,10 @@ class LockEventTests(unittest.TestCase):
         _, _, by = house_events.lock_event("Apartment door", "locked", "unlocked", "Manual Override Guest")
         self.assertEqual(by, "Manual Override Guest")
 
-    def test_arrival_unlock_names_the_arriving_resident(self):
+    def test_arrival_unlock_reports_the_automatic_action_without_a_name(self):
         icon, text, by = house_events.lock_event("Apartment door", "locked", "unlocked", "One-Touch Lock",
                                                  arrival_by="Claudia")
-        self.assertEqual((icon, text, by), ("mdi:lock-open-variant", "Apartment door unlocked on arrival", "Claudia"))
+        self.assertEqual((icon, text, by), ("mdi:lock-open-variant", "Apartment door unlocked automatically", None))
 
     def test_arrival_hint_does_not_name_a_lock(self):
         self.assertIsNone(house_events.lock_event("Apartment door", "unlocked", "locked", None, arrival_by="Claudia"))
@@ -531,10 +531,10 @@ class LockListenerTests(unittest.TestCase):
         cb(kw)
         return [(e["text"], e.get("by")) for e in feed.events]
 
-    def test_arrival_unlock_row_names_the_resident_not_the_cloud_word(self):
+    def test_automatic_unlock_row_starts_without_a_resident(self):
         # Replays 19.11 18:20: ArrivalUnlockClaudia unlocked 2 s before the BLE lock reported it,
         # while the cloud twin still read the previous operation's "One-Touch Lock".
-        self.assertEqual(self.run_arrival(-2), [("Apartment door unlocked on arrival", "Claudia")])
+        self.assertEqual(self.run_arrival(-2), [("Apartment door unlocked automatically", None)])
 
     def test_a_stale_arrival_hint_names_nobody(self):
         self.assertEqual(self.run_arrival(-120), [])
@@ -566,6 +566,12 @@ class ApplyEntryTests(unittest.TestCase):
         out, matched = self.apply(events)
         self.assertTrue(matched)
         self.assertEqual(out[0]["entry"], "entered")
+
+    def test_automatic_unlock_is_named_after_an_entry(self):
+        events = [lock_row("Apartment door unlocked automatically", self.OPENED - timedelta(seconds=5))]
+        out, matched = self.apply(events)
+        self.assertTrue(matched)
+        self.assertEqual((out[0]["entry"], out[0]["by"]), ("entered", "Claudia"))
 
     def test_an_unlock_row_of_that_opening_takes_the_name_and_keeps_its_text(self):
         events = [lock_row("Apartment door unlocked", self.OPENED - timedelta(seconds=5), by="One-Touch Lock"),
@@ -600,9 +606,13 @@ class DoorEntryListenerTests(unittest.TestCase):
     def make_feed(self, events, attrs):
         feed = house_events.HouseEvents()
         feed.locks = {"lock.yale_bt": "Apartment door"}
+        feed.departure_trackers = {"Claudia": "device_tracker.claudia", "Mikkel": "device_tracker.mikkel"}
+        feed._pending_departures = {}
+        feed._wifi_departures = {}
         feed.events = list(events)
         feed.get_state = lambda entity, attribute=None: {"attributes": attrs}
-        feed.get_now = lambda: NOW
+        feed.clock = NOW
+        feed.get_now = lambda: feed.clock
         feed._publish = lambda: None
         feed._write_state_file = lambda: None
         feed.log = lambda *a, **kw: None
@@ -629,8 +639,48 @@ class DoorEntryListenerTests(unittest.TestCase):
         feed = self.make_feed([lock_row("Apartment door unlocked", self.OPENED - timedelta(seconds=3))],
                               self.attrs(left=["Claudia"]))
         feed._on_door_entry("sensor.door_entry", "decided_at", None, "x", {})
+        self.assertEqual(len(feed.events), 1)
+        feed.clock += timedelta(minutes=5)
+        self.track(feed, "Claudia", "home", "not_home")
         self.assertEqual([(e["text"], e.get("by"), e.get("entry")) for e in feed.events],
                          [("Went out", "Claudia", "left"), ("Apartment door unlocked", None, None)])
+        self.assertEqual(feed.events[0]["ts"], self.OPENED.isoformat())
+
+    def track(self, feed, resident, old, new):
+        feed._on_departure_tracker(feed.departure_trackers[resident], "all", {"state": old},
+                                   {"state": new, "last_changed": feed.clock.isoformat()}, {"resident": resident})
+
+    def test_tracker_can_confirm_before_the_door_judgement(self):
+        feed = self.make_feed([], self.attrs(left=["Claudia"]))
+        self.track(feed, "Claudia", "home", "not_home")
+        feed._on_door_entry("sensor.door_entry", "decided_at", None, "x", {})
+        self.assertEqual([e["text"] for e in feed.events], ["Went out"])
+
+    def test_a_landing_visit_does_not_count_as_departure(self):
+        feed = self.make_feed([], self.attrs(left=["Mikkel"]))
+        feed._on_door_entry("sensor.door_entry", "decided_at", None, "x", {})
+        self.track(feed, "Mikkel", "home", "unavailable")
+        self.track(feed, "Mikkel", "unavailable", "not_home")
+        self.assertEqual(feed.events, [])
+        feed.clock += timedelta(minutes=10)
+        self.track(feed, "Mikkel", "home", "not_home")
+        self.assertEqual(feed.events, [])
+
+    def test_return_clears_an_unconfirmed_departure(self):
+        feed = self.make_feed([], self.attrs(left=["Mikkel"]))
+        feed._on_door_entry("sensor.door_entry", "decided_at", None, "x", {})
+        feed.get_state = lambda entity, attribute=None: {"attributes": self.attrs(entered=["Mikkel"])}
+        feed._on_door_entry("sensor.door_entry", "decided_at", None, "y", {})
+        feed.clock += timedelta(minutes=2)
+        self.track(feed, "Mikkel", "home", "not_home")
+        self.assertEqual([e["text"] for e in feed.events], ["Came home"])
+
+    def test_separate_confirmed_departures_keep_their_opening_times(self):
+        feed = self.make_feed([], self.attrs(left=["Mikkel"]))
+        feed._add(house_events.ENTRY_ICON, "Went out", by="Mikkel", entry_kind="left", at=self.OPENED)
+        other_opening = self.OPENED - timedelta(minutes=2)
+        feed._add(house_events.ENTRY_ICON, "Went out", by="Mikkel", entry_kind="left", at=other_opening)
+        self.assertEqual([e["ts"] for e in feed.events], [self.OPENED.isoformat(), other_opening.isoformat()])
 
     def test_two_people_coming_home_minutes_apart_are_two_rows(self):
         feed = self.make_feed([], self.attrs(entered=["Mikkel"]))
