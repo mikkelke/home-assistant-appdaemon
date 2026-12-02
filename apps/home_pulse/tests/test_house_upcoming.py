@@ -1452,6 +1452,20 @@ class Rober2EstimateTests(unittest.TestCase):
                 fire(app, *changes[1])
                 self.assertEqual(self.sensor_detail(app), "clean by ~20.11 - 37 days")
 
+    def test_startup_catches_up_to_a_reset_while_the_app_was_offline(self):
+        counter = "sensor.rober2_sensor_time_left"
+        button = "button.rober2_reset_sensor_consumable"
+        states = self.states()
+        with tempfile.TemporaryDirectory() as state_dir:
+            app = make_app(states, state_dir=state_dir)
+            fire(app, counter, full("-5", changed=NOW))
+            app.terminate()
+
+            states[button] = full(iso(NOW + MIN))
+            states[counter] = full("108000", changed=NOW + 2 * MIN)
+            reloaded = make_app(states, state_dir=state_dir, now=NOW + 20 * MIN)
+            self.assertIn("at", rows(reloaded)["maint:rober2:sensor"])
+
     def test_every_native_button_clears_its_own_due_part_only_when_its_counter_resets(self):
         reset_buttons = {
             "filter": ("button.rober2_reset_air_filter_consumable", "540000"),
