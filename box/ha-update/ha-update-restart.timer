@@ -1,5 +1,5 @@
 [Unit]
-Description=Check every 5 minutes whether an armed HA update batch can restart
+Description=Check every 5 minutes for an empty-flat HA update window
 
 [Timer]
 OnCalendar=*:0/5

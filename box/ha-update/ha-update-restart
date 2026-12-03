@@ -29,6 +29,8 @@ container (aiohttp) with the ha-mcp container's token.
 import argparse
 import datetime as dt
 import fcntl
+import hashlib
+import io
 import json
 import math
 import os
@@ -37,8 +39,10 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 CPH = ZoneInfo("Europe/Copenhagen")
@@ -71,6 +75,17 @@ SETTLE_EXTRA = 180
 KEEP_BACKUPS = 5
 Z2M_BRIDGE = "binary_sensor.zigbee2mqtt_bridge_connection_state"
 PENDING = STATE / "pending-boot.json"
+MARKETPLACE_STATUS = STATE / "marketplace.json"
+MARKETPLACE_BACKUPS = STATE / "marketplace-backups"
+MARKETPLACE_HOLDS = {
+    "anova_local": "local override",
+    "budbee": "account-mode fork",
+    "huawei_ah100": "local scale timing patch",
+    "parcel_aggregator": "local Burd support",
+    "wait_for_wolt": "local delivery patch",
+}
+MAX_RELEASE_BYTES = 32 * 1024 * 1024
+PROVENANCE_RETRY = dt.timedelta(hours=6)
 APT_ENV = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
 APT_OPTS = ["-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"]
 ZWAVE_DEAD = "{{ states.sensor | selectattr('entity_id', 'search', '_node_status$') | selectattr('state', 'eq', 'dead') | map(attribute='entity_id') | list | join(',') }}"
@@ -94,6 +109,14 @@ H = {"Authorization": "Bearer " + TOKEN}
 async def main(what):
     out = {}
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as s:
+        if install := what.get("marketplace_install"):
+            async with s.post(URL + "/api/services/update/install", headers=H, json=install) as r:
+                out["install_ok"] = r.status == 200
+        if what.get("marketplace"):
+            async with s.get(URL + "/api/states", headers=H) as r:
+                r.raise_for_status()
+                out["updates"] = {row["entity_id"]: row for row in await r.json()
+                                  if row["entity_id"].startswith("update.")}
         if "check_config" in what:
             async with s.post(URL + "/api/config/core/check_config", headers=H) as r:
                 out["check_config"] = await r.json()
@@ -110,6 +133,12 @@ async def main(what):
                 raise SystemExit("auth failed")
             calls = {1: {"type": "get_config"}, 2: {"type": "repairs/list_issues"},
                      3: {"type": "config_entries/get"}}
+            if what.get("marketplace"):
+                calls.update({4: {"type": "marketplace/info"},
+                              5: {"type": "marketplace/repositories/list", "categories": ["integration"]},
+                              6: {"type": "config/entity_registry/list"}})
+            if repository := what.get("marketplace_repository"):
+                calls[7] = {"type": "marketplace/repository/info", "repository_id": repository}
             for i, c in calls.items():
                 await ws.send_json({"id": i, **c})
             got = {}
@@ -117,6 +146,9 @@ async def main(what):
                 m = await ws.receive_json()
                 if m.get("type") == "result":
                     got[m["id"]] = m.get("result")
+            for i, name in ((4, "marketplace"), (5, "repositories"), (6, "registry"), (7, "repository")):
+                if i in got:
+                    out[name] = got[i]
             cfg = got[1] or {}
             out["core"] = {"state": cfg.get("state"), "version": cfg.get("version")}
             out["repairs"] = [i for i in (got[2] or {}).get("issues", []) if not i.get("ignored")]
@@ -412,18 +444,262 @@ def settle(started):
     time.sleep(SETTLE_EXTRA)
 
 
+def write_json_atomic(path, data):
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as file:
+        tmp = Path(file.name)
+        json.dump(data, file, indent=1)
+        file.write("\n")
+        file.flush()
+        os.fsync(file.fileno())
+    try:
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def marketplace_plan(snapshot, attempts):
+    """Match advertised updates to installed Marketplace integration repositories."""
+    repos = {r["id"]: r for r in snapshot["repositories"] if r["installed"]}
+    rows = {r["entity_id"]: r for r in snapshot["registry"] if r["platform"] == "marketplace"}
+    loaded = {entry["domain"] for entry in snapshot["entries"]
+              if entry["state"] == "loaded" and entry["disabled_by"] is None}
+    plan = []
+    for entity, state in sorted(snapshot["updates"].items()):
+        attrs = state["attributes"]
+        if state["state"] != "on" and not attrs.get("skipped_version"):
+            continue
+        repo = repos.get(rows.get(entity, {}).get("unique_id"), {})
+        domain, upstream = repo.get("domain"), repo.get("full_name")
+        installed, latest = attrs.get("installed_version"), attrs.get("latest_version")
+        row = {"entity_id": entity, "domain": domain, "upstream": upstream,
+               "installed": installed, "target": latest, "repository_id": repo.get("id")}
+        source = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", installed or "")
+        target = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", latest or "")
+        if attrs.get("skipped_version"):
+            reason = "skipped in Home Assistant"
+        elif not repo:
+            reason = "separate update type" if entity not in rows else "not a verified Marketplace integration"
+        elif domain in MARKETPLACE_HOLDS:
+            reason = MARKETPLACE_HOLDS[domain]
+        elif domain not in loaded:
+            reason = "no enabled, loaded config entry to verify after restart"
+        elif not snapshot["marketplace"].get("warning_accepted"):
+            reason = "Marketplace update authorization is unavailable"
+        elif not (repo.get("can_install") and repo.get("pending_upgrade")
+                  and repo.get("installed_version") == installed and repo.get("available_version") == latest
+                  and re.fullmatch(r"[a-z][a-z0-9_]*", domain or "")
+                  and re.fullmatch(r"[\w-]+/[\w.-]+", upstream or "", flags=re.ASCII)
+                  and repo.get("local_path") == f"/config/custom_components/{domain}"
+                  and attrs.get("supported_features", 0) & 5 == 5):
+            reason = "repository or installation metadata does not match"
+        elif attrs.get("in_progress"):
+            reason = "installation in progress"
+        elif not (source and target and source.groups()[:2] == target.groups()[:2]
+                  and int(source[3]) < int(target[3])):
+            reason = "requires review outside the installed stable patch series"
+        elif attempts.get(entity) == latest:
+            reason = "previously attempted; inspect the run report before retrying"
+        else:
+            reason = None
+        plan.append({**row, "decision": reason or "eligible for source verification"})
+    return plan
+
+
+def component_path(row):
+    return HA_CONFIG / "custom_components" / row["domain"]
+
+
+def component_file(path):
+    return "__pycache__" not in path.parts and path.suffix not in (".pyc", ".pyo")
+
+
+def component_hashes(component):
+    if component.is_symlink() or not component.is_dir():
+        raise ValueError("installed integration folder is missing or symlinked")
+    hashes = {}
+    for entry in component.rglob("*"):
+        relative = entry.relative_to(component)
+        if not component_file(relative):
+            continue
+        if entry.is_symlink():
+            raise ValueError("installed integration contains a symlink")
+        if entry.is_file():
+            hashes[relative.as_posix()] = hashlib.sha256(entry.read_bytes()).hexdigest()
+    return hashes
+
+
+def release_hashes(upstream, version, domain):
+    """Read the official tag's integration tree without extracting any archive paths."""
+    url = f"https://codeload.github.com/{upstream}/tar.gz/refs/tags/{version}"
+    with urlopen(url, timeout=20) as response:
+        payload = response.read(MAX_RELEASE_BYTES + 1)
+    if len(payload) > MAX_RELEASE_BYTES:
+        raise ValueError("tag archive exceeds size limit")
+    with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as archive:
+        hashes, total = {}, 0
+        for member in archive:
+            parts = PurePosixPath(member.name).parts
+            if len(parts) < 4 or parts[1:3] != ("custom_components", domain):
+                continue
+            path = PurePosixPath(*parts[3:])
+            if not component_file(path) or member.isdir():
+                continue
+            relative = path.as_posix()
+            total += member.size
+            if not member.isfile() or path.is_absolute() or ".." in path.parts or relative in hashes or total > MAX_RELEASE_BYTES:
+                raise ValueError("unexpected file in tag archive")
+            data = archive.extractfile(member).read()
+            hashes[relative] = hashlib.sha256(data).hexdigest()
+            if relative == "manifest.json":
+                manifest = json.loads(data)
+                if manifest.get("domain") != domain or f"v{manifest.get('version')}" != "v" + version.lstrip("v"):
+                    raise ValueError("manifest does not match repository and tag")
+    if "manifest.json" not in hashes:
+        raise ValueError("tag has no integration manifest")
+    return hashes
+
+
+def restore_marketplace_component(row):
+    target = component_path(row)
+    backup = Path(row["backup"])
+    if component_hashes(backup) != row["original_hashes"]:
+        raise ValueError("integration backup does not match original files")
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=".marketplace-") as directory:
+        stage = Path(directory)
+        shutil.copytree(backup, stage / "restore")
+        if target.exists() or target.is_symlink():
+            target.rename(stage / "updated")
+        try:
+            (stage / "restore").rename(target)
+        except Exception:
+            if (stage / "updated").exists():
+                (stage / "updated").rename(target)
+            raise
+
+
+def finish_marketplace_attempt(armed, row, state):
+    """Recover a journalled installation before the running instance can be restarted."""
+    if state is None or state.get("attributes", {}).get("in_progress"):
+        return False
+    reported_version = state["attributes"].get("installed_version")
+    try:
+        current = component_hashes(component_path(row))
+    except ValueError:
+        current = {}
+    if current == row["target_hashes"] and reported_version == row["target"]:
+        row["decision"] = "installed"
+        if row["domain"] not in armed["touched"]:
+            armed["touched"].append(row["domain"])
+    else:
+        if current != row["original_hashes"]:
+            restore_marketplace_component(row)
+        row["decision"] = "failed verification; original files retained"
+        if reported_version != row["installed"]:
+            row["decision"] += f"; Marketplace reports {reported_version!r}, reconcile manually"
+    write_json_atomic(ARMED, armed)
+    report = json.loads(MARKETPLACE_STATUS.read_text()) if MARKETPLACE_STATUS.exists() else {"attempts": {}}
+    report["attempts"][row["entity_id"]] = row["target"]
+    entries = {item["entity_id"]: item for item in report.get("updates", [])}
+    entries[row["entity_id"]] = row
+    marketplace_report(report, entries.values())
+    return True
+
+
+def marketplace_report(report, plan):
+    report["updates"] = [
+        {k: row[k] for k in ("entity_id", "domain", "installed", "target", "decision")}
+        for row in plan
+    ]
+    write_json_atomic(MARKETPLACE_STATUS, report)
+
+
+def prune_marketplace_backups():
+    for old in sorted(p for p in MARKETPLACE_BACKUPS.glob("*") if p.is_dir())[:-KEEP_BACKUPS]:
+        shutil.rmtree(old)
+
+
+def prepare_marketplace(stamp):
+    """Stage eligible Marketplace updates under the restart lock."""
+    report = json.loads(MARKETPLACE_STATUS.read_text()) if MARKETPLACE_STATUS.exists() else {"attempts": {}}
+    snapshot = probe({"marketplace": True})
+    if not all(snapshot.get(key) is not None for key in ("marketplace", "repositories", "registry")):
+        raise ValueError("Marketplace inventory unavailable")
+    plan = marketplace_plan(snapshot, report["attempts"])
+    deferred = report.setdefault("source_deferrals", {})
+    armed = None
+    for row in plan:
+        if row["decision"] != "eligible for source verification":
+            continue
+        entity = row["entity_id"]
+        previous = deferred.get(entity)
+        if previous and previous["target"] == row["target"] and now() < parse_ts(previous["retry_at"]):
+            row["decision"] = previous["decision"]
+            continue
+        try:
+            details = probe({"marketplace_repository": row["repository_id"]}).get("repository")
+            if not details or details["update_entity_id"] != row["entity_id"] or details["selected_tag"] \
+                    or details["beta"] or details["custom"] or details.get("file_name") \
+                    or details["version_or_commit"] != "version" \
+                    or details["installed_version"] != row["installed"] or details["available_version"] != row["target"]:
+                raise ValueError("repository pin, prerelease, custom registration, or version change")
+            current = component_hashes(component_path(row))
+            if current != release_hashes(row["upstream"], row["installed"], row["domain"]):
+                raise ValueError("installed files differ from upstream release")
+            row["target_hashes"] = release_hashes(row["upstream"], row["target"], row["domain"])
+        except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError) as error:
+            row["decision"] = f"deferred: {error}"
+            deferred[entity] = {"target": row["target"], "decision": row["decision"],
+                                "retry_at": (now() + PROVENANCE_RETRY).isoformat()}
+            continue
+        deferred.pop(entity, None)
+        if armed is None and probe({"check_config": True})["check_config"].get("result") != "valid":
+            row["decision"] = "deferred: existing Home Assistant configuration check failed"
+            break
+        state = probe({"states": [row["entity_id"]]})["states"].get(row["entity_id"]) or {}
+        attrs = state.get("attributes", {})
+        if (state.get("state") != "on" or attrs.get("in_progress") or attrs.get("skipped_version")
+                or attrs.get("installed_version") != row["installed"] or attrs.get("latest_version") != row["target"]):
+            row["decision"] = "deferred: update changed during source verification"
+            continue
+        if not gates(now())[0]:
+            row["decision"] = "deferred: maintenance window closed during staging"
+            break
+        if armed is None:
+            armed = {"mode": "ha", "touched": [], "core": None, "rollback_image": None, "session": "",
+                     "note": "automatic Marketplace patch updates", "armed_at": now().isoformat(),
+                     "marketplace": []}
+        MARKETPLACE_BACKUPS.mkdir(mode=0o700, parents=True, exist_ok=True)
+        backup = MARKETPLACE_BACKUPS / stamp / row["domain"]
+        shutil.copytree(component_path(row), backup)
+        if component_hashes(backup) != current:
+            raise ValueError("integration files changed during backup")
+        row.update(backup=str(backup), original_hashes=current, decision="installing")
+        armed["marketplace"].append(row)
+        write_json_atomic(ARMED, armed)
+        report["attempts"][row["entity_id"]] = row["target"]
+        marketplace_report(report, plan)
+        try:
+            probe({"marketplace_install": {"entity_id": row["entity_id"], "version": row["target"]}})
+            state = probe({"states": [row["entity_id"]]})["states"][row["entity_id"]]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            # The request may still be running in HA. Leave its backup and journal for the next run.
+            return armed
+        if not finish_marketplace_attempt(armed, row, state):
+            return armed
+    marketplace_report(report, plan)
+    return armed
+
+
 def cmd_run(args):
     STATE.mkdir(parents=True, exist_ok=True)
-    if not ARMED.exists() and not args.dry:
+    if not ARMED.exists() and not args.dry and not args.marketplace:
         return 0
     with LOCK.open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0
-        armed = json.loads(ARMED.read_text()) if ARMED.exists() else {"touched": [], "note": "dry run, nothing armed"}
-        if args.dry and args.host:
-            armed = {**armed, "mode": "host"}
+        armed = json.loads(ARMED.read_text()) if ARMED.exists() else None
         at = now()
         ok, verdicts = gates(at)
         if args.dry:
@@ -431,11 +707,49 @@ def cmd_run(args):
         elif not ok:
             return 0
         stamp = at.strftime("%Y%m%dT%H%M%S")
-        result = {"stamp": stamp, "dry": args.dry, "armed": armed, "gates": verdicts, "steps": []}
+        result = {"stamp": stamp, "dry": args.dry, "gates": verdicts, "steps": []}
         try:
-            restart(args, armed, result, stamp)
+            if armed is None and args.marketplace:
+                if args.dry:
+                    snapshot = probe({"marketplace": True})
+                    result["marketplace_plan"] = marketplace_plan(snapshot, {})
+                else:
+                    armed = prepare_marketplace(stamp)
+                    if armed is None:
+                        return 0
+            elif armed is None and not args.dry:
+                return 0
+            armed = armed or {"touched": [], "note": "dry run, nothing armed"}
+            if args.dry and args.host:
+                armed = {**armed, "mode": "host"}
+            result["armed"] = {k: v for k, v in armed.items() if k != "marketplace"}
+            if "marketplace" in armed and not args.dry:
+                for row in armed["marketplace"]:
+                    if row["decision"] == "installing":
+                        state = probe({"states": [row["entity_id"]]})["states"][row["entity_id"]]
+                        if not finish_marketplace_attempt(armed, row, state):
+                            return 0
+                if not armed["touched"]:
+                    ARMED.rename(STATE / f"armed-{stamp}.json")
+                    prune_marketplace_backups()
+                    result.update(ok=False, failures=["no Marketplace update passed installation verification"])
+                else:
+                    ok, result["gates"] = gates(now())
+                    if not ok:
+                        return 0
+                    restart(args, armed, result, stamp)
+                    failures = [r["entity_id"] for r in armed["marketplace"] if r["decision"] != "installed"]
+                    if failures:
+                        result.setdefault("failures", []).append("Marketplace installation failed: " + ", ".join(failures))
+                        result["ok"] = False
+                result["marketplace"] = [
+                    {k: v for k, v in row.items() if k not in ("original_hashes", "target_hashes")}
+                    for row in armed["marketplace"]
+                ]
+            else:
+                restart(args, armed, result, stamp)
         except Exception as e:
-            result.update(ok=False, failures=result.get("failures", []) + [f"{type(e).__name__}: {e}"[:400]])
+            result.update(ok=False, failures=[f"{type(e).__name__}: {e}"[:400]])
         result["finished"] = now().isoformat(timespec="seconds")
         if args.dry:
             print(json.dumps(result, indent=1, default=str))
@@ -450,6 +764,18 @@ def restart(args, armed, result, stamp):
     pre_ids = {i["issue_id"] for i in pre["repairs"] if i.get("translation_key") != "restart_required"}
     if pre["check_config"].get("result") != "valid":
         result.update(ok=False, failures=["config check: " + str(pre["check_config"].get("errors"))[:300]])
+        if "marketplace" in armed and not args.dry:
+            report = json.loads(MARKETPLACE_STATUS.read_text())
+            entries = {item["entity_id"]: item for item in report["updates"]}
+            for row in armed["marketplace"]:
+                if row["decision"] == "installed":
+                    restore_marketplace_component(row)
+                    row["decision"] = f"original files restored; Marketplace reports {row['target']!r}, reconcile manually"
+                    entries[row["entity_id"]] = row
+            marketplace_report(report, entries.values())
+            result["steps"].append("restored original Marketplace files; no restart")
+            ARMED.rename(STATE / f"armed-{stamp}.json")
+            prune_marketplace_backups()
     elif armed.get("mode") == "host":
         host_round(args, armed, result, stamp, pre_ids)
         if args.dry:
@@ -466,8 +792,16 @@ def restart(args, armed, result, stamp):
         result["steps"].append(f"would back up and recreate {CONTAINER} ({' '.join(container_image())})")
         result.update(verify(armed, started, pre_ids))
     else:
-        ARMED.rename(RUNS.parent / f"armed-{stamp}.json")
-        compose_copy, tarball = backup(stamp)
+        if "marketplace" in armed:
+            compose_copy, tarball = backup(stamp)
+            ok, result["gates"] = gates(now())
+            if not ok:
+                result.update(ok=True, deferred="maintenance window changed after configuration check")
+                return
+            ARMED.rename(RUNS.parent / f"armed-{stamp}.json")
+        else:
+            ARMED.rename(RUNS.parent / f"armed-{stamp}.json")
+            compose_copy, tarball = backup(stamp)
         result["backups"] = [compose_copy, tarball]
         image_ref, old_id = container_image()
         result["image_before"] = old_id
@@ -481,6 +815,8 @@ def restart(args, armed, result, stamp):
             result["image_after"] = container_image()[1]
             settle(started)
             result.update(verify(armed, started, pre_ids))
+        if "marketplace" in armed:
+            prune_marketplace_backups()
 
 
 def newest_kernel(vmlinuz_names):
@@ -668,8 +1004,15 @@ def cmd_arm(args):
              "armed_at": now().isoformat(timespec="seconds")}
     if args.core and not args.rollback_image:
         sys.exit("--core needs --rollback-image (the tag of the image running now)")
-    ARMED.write_text(json.dumps(armed, indent=1) + "\n")
-    print(ARMED.read_text(), end="")
+    with LOCK.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("maintenance already running")
+        if ARMED.exists() and "marketplace" in json.loads(ARMED.read_text()):
+            sys.exit("a staged Marketplace batch must finish before arming another run")
+        write_json_atomic(ARMED, armed)
+        print(ARMED.read_text(), end="")
 
 
 def cmd_status(_args):
@@ -701,6 +1044,8 @@ def main():
     r = sub.add_parser("run")
     r.add_argument("--dry", action="store_true", help="evaluate window and checks only, change nothing")
     r.add_argument("--host", action="store_true", help="with --dry, treat the batch as a host round")
+    r.add_argument("--marketplace", action="store_true",
+                   help="check for eligible Marketplace patches when no batch is already armed")
     sub.add_parser("status")
     sub.add_parser("post-boot", help="boot oneshot: finish a host round after its reboot")
     args = ap.parse_args()
