@@ -1,10 +1,16 @@
 """Gate logic of ha-update-restart; no SSH, containers or Home Assistant."""
 
+import argparse
 import datetime as dt
 import importlib.machinery
 import importlib.util
+import json
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
+from unittest import mock
 
 LOADER = importlib.machinery.SourceFileLoader("ha_update_restart", str(Path(__file__).parents[1] / "ha-update-restart"))
 SPEC = importlib.util.spec_from_loader(LOADER.name, LOADER)
@@ -246,6 +252,160 @@ class AppDaemonReconnect(unittest.TestCase):
 
     def test_nothing_yet(self):
         self.assertFalse(hur.ad_summary(["2026-11-25 12:00:00.000000 INFO old"], self.START)["namespace_restart"])
+
+
+class Marketplace(unittest.TestCase):
+    ENTITY = "update.amazon"
+    DOMAIN = "amazon_orders"
+    FROM = "1.3.0"
+    TARGET = "1.3.1"
+
+    def setUp(self):
+        temp = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(temp)
+        self.component = self.root / "custom_components" / self.DOMAIN
+        self.component.mkdir(parents=True)
+        self.file = self.component / "manifest.json"
+        self.file.write_text("original")
+        self.original = hur.component_hashes(self.component)
+        self.file.write_text("replacement")
+        self.target = hur.component_hashes(self.component)
+        self.file.write_text("original")
+        self.enterContext(mock.patch.multiple(
+            hur, STATE=self.root, LOCK=self.root / "lock", ARMED=self.root / "armed.json",
+            LAST=self.root / "last.json", RUNS=self.root / "runs", HA_CONFIG=self.root,
+            MARKETPLACE_STATUS=self.root / "marketplace.json",
+            MARKETPLACE_BACKUPS=self.root / "marketplace-backups",
+        ))
+        self.enterContext(mock.patch.object(hur, "now", return_value=AT))
+        self.gates = self.enterContext(mock.patch.object(hur, "gates", return_value=(True, ["open"])))
+
+    def state(self, installed=FROM, **attrs):
+        return {"entity_id": self.ENTITY, "state": "on", "attributes": {
+            "installed_version": installed, "latest_version": self.TARGET, "supported_features": 23, **attrs,
+        }}
+
+    def snapshot(self):
+        return {
+            "repositories": [{"id": "123", "domain": self.DOMAIN, "full_name": "org/integration",
+                              "installed": True, "can_install": True, "pending_upgrade": True,
+                              "available_version": self.TARGET, "installed_version": self.FROM,
+                              "local_path": f"/config/custom_components/{self.DOMAIN}"}],
+            "marketplace": {"warning_accepted": True},
+            "registry": [{"entity_id": self.ENTITY, "platform": "marketplace", "unique_id": "123"}],
+            "entries": [{"domain": self.DOMAIN, "state": "loaded", "disabled_by": None}],
+            "updates": {self.ENTITY: self.state()},
+        }
+
+    def probe(self, request):
+        if request.get("marketplace"):
+            return self.snapshot()
+        if request.get("marketplace_repository"):
+            return {"repository": {
+                "update_entity_id": self.ENTITY, "selected_tag": None, "beta": False,
+                "custom": False, "version_or_commit": "version",
+                "installed_version": self.FROM, "available_version": self.TARGET,
+            }}
+        if request.get("check_config"):
+            return {"check_config": {"result": "valid"}, "repairs": []}
+        if request.get("states"):
+            return {"states": {self.ENTITY: self.state()}}
+        raise AssertionError(request)
+
+    def test_policy_honors_skip_hold_scope_and_failed_attempt(self):
+        snapshot = self.snapshot()
+        self.assertIn("eligible", hur.marketplace_plan(snapshot, {})[0]["decision"])
+        self.assertIn("previously attempted", hur.marketplace_plan(snapshot, {self.ENTITY: self.TARGET})[0]["decision"])
+        snapshot["updates"][self.ENTITY] = self.state(skipped_version=self.TARGET)
+        self.assertIn("skipped", hur.marketplace_plan(snapshot, {})[0]["decision"])
+        snapshot["updates"][self.ENTITY] = self.state()
+        snapshot["repositories"][0]["domain"] = "huawei_ah100"
+        self.assertIn("timing patch", hur.marketplace_plan(snapshot, {})[0]["decision"])
+        snapshot["registry"] = []
+        self.assertEqual(hur.marketplace_plan(snapshot, {})[0]["decision"], "separate update type")
+
+    def test_policy_defers_minor_change(self):
+        snapshot = self.snapshot()
+        snapshot["repositories"][0]["available_version"] = "1.4.0"
+        snapshot["updates"][self.ENTITY]["attributes"]["latest_version"] = "1.4.0"
+        self.assertIn("requires review", hur.marketplace_plan(snapshot, {})[0]["decision"])
+
+    def test_closed_window_never_discovers_or_installs_updates(self):
+        self.gates.return_value = (False, ["someone home"])
+        with mock.patch.object(hur, "prepare_marketplace") as prepare:
+            self.assertEqual(hur.cmd_run(argparse.Namespace(dry=False, marketplace=True)), 0)
+        prepare.assert_not_called()
+        self.assertFalse(hur.ARMED.exists())
+
+    def test_manually_armed_batch_takes_priority(self):
+        batch = {"mode": "ha", "touched": ["huawei_ah100"], "core": None}
+        hur.write_json_atomic(hur.ARMED, batch)
+        with mock.patch.object(hur, "prepare_marketplace") as prepare, \
+                mock.patch.object(hur, "restart", side_effect=lambda a, b, result, s: result.update(ok=True)) as restart:
+            self.assertEqual(hur.cmd_run(argparse.Namespace(dry=False, marketplace=True)), 0)
+        prepare.assert_not_called()
+        self.assertEqual(restart.call_args.args[1], batch)
+
+    def test_interrupted_install_resumes_without_reinstall_before_one_restart(self):
+        def interrupted(request):
+            if request.get("marketplace_install"):
+                raise subprocess.TimeoutExpired("install", 120)
+            return self.probe(request)
+
+        versions = {self.FROM: self.original, self.TARGET: self.target}
+        with mock.patch.object(hur, "probe", side_effect=interrupted), \
+                mock.patch.object(hur, "release_hashes", side_effect=lambda upstream, tag, domain: versions[tag]):
+            batch = hur.prepare_marketplace("initial")
+        self.assertEqual(batch["marketplace"][0]["decision"], "installing")
+        self.assertEqual(batch["touched"], [])
+        self.file.write_text("replacement")
+        with mock.patch.object(hur, "probe", return_value={"states": {self.ENTITY: self.state(self.TARGET)}}), \
+                mock.patch.object(hur, "prepare_marketplace") as prepare, \
+                mock.patch.object(hur, "restart", side_effect=lambda a, b, result, s: result.update(ok=True)) as restart:
+            self.assertEqual(hur.cmd_run(argparse.Namespace(dry=False, marketplace=True)), 0)
+        prepare.assert_not_called()
+        restart.assert_called_once()
+        self.assertEqual(restart.call_args.args[1]["touched"], [self.DOMAIN])
+        report = json.loads(hur.MARKETPLACE_STATUS.read_text())
+        self.assertEqual(report["updates"][0]["decision"], "installed")
+        self.assertEqual(report["attempts"][self.ENTITY], self.TARGET)
+
+    def test_unknown_installed_tree_defers_without_calling_install(self):
+        with mock.patch.object(hur, "probe", side_effect=self.probe) as probe, \
+                mock.patch.object(hur, "release_hashes", return_value=self.target) as release:
+            self.assertIsNone(hur.prepare_marketplace("mismatch"))
+            self.assertIsNone(hur.prepare_marketplace("cooldown"))
+        self.assertFalse(any("marketplace_install" in call.args[0] for call in probe.call_args_list))
+        release.assert_called_once()
+        self.assertIn("installed files differ", hur.MARKETPLACE_STATUS.read_text())
+
+    def test_incomplete_install_restores_files_and_records_catalog_disagreement(self):
+        backup = self.root / "saved"
+        shutil.copytree(self.component, backup)
+        self.file.write_text("unexpected content")
+        row = {"entity_id": self.ENTITY, "domain": self.DOMAIN, "installed": self.FROM,
+               "target": self.TARGET, "backup": str(backup), "original_hashes": self.original,
+               "target_hashes": self.target, "decision": "installing"}
+        batch = {"touched": [], "marketplace": [row]}
+        self.assertTrue(hur.finish_marketplace_attempt(batch, row, self.state(self.TARGET)))
+        self.assertEqual(self.file.read_text(), "original")
+        self.assertEqual(batch["touched"], [])
+        self.assertIn("reconcile manually", row["decision"])
+        self.assertIn("reconcile manually", hur.MARKETPLACE_STATUS.read_text())
+
+    def test_window_rechecked_after_preflight_and_backup_before_restart(self):
+        args = argparse.Namespace(dry=False)
+        batch = {"mode": "ha", "touched": [self.DOMAIN], "marketplace": []}
+        result = {}
+        self.gates.return_value = (False, ["someone home"])
+        hur.write_json_atomic(hur.ARMED, batch)
+        with mock.patch.object(hur, "probe", side_effect=self.probe), \
+                mock.patch.object(hur, "backup", return_value=("copy", "tar")), \
+                mock.patch.object(hur, "recreate") as recreate:
+            hur.restart(args, batch, result, "closed")
+        recreate.assert_not_called()
+        self.assertTrue(hur.ARMED.exists())
+        self.assertIn("window changed", result["deferred"])
 
 
 if __name__ == "__main__":

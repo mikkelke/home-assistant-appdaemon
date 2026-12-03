@@ -1,8 +1,8 @@
 [Unit]
-Description=Restart Home Assistant once for an armed update batch while the flat is empty
+Description=Maintain Home Assistant during the empty-flat update window
 After=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/ha-update-restart run
+ExecStart=/usr/local/sbin/ha-update-restart run --marketplace
 TimeoutStartSec=45min

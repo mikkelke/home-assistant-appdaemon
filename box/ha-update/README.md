@@ -26,6 +26,16 @@ If HA is not `RUNNING` 10 minutes after the recreate and the run was armed with 
 
 Each run writes `/data/ha-update/runs/<stamp>.json` and `last.json` and consumes the arm file, whatever the result. The Acer watch `agent-watch-ha-update-restart` reads those files: a pass only leaves a report, a failure sends a Signal message.
 
+## Automatic Marketplace updates
+
+The timer also runs with `--marketplace`. If no manual batch is armed, it checks for pending integration patch releases during the same empty-flat window. It honors skipped versions, pins, prereleases and local overrides. An update must match an enabled, loaded Marketplace integration; the current local files must match the installed upstream tag and the offered tag must contain a verifiable manifest and integration tree. Other version changes, custom repositories, Core, OS, firmware and app updates are left for their own update flow.
+
+The runner backs up integration files, installs the exact offered version, and compares the on-disk files and reported Marketplace version before one normal restart. It checks the maintenance window again before restarting. If it closes, the staged batch keeps priority at the next window. Interrupted installs resume verification of the same batch. A failed install is not retried automatically for the same version; a source-verification deferral is checked again after six hours or when the version changes.
+
+`/data/ha-update/marketplace.json` reports pending decisions and attempted versions. Per-restart results identify the integrations changed and their backups under `/data/ha-update/marketplace-backups/`, retained for the last five batches. If files are restored after a rejected installation or failed configuration check, use the report to reconcile any version discrepancy in Marketplace before allowing another update.
+
+To see the selection without installing anything, use `sudo ha-update-restart run --dry --marketplace` with no armed batch. To run the helper without collecting Marketplace updates, use `sudo ha-update-restart run`. The timer reads the service definition after `systemctl daemon-reload`.
+
 ## Host rounds
 
 `arm --host` turns the batch into an OS round, run under the same gates: backups (compose, `.storage`, and the compose files of every `--project`), `apt-get update`, `full-upgrade` and `autoremove --purge` (Ubuntu keeps the running and the newest kernel, so the previous one stays in GRUB; log in `runs/<stamp>-apt.log`), `docker compose up -d` for the `--recreate` services and each `--project`, a clean HA stop, then a reboot. `ha-update-restart-boot.service` runs `post-boot` at the next boot: it waits for HA, restarts zigbee2mqtt when `mqtt` was recreated, and adds host checks to the usual ones: running kernel is the newest installed, no `reboot-required`, `apt-get -s full-upgrade` has nothing left (phased packages do not count), every container that ran before is running and not unhealthy, recreated services run the staged image, no dead Z-Wave node, every Kuma monitor up, Traefik answers for ha, ma, rethink and the Ziti router SNI, and no Traefik `ERR` since boot. A host round has no automatic rollback; the previous kernel is the fallback. `run --dry --host` shows the plan and runs every check against the running box.
