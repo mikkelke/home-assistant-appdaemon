@@ -121,6 +121,15 @@ class GpsGate(unittest.TestCase):
 
 
 class DeliveryGate(unittest.TestCase):
+    amazon_airmee = {
+        **parcel("in_transit", "2026-11-25T00:00:00+01:00", "2026-11-25T23:59:59+01:00"),
+        "carrier": "Airmee", "barcode": "AM1", "url": "https://www.amazon.de/progress-tracker/package",
+    }
+    timed_airmee = {
+        **parcel("in_transit", "2026-11-25T16:00:00+00:00", "2026-11-25T21:00:00+00:00"),
+        "carrier": "Airmee", "barcode": "account1", "sender": "Amazon",
+    }
+
     def test_nothing_incoming(self):
         self.assertTrue(hur.delivery_gate(incoming(), AT)[0])
 
@@ -138,6 +147,37 @@ class DeliveryGate(unittest.TestCase):
     def test_later_today_passes(self):
         self.assertTrue(hur.delivery_gate(
             incoming(parcel("in_transit", "2026-11-25T16:00:00+00:00", "2026-11-25T21:00:00+00:00")), AT)[0])
+
+    def test_amazon_day_estimate_defers_to_carrier_window(self):
+        state = incoming(self.amazon_airmee, self.timed_airmee)
+        self.assertTrue(hur.delivery_gate(state, AT)[0])
+        for hour in (16, 17):
+            with self.subTest(hour=hour):
+                self.assertEqual(hur.delivery_gate(state, AT.replace(hour=hour)),
+                                 (False, "deliveries: Airmee account1 due 17:00 BLOCK"))
+
+    def test_amazon_day_estimate_still_blocks_without_timed_carrier_copy(self):
+        for unmatched in ({"carrier": "GLS"}, {"sender": "Other sender"}, {"status": "delivered"},
+                          {"pickup": True}, {"planned_from": "2026-11-26T17:00:00+01:00"}):
+            with self.subTest(unmatched=unmatched):
+                state = incoming(self.amazon_airmee, {**self.timed_airmee, **unmatched})
+                self.assertEqual(hur.delivery_gate(state, AT),
+                                 (False, "deliveries: Airmee AM1 due 00:00 BLOCK"))
+
+    def test_amazon_copy_out_for_delivery_still_blocks(self):
+        state = incoming({**self.amazon_airmee, "status": "out_for_delivery"}, self.timed_airmee)
+        self.assertEqual(hur.delivery_gate(state, AT), (False, "deliveries: Airmee AM1 out for delivery BLOCK"))
+
+    def test_carrier_out_for_delivery_still_blocks_before_the_window(self):
+        state = incoming(self.amazon_airmee, {**self.timed_airmee, "status": "out_for_delivery"})
+        allowed, verdict = hur.delivery_gate(state, AT)
+        self.assertFalse(allowed)
+        self.assertIn("Airmee account1 out for delivery", verdict)
+
+    def test_timed_amazon_estimate_still_blocks(self):
+        state = incoming({**self.amazon_airmee, "planned_from": "2026-11-25T10:30:00+01:00"},
+                         self.timed_airmee)
+        self.assertEqual(hur.delivery_gate(state, AT), (False, "deliveries: Airmee AM1 due 10:30 BLOCK"))
 
     def test_window_already_over_passes(self):
         self.assertTrue(hur.delivery_gate(

@@ -231,6 +231,8 @@ def delivery_gate(incoming, at):
     if not isinstance(parcels, list):
         return False, "deliveries: incoming parcel list unreadable BLOCK"
     close = []
+    dated_amazon_copies = []
+    timed_carrier_days = set()
     for p in parcels:
         name = f"{p.get('carrier')} {p.get('barcode')}"
         if p.get("status") == "delivered":
@@ -240,9 +242,26 @@ def delivery_gate(incoming, at):
             continue
         start = parse_ts(p["planned_from"]) if p.get("planned_from") else None
         end = parse_ts(p["planned_to"]) if p.get("planned_to") else None
-        if start and start.astimezone(CPH).date() == at.date() and start - at <= DELIVERY_SOON \
-                and (end is None or end >= at):
-            close.append(f"{name} due {start.astimezone(CPH):%H:%M}")
+        if start is None:
+            continue
+        local_start = start.astimezone(CPH)
+        if local_start.date() != at.date():
+            continue
+        local_end = end.astimezone(CPH) if end is not None else None
+        all_day = (local_start.time() == dt.time.min and local_end is not None
+                   and local_end.date() == local_start.date() and local_end.time() == dt.time(23, 59, 59))
+        carrier_day = (p.get("carrier"), local_start.date())
+        url = p.get("url")
+        amazon_copy = isinstance(url, str) and url.startswith(("https://www.amazon.de/", "https://amazon.de/"))
+        if all_day and amazon_copy and p.get("status") == "in_transit":
+            dated_amazon_copies.append((carrier_day, name))
+            continue
+        if not all_day and not amazon_copy and p.get("sender") == "Amazon" and not p.get("pickup"):
+            timed_carrier_days.add(carrier_day)
+        if start - at <= DELIVERY_SOON and (end is None or end >= at):
+            close.append(f"{name} due {local_start:%H:%M}")
+    close.extend(f"{name} due 00:00" for carrier_day, name in dated_amazon_copies
+                 if carrier_day not in timed_carrier_days)
     if close:
         return False, "deliveries: " + "; ".join(close) + " BLOCK"
     return True, f"deliveries: {len(parcels)} incoming, none close ok"
