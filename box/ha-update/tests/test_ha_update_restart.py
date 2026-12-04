@@ -351,6 +351,9 @@ class CoreRollout(unittest.TestCase):
         assist = config / "custom_components/assist_auto_language/__init__.py"
         assist.parent.mkdir(parents=True)
         assist.write_text('SUPPORTED_VERSIONS = ("2026.11.3", "2026.12.0")\n')
+        self.amazon = config / "custom_components/amazon_orders/manifest.json"
+        self.amazon.parent.mkdir()
+        self.amazon.write_text('{"version":"1.3.1"}')
         self.plan = json.loads((Path(__file__).parents[1] / "rooftop-core-rollout.json").read_text())
         self.original = f"services:\n  homeassistant:\n    image: {self.plan['from']['ref']}\n".encode()
         self.candidate = self.original.replace(self.plan["from"]["ref"].encode(), self.plan["to"]["ref"].encode())
@@ -376,18 +379,30 @@ class CoreRollout(unittest.TestCase):
             "result": "valid", "candidate_image_id": self.plan["to"]["id"],
             "compose_sha256": hur.hashlib.sha256(self.original).hexdigest(),
             "assist_sha256": hur.hashlib.sha256(assist.read_bytes()).hexdigest(),
+            "integrations_sha256": hur.core_integrations_sha256(config / "custom_components"),
             "recorder_receipt": str(verified),
         }))
 
-    def test_preflight_binds_receipt_to_current_compose_and_immutable_image(self):
+    def preflight_runtime(self):
         source = self.plan["from"]
         refs = {image["ref"]: image["id"] for image in self.plan.values() if isinstance(image, dict)}
-        with mock.patch.object(hur, "container_image", return_value=[source["ref"], source["id"]]), \
-                mock.patch.object(hur, "probe", return_value={"core": {"version": source["version"]}}), \
-                mock.patch.object(hur, "sh", side_effect=lambda *cmd: mock.Mock(stdout=refs[cmd[-1]])):
+        return mock.patch.multiple(
+            hur, container_image=lambda: [source["ref"], source["id"]],
+            probe=lambda _: {"core": {"version": source["version"]}},
+            sh=lambda *cmd: mock.Mock(stdout=refs[cmd[-1]]),
+        )
+
+    def test_preflight_binds_receipt_to_current_compose_and_immutable_image(self):
+        with self.preflight_runtime():
             self.assertEqual(hur.core_rollout_preflight(self.plan), self.original)
             hur.COMPOSE.write_bytes(self.original + b"# changed\n")
             with self.assertRaisesRegex(ValueError, "receipt does not match"):
+                hur.core_rollout_preflight(self.plan)
+
+    def test_preflight_rejects_non_assist_integration_source_drift(self):
+        self.amazon.write_text('{"version":"1.4.0"}')
+        with self.preflight_runtime():
+            with self.assertRaisesRegex(ValueError, "custom integration source changed"):
                 hur.core_rollout_preflight(self.plan)
 
     def test_core_compose_candidate_refuses_other_service_image_changes(self):

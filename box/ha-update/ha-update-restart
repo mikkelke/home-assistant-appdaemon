@@ -391,6 +391,11 @@ def recorder_schema(path):
         return db.execute("SELECT MAX(schema_version) FROM schema_changes").fetchone()[0]
 
 
+def core_integrations_sha256(custom_components):
+    hashes = json.dumps(component_hashes(custom_components), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(hashes.encode()).hexdigest()
+
+
 def core_rollout_preflight(plan):
     if versioned_core_plan() != plan:
         raise ValueError("reviewed Core plan changed after arming")
@@ -415,6 +420,8 @@ def core_rollout_preflight(plan):
             or receipt["compose_sha256"] != hashlib.sha256(original).hexdigest()
             or receipt["assist_sha256"] != hashlib.sha256(assist_bytes).hexdigest()):
         raise ValueError("isolated Core preflight receipt does not match current Compose, Assist or candidate")
+    if receipt["integrations_sha256"] != core_integrations_sha256(HA_CONFIG / "custom_components"):
+        raise ValueError("custom integration source changed after isolated Core preflight")
     recorder_receipt = Path(receipt["recorder_receipt"]).resolve()
     if not recorder_receipt.is_relative_to(STATE) or recorder_receipt.name != "verified.json":
         raise ValueError("recorder receipt must be verified.json in the maintenance directory")

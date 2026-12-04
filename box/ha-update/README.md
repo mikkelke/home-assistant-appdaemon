@@ -73,8 +73,10 @@ online recorder backup under `/data/ha-update/` before arming.
 
 Write a root-controlled `/data/ha-update/core-preflight.json` with `result: "valid"`,
 `candidate_image_id`, the SHA-256 values `compose_sha256` for the live Compose
-file and `assist_sha256` for the checked integration's `__init__.py`, and the
-absolute `recorder_receipt` path to the recorder backup's `verified.json`.
+file and `assist_sha256` for the checked integration's `__init__.py`,
+`integrations_sha256` from calling `core_integrations_sha256` on the isolated
+preflight copy's `custom_components`, and the absolute `recorder_receipt` path
+to the recorder backup's `verified.json`.
 The receipt identifies its sibling `home-assistant_v2.db` with `file`, `bytes`,
 `schema`, and `quick_check: "ok"`.
 
