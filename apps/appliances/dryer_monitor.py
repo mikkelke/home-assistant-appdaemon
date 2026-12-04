@@ -30,7 +30,6 @@ State Transitions:
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 import os
 import time
-import uuid
 import yaml
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -54,9 +53,10 @@ import door_history
 
 # A start or emptying that ActorAttribution can only settle minutes after the event.
 from actor_followup import ActorFollowupMixin
+from appliance_owner import ApplianceOwnerMixin
 
 
-class DryerMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
+class DryerMonitor(ActorFollowupMixin, ApplianceOwnerMixin, CyclePersistenceMixin, hass.Hass):
     ACTOR_PAIRED = True  # the starter empties the machine, see ActorFollowupMixin
     PROGRAMME_PROFILES = {}
 
@@ -455,6 +455,7 @@ class DryerMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             self.state_since = self._now_utc()
         if self.state != "Off":
             self._cycle_actor = self._restored_cycle_actor()
+        self._restore_cycle_owner(boot_full, store_data, store_start_key="cycle_start_time")
         self._set_state_entity( state=self.state)
 
         # If we restored Running/Paused, restore start_time and timers so we keep polling
@@ -504,6 +505,7 @@ class DryerMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         self.listen_state(self._handle_unavailable, self.power_sensor, new="unavailable")
         # Dashboard "Emptied" button (2026-08-07) - same convention as dishwasher_force_emptied.
         self.listen_event(self._handle_force_emptied, "dryer_force_emptied")
+        self.listen_event(self._on_set_cycle_owner, "dryer_set_owner")
         # The dashboard presses this helper: input_button.press works for every housemate, while
         # firing the event above needs an HA admin.
         self.listen_event(self._on_emptied_button, "state_changed", entity_id=self.emptied_button_entity)
@@ -657,6 +659,7 @@ class DryerMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
                                     f"Dryer finished about {latency_min:.0f} min ago (late "
                                     f"detection) - ready to empty.",
                                     link=f"/dashboard-rooftop/home#now=dryer-{int(self._now_utc().timestamp())}",
+                                    target=self._cycle_owner_notification_target(self.notify_target),
                                 )
                                 self.notification_sent = True
                             if became_unemptied:
@@ -791,8 +794,6 @@ class DryerMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
                         pass
                 if "notification_sent" in store:
                     self.notification_sent = bool(store.get("notification_sent"))
-                if store.get("cycle_id"):
-                    self.cycle_id = store.get("cycle_id")
             if not self.poll_timer:
                 self.poll_timer = self.run_in(self._poll_power, 60)
             if not self.classify_timer:
@@ -1490,6 +1491,7 @@ class DryerMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             record["idle_min"] = round(idle_min, 1)
         record["started_by"] = (self._cycle_actor or {}).get("person")
         record["attribution"] = {"start": self._cycle_actor}
+        record.update(self._cycle_owner_feedback())
         data = feedback_io.load_for_append(self.feedback_file, self.log)
         if data is None:
             return
@@ -2272,7 +2274,7 @@ class DryerMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             if self._should_change_state("Running"):
                 self.state = "Running"
                 self.start_time = self._now_utc()
-                self.cycle_id = uuid.uuid4().hex  # fresh identity for a genuinely new cycle
+                self._start_cycle_owner()
                 self._feedback_saved_cycle_id = None  # new cycle - clear the duplicate-save guard
                 self._cycle_actor = self._attribute("dryer_start", at=self._take_load_anchor(self.start_time))
                 self.log(f"Start attribution: {self._cycle_actor}", level="INFO")
@@ -2455,14 +2457,16 @@ class DryerMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             f"cycle monitoring is blind and the dryer just looks Off. Check the plug/WiFi."
         )
 
-    def _push_mobile(self, message, link=None):
-        """Page the phone (plug outage / recovery) - same pattern as gw2000a_watchdog."""
+    def _push_mobile(self, message, link=None, *, target=None):
+        """Send an appliance push. Technical callers use the configured target."""
         try:
             notifier = self.get_app("MobileNotifier")
             if notifier is None:
                 self.log("MobileNotifier app not found - cannot push", level="WARNING")
                 return
-            self.create_task(notifier.notify(title="Dryer", message=message, target=self.notify_target, link=link))
+            self.create_task(notifier.notify(
+                title="Dryer", message=message, target=self.notify_target if target is None else target, link=link,
+            ))
         except Exception as e:
             self.log(f"notify failed: {e}", level="WARNING")
 

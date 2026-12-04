@@ -447,6 +447,28 @@ class LiveUpdateIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([s for s, _ in h.ongoing(tag)], [new_device])
             self.assertNotIn("silent", h.ongoing(tag)[0][1]["data"])
 
+    async def test_dryer_manual_owner_moves_activity_and_does_not_leak_into_new_cycle(self):
+        dryer = laundry("dryer", starter="mikkel")
+        dryer["attributes"]["cycle_owner_cycle_id"] = "cycle-in-progress"
+        h = await self.make(enabled=list(MOBILE), states={ENTITIES["dryer"]: dryer,
+                                                        "person.kristine": full("not_home")})
+        tag = TAGS["dryer"]
+        mikkel = "notify/mobile_app_mikkels_ofx9p"
+        kristine = "notify/mobile_app_kristine_iphone_2"
+        self.assertEqual([s for s, _ in h.ongoing(tag)], [mikkel])
+
+        h.forget_calls()
+        h.states[ENTITIES["dryer"]]["attributes"]["cycle_owner"] = "kristine"
+        await h.reconcile(1)
+        self.assertEqual([s for s, _ in h.clears(tag)], [mikkel])
+        self.assertEqual([s for s, _ in h.ongoing(tag)], [kristine])
+
+        h.forget_calls()
+        h.states[ENTITIES["dryer"]]["attributes"].update(cycle_owner_cycle_id="cycle-next-load", cycle_owner="")
+        await h.reconcile(1)
+        self.assertEqual([s for s, _ in h.clears(tag)], [kristine])
+        self.assertEqual([s for s, _ in h.ongoing(tag)], [mikkel])
+
     async def test_washer_owner_survives_reload_and_ignores_stale_state_callback(self):
         washer = laundry()
         washer["attributes"].update(wash_owner_cycle_id="wash-1", wash_owner="kristine")

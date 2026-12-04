@@ -28,6 +28,8 @@
 dryer_monitor:
   module: dryer_monitor
   class: DryerMonitor
+  # Ownership, finish and start callbacks share one state machine and cycle store.
+  pin_app: true
   log: dryer_monitor_log
   # Init-order guarantee for get_app("SonosNotifier") cached in initialize(); also reloads this app when SonosNotifier reloads.
   dependencies: SonosNotifier

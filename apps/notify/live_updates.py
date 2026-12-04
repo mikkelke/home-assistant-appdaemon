@@ -392,7 +392,7 @@ def apartment_ring_matched(rings, at):
 
 def laundry_audience(previous, cycle, starter, enabled, home, now=None, hold_s=0, *, owner=None, cycle_id=None):
     """Nobody until the starter is named or hold_s has passed, then the people home at that moment; that audience
-    stays until the first named attribution, including across reloads. A manual washer owner always takes priority."""
+    stays until the first named attribution, including across reloads. A manual cycle owner takes priority."""
     enabled = people(enabled)
     starter = starter.strip().lower() if isinstance(starter, str) else ""
     owner = owner.strip().lower() if isinstance(owner, str) else ""
@@ -604,8 +604,9 @@ class LiveUpdates(hass.Hass):
                     if card:
                         attrs = attributes(full[source])
                         cycle = str(attrs.get("cycle_start_time") or "active")
-                        owner = attrs.get("wash_owner") if source == "washer" else None
-                        cycle_id = attrs.get("wash_owner_cycle_id") if source == "washer" else None
+                        prefix = "wash_owner" if source == "washer" else "cycle_owner"
+                        owner = attrs.get(prefix)
+                        cycle_id = attrs.get(f"{prefix}_cycle_id")
                         previous = laundry_audience(previous, cycle, attrs.get("started_by"), self.enabled_people, home, now,
                                                     self.laundry_hold_s, owner=owner, cycle_id=cycle_id)
                         self._state["laundry"][source] = previous
@@ -676,7 +677,7 @@ class LiveUpdates(hass.Hass):
                     records[service] = record
                     if await self._send(service, {"message": "clear_notification", "data": {"tag": tag}}):
                         record.update(card=None, pending_clear=False)
-                        if tag == "live_washer":
+                        if tag in ("live_washer", "live_dryer"):
                             # A new owner needs a fresh card immediately, even after a quick transfer back.
                             record.pop("at", None)
                             record.pop("attempt_at", None)
