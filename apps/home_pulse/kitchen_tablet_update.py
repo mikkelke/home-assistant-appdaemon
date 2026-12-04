@@ -11,6 +11,9 @@ from upcoming_maint import parse_iso
 
 RELEASE = re.compile(r"[0-9]{4}\.(?:[1-9]|1[0-2])\.(?:0|[1-9][0-9]*)")
 VACANCY = timedelta(minutes=5)
+KIOSK_SETTLE = timedelta(minutes=2)
+RETRY_DELAY = timedelta(hours=6)
+MAX_ATTEMPTS = 2
 
 
 def release_version(value):
@@ -25,6 +28,8 @@ class KitchenTabletUpdate(hass.Hass):
         self.room_presence = self.args["room_presence"]
         self.foreground_app = self.args["foreground_app"]
         self.package = self.args["package"]
+        self.hold_mode = self.args["hold_mode"]
+        self.assist_satellite = self.args["assist_satellite"]
         self.state_file = Path(
             self.args.get("state_file") or Path(__file__).with_name("kitchen_tablet_update_state.json")
         )
@@ -32,10 +37,16 @@ class KitchenTabletUpdate(hass.Hass):
         try:
             recorded = json.loads(self.state_file.read_text())
         except FileNotFoundError:
-            recorded = []
-        if not isinstance(recorded, list) or not all(release_version(v) for v in recorded):
+            recorded = {}
+        if not isinstance(recorded, dict) or not all(
+            release_version(version)
+            and isinstance(times, list)
+            and times
+            and all(parse_iso(time) for time in times)
+            for version, times in recorded.items()
+        ):
             raise ValueError(f"Invalid attempt history in {self.state_file}")
-        self.attempted = set(recorded)
+        self.attempted = recorded
         self.run_every(self._check, "now+30", 60)
 
     def _check(self, kwargs):
@@ -52,12 +63,27 @@ class KitchenTabletUpdate(hass.Hass):
             or installed is None
             or candidate <= installed
             or latest == attrs.get("skipped_version")
-            or latest in self.attempted
             or attrs.get("in_progress") is not False
         ):
             return
 
-        if self.get_state(self.foreground_app) != self.package:
+        now = self.get_now()
+        attempts = self.attempted.get(latest, [])
+        if attempts and (
+            len(attempts) >= MAX_ATTEMPTS or now - parse_iso(attempts[-1]) < RETRY_DELAY
+        ):
+            return
+
+        # Leave time for Acer to start the update helper after tablet reconnect.
+        available_since = parse_iso(update.get("last_changed"))
+        if available_since is None or now - available_since < KIOSK_SETTLE:
+            return
+
+        if (
+            self.get_state(self.foreground_app) != self.package
+            or self.get_state(self.hold_mode) != "off"
+            or self.get_state(self.assist_satellite) != "idle"
+        ):
             return
 
         room = self.get_state(self.room_presence, attribute="all") or {}
@@ -65,24 +91,26 @@ class KitchenTabletUpdate(hass.Hass):
         if (
             room.get("state") != "off"
             or vacant_since is None
-            or self.get_now() - vacant_since < VACANCY
+            or now - vacant_since < VACANCY
         ):
             return
 
-        # Remember the attempt before asking Android. A failure or UI prompt must
-        # not cause repeated requests, even across a Home Assistant reconnect.
-        attempts = self.attempted | {latest}
+        # Store the attempt before asking Android so reconnects cannot bypass the retry limit.
+        attempted = {**self.attempted, latest: [*attempts, now.isoformat()]}
         tmp = self.state_file.with_suffix(".tmp")
         try:
-            tmp.write_text(json.dumps(sorted(attempts)) + "\n")
+            tmp.write_text(json.dumps(attempted, sort_keys=True) + "\n")
             tmp.replace(self.state_file)
         except OSError as err:
             self.log(f"Cannot record Kiosk Satellite update attempt: {err}", level="ERROR")
             return
 
-        self.attempted = attempts
+        self.attempted = attempted
         self.call_service("update/install", entity_id=self.update_entity)
-        self.log(f"Requested Kiosk Satellite {latest} on {self.update_entity}")
+        self.log(
+            f"Requested Kiosk Satellite {latest} on {self.update_entity} "
+            f"(attempt {len(attempts) + 1}/{MAX_ATTEMPTS})"
+        )
         self.run_in(self._verify, 900, version=candidate)
 
     def _verify(self, kwargs):

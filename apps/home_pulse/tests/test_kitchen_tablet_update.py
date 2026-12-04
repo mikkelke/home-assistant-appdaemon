@@ -22,6 +22,8 @@ UPDATE = "update.kitchen_tablet_update"
 PRESENCE = "binary_sensor.family_room_presence"
 FOREGROUND = "sensor.kitchen_tablet_foreground_app"
 PACKAGE = "me.jxl.kiosk_satellite"
+HOLD = "switch.kitchen_tablet_hold_mode"
+ASSIST = "assist_satellite.kitchen_tablet_assist_satellite"
 
 
 class KitchenTabletUpdateTest(unittest.TestCase):
@@ -30,6 +32,7 @@ class KitchenTabletUpdateTest(unittest.TestCase):
         self.state_file = Path(workdir) / "attempts.json"
         self.update = {
             "state": "on",
+            "last_changed": (NOW - timedelta(minutes=3)).isoformat(),
             "attributes": {
                 "installed_version": "2026.12.2",
                 "latest_version": "2026.12.10",
@@ -40,6 +43,8 @@ class KitchenTabletUpdateTest(unittest.TestCase):
             UPDATE: self.update,
             PRESENCE: {"state": "off", "last_changed": (NOW - timedelta(minutes=6)).isoformat()},
             FOREGROUND: PACKAGE,
+            HOLD: "off",
+            ASSIST: "idle",
         }
         self.app = self.start_app()
 
@@ -50,6 +55,8 @@ class KitchenTabletUpdateTest(unittest.TestCase):
             "room_presence": PRESENCE,
             "foreground_app": FOREGROUND,
             "package": PACKAGE,
+            "hold_mode": HOLD,
+            "assist_satellite": ASSIST,
             "state_file": str(self.state_file),
         }
         app.get_state = Mock(side_effect=lambda entity, **kwargs: self.states.get(entity))
@@ -61,13 +68,22 @@ class KitchenTabletUpdateTest(unittest.TestCase):
         app.initialize()
         return app
 
-    def test_existing_pending_release_is_requested_once_across_restart(self):
+    def test_existing_pending_release_resumes_after_restart_and_caps_retries(self):
         poll = self.app.run_every.call_args.args[0]
         poll({})
         poll({})
         self.app.call_service.assert_called_once_with("update/install", entity_id=UPDATE)
 
         restarted = self.start_app()
+        restarted._check({})
+        restarted.call_service.assert_not_called()
+
+        restarted.get_now.return_value = NOW + timedelta(hours=6)
+        restarted._check({})
+        restarted.call_service.assert_called_once_with("update/install", entity_id=UPDATE)
+
+        restarted = self.start_app()
+        restarted.get_now.return_value = NOW + timedelta(hours=12)
         restarted._check({})
         restarted.call_service.assert_not_called()
 
@@ -103,6 +119,24 @@ class KitchenTabletUpdateTest(unittest.TestCase):
                 self.update.update(state=state, attributes={**baseline, **changed})
                 self.app._check({})
         self.app.call_service.assert_not_called()
+
+    def test_waits_after_kiosk_reconnect_and_while_held_or_assisting(self):
+        old_timestamp = self.update["last_changed"]
+        self.update["last_changed"] = NOW.isoformat()
+        self.app._check({})
+        self.update["last_changed"] = old_timestamp
+        self.states[HOLD] = "unknown"
+        self.app._check({})
+        self.states[HOLD] = "on"
+        self.app._check({})
+        self.states[HOLD] = "off"
+        self.states[ASSIST] = "responding"
+        self.app._check({})
+        self.app.call_service.assert_not_called()
+
+        self.states[ASSIST] = "idle"
+        self.app._check({})
+        self.app.call_service.assert_called_once()
 
     def test_waits_when_attempt_cannot_be_recorded(self):
         self.app.state_file = self.state_file.parent / "missing-dir" / "attempts.json"

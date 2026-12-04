@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep the kitchen tablet Kiosk Satellite update helper running
+After=kitchen-tablet-link.service
+
+[Service]
+Type=oneshot
+ExecCondition=/usr/bin/bash -c 'test "$$(/usr/bin/adb -s 127.0.0.1:15557 shell getprop ro.product.model 2>/dev/null)" = OPD2409'
+ExecStart=/usr/bin/adb -s 127.0.0.1:15557 shell "set -o pipefail; content read --uri content://me.jxl.kiosk_satellite.update-helper/start | sh"
+TimeoutStartSec=20s
+StandardOutput=null

@@ -140,3 +140,33 @@ systemctl --user daemon-reload
 systemctl --user enable --now rooftop-maintenance-review.timer
 systemctl --user start rooftop-maintenance-review.service
 ```
+
+## Kitchen tablet updates
+
+AppDaemon requests stable Kiosk Satellite updates on the kitchen OPPO Pad once Family
+Room has been vacant for five minutes. It waits for the kiosk to reconnect and runs
+only when the app is in the foreground, hold mode is off and Assist is idle. Each
+release gets at most two automatic attempts, spaced at least six hours apart.
+AppDaemon checks the installed version after 15 minutes and logs if the result
+is still unverified. For a release that stays pending, check the helper and tablet
+before retrying from Home Assistant.
+
+Acer starts the [app's bundled update helper](https://github.com/jxlarrea/kiosk-satellite/blob/2026.12.2/docs/updates.md#optional-update-helper)
+through the existing `kitchen-tablet-link.service` ADB connection. The Acer timer
+checks every minute and starts the helper again after a tablet or ADB restart.
+The helper stays local to the tablet and Android verifies the update's signature.
+
+Install these units on Acer as the user running the tablet link, from `box/ha-update`:
+
+```sh
+install -D -m 0644 acer/kitchen-tablet-update-helper.service ~/.config/systemd/user/kitchen-tablet-update-helper.service
+install -D -m 0644 acer/kitchen-tablet-update-helper.timer ~/.config/systemd/user/kitchen-tablet-update-helper.timer
+systemctl --user daemon-reload
+systemctl --user enable --now kitchen-tablet-update-helper.timer
+systemctl --user start kitchen-tablet-update-helper.service
+adb -s 127.0.0.1:15557 shell 'content read --uri content://me.jxl.kiosk_satellite.update-helper/start | sh'
+```
+
+Check for `ready` from the last command and deploy AppDaemon using the repository
+deploy script. Check `update.kitchen_tablet_update` after the next update window to
+verify the installed release.

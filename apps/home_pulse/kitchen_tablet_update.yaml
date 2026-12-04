@@ -5,3 +5,5 @@ KitchenTabletUpdate:
   room_presence: binary_sensor.family_room_presence
   foreground_app: sensor.kitchen_tablet_foreground_app
   package: me.jxl.kiosk_satellite
+  hold_mode: switch.kitchen_tablet_hold_mode
+  assist_satellite: assist_satellite.kitchen_tablet_assist_satellite
