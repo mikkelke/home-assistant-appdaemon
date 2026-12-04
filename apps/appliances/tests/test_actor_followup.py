@@ -961,8 +961,17 @@ class WasherFollowUps(unittest.TestCase):
         (call,) = app.set_state_calls[published_before:]
         self.assertEqual((call["state"], call["replace"]), ("Emptied", False))
         self.assertEqual(call["attributes"]["emptied_by"], "kristine")
+        self.assertEqual(call["attributes"]["emptied_by_method"], "room_elimination")
+        self.assertEqual(call["attributes"]["wash_owner_cycle_id"], "")
+        self.assertEqual(call["attributes"]["wash_owner"], "")
+        self.assertEqual(call["attributes"]["wash_owner_request_id"], "")
+        self.assertEqual(call["attributes"]["wash_owner_revision"], 0)
         self.assertEqual(
-            set(call["attributes"]) - {"last_drum_clean"}, {"emptied_by", "emptied_by_method", "state_since"}
+            set(call["attributes"]),
+            {
+                "last_drum_clean", "emptied_by", "emptied_by_method", "state_since",
+                "wash_owner_cycle_id", "wash_owner", "wash_owner_request_id", "wash_owner_revision",
+            },
         )
 
     def test_a_direct_running_to_emptied_record_is_named_the_same_way(self):

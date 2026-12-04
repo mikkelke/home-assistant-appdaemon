@@ -203,7 +203,8 @@ class ConfirmTests(unittest.TestCase):
         app, _ = washer([record("2026-09-01T10:00:00+02:00")], sensor_state=None)
         calls = [c for c in app.set_state_calls if c["entity"] == "sensor.washer_state"]
         self.assertTrue(calls)
-        self.assertFalse(any(c["replace"] for c in calls if set(c["attributes"]) == {"last_drum_clean"}))
+        meta = {"last_drum_clean", "state_since", "wash_owner_cycle_id", "wash_owner", "wash_owner_request_id", "wash_owner_revision"}
+        self.assertFalse(any(c["replace"] for c in calls if set(c["attributes"]) <= meta))
         self.assertEqual({c["attributes"]["last_drum_clean"] for c in calls}, {"2026-09-01T08:00:00+00:00"})
 
     def test_every_later_publish_carries_it_and_unknown_is_an_empty_string(self):
@@ -213,7 +214,10 @@ class ConfirmTests(unittest.TestCase):
         self.assertEqual(self._published(app), ["", ""])
         attrs = dict(app.attrs_store["sensor.washer_state"])
         attrs.pop("state_since", None)
-        self.assertEqual(attrs, {"progress_pct": 5, "last_drum_clean": ""})
+        self.assertEqual(attrs, {
+            "progress_pct": 5, "last_drum_clean": "", "wash_owner_cycle_id": "",
+            "wash_owner": "", "wash_owner_request_id": "", "wash_owner_revision": 0,
+        })
 
     def test_a_confirmation_that_changes_nothing_publishes_nothing(self):
         app, _ = washer([record("2026-01-01T10:00:00+01:00"), record(self.TS, confirmed="bomuld", temp="60", user=False)])
