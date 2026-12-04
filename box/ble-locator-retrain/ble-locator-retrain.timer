@@ -1,0 +1,9 @@
+[Unit]
+Description=Retrain the BleLocator room model every Sunday night
+
+[Timer]
+OnCalendar=Sun *-*-* 04:30:00 Europe/Copenhagen
+Persistent=true
+
+[Install]
+WantedBy=timers.target

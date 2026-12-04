@@ -1,0 +1,10 @@
+[Unit]
+Description=Retrain the BleLocator room model and put it live if it is no worse
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/lib/ble-locator/ble_locator_retrain.py
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=30min

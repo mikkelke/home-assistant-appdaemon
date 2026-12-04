@@ -224,6 +224,13 @@ def history(db, entity_ids, start, end):
     return out
 
 
+def read_scanners():
+    """(area names by id, the scanner table) out of HA's registries."""
+    areas = {a["id"]: a["name"] for a in read_storage("core.area_registry")["areas"]}
+    return areas, scanner_table(read_storage("core.entity_registry")["entities"],
+                                read_storage("core.device_registry")["devices"], areas)
+
+
 def distance_series(rows, table, offset_history=OFFSET_HISTORY, c=CONSTANTS):
     """{suffix: Series of metres or None}, each value replayed with the Bermuda offsets set after it was recorded."""
     later = [(ts(when), suffix, db) for when, suffix, db in offset_history]
@@ -265,6 +272,18 @@ def grid(series, table, truth, vacuum, start, end, first_run=0):
             points.append({"t": t, "room": None if room in (None, "unknown") else room,
                            "settled": since is not None and t - since >= SETTLE_S, "db": readings, "run": run})
         t += GRID_S
+    return points
+
+
+def read_points(db, table, windows):
+    """The grid points of each window in turn, each carrying `win`, the index of its window."""
+    prefix = BEACON + "_distance_to_"
+    points = []
+    for index, (start, end) in enumerate(windows):
+        rows = history(db, [prefix + s for s in table] + ["sensor.rober2_current_room", "vacuum.rober2"], start, end)
+        made = grid(distance_series(rows, table), table, Series(rows["sensor.rober2_current_room"]),
+                    Series(rows["vacuum.rober2"]), start, end, points[-1]["run"] + 1 if points else 0)
+        points += [dict(p, win=index) for p in made]
     return points
 
 
@@ -399,15 +418,8 @@ def main(argv=None):
         parser.error("a window must end after it starts and windows must not overlap")
 
     db = sqlite3.connect(f"file:{DATABASE}?mode=ro", uri=True)
-    areas = {a["id"]: a["name"] for a in read_storage("core.area_registry")["areas"]}
-    table = scanner_table(read_storage("core.entity_registry")["entities"],
-                          read_storage("core.device_registry")["devices"], areas)
-    prefix = BEACON + "_distance_to_"
-    points = []
-    for start, end in windows:
-        rows = history(db, [prefix + s for s in table] + ["sensor.rober2_current_room", "vacuum.rober2"], start, end)
-        points += grid(distance_series(rows, table), table, Series(rows["sensor.rober2_current_room"]),
-                       Series(rows["vacuum.rober2"]), start, end, points[-1]["run"] + 1 if points else 0)
+    areas, table = read_scanners()
+    points = read_points(db, table, windows)
     by_address = {s["address"]: s for s in table.values()}
     counts = mark_samples(points, by_address)
     rooms = sorted({p["room"] for p in points if p["scored"]})
