@@ -2201,8 +2201,13 @@ class DecideCall(unittest.TestCase):
         self.assertEqual(self.decide(21.41, on=True, since=T(11), coast=0.2), (False, "stop"))
         self.assertEqual(self.decide(21.51, on=True, since=T(11), coast=0.05), (True, "calling"))
         self.assertEqual(self.decide(21.56, on=True, since=T(11), coast=0.05), (False, "stop"))
+
+    def test_a_large_coast_never_stops_a_call_below_the_start_threshold(self):
+        self.assertEqual(self.decide(21.25, on=True, since=T(11), coast=0.42), (True, "calling"))
+        self.assertEqual(self.decide(21.3, on=True, since=T(11), coast=0.42), (False, "stop"))
         self.assertEqual(self.decide(21.0, on=True, since=T(11), coast=0.5), (True, "calling"))
-        self.assertEqual(self.decide(21.2, on=True, since=T(11), coast=0.5), (False, "stop"))
+        self.assertEqual(self.decide(21.29, on=True, since=T(11), coast=0.5), (True, "calling"))
+        self.assertEqual(self.decide(21.3, on=True, since=T(11), coast=0.5), (False, "stop"))
 
     def test_without_a_coast_the_call_keeps_running_to_two_tenths_over_the_aim(self):
         for coast in (0.0, -0.1):

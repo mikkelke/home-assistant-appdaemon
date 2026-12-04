@@ -1679,7 +1679,7 @@ def decide_call(
 
     `coast` is the degrees the heat already in the zone's loops will still add (see
     TransitState). With any, the call stops once the air plus the coast reaches the aim plus
-    COAST_STOP_MARGIN_C instead."""
+    COAST_STOP_MARGIN_C instead, but never below the start threshold."""
     if not allowed:
         return False, CALL_NOT_ALLOWED
     if air is None:
@@ -1688,7 +1688,7 @@ def decide_call(
     held_s = math.inf if state.since is None else now_ts - state.since
     if state.on:
         if coast > 0.0:
-            over = gap >= COAST_STOP_MARGIN_C - coast
+            over = gap >= max(COAST_STOP_MARGIN_C - coast, -cfg.hysteresis_c)
         else:
             over = gap > cfg.hysteresis_c
         if not over:
