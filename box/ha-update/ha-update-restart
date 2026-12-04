@@ -27,6 +27,7 @@ Root only. Python standard library on the host; HA calls run inside the homeassi
 container (aiohttp) with the ha-mcp container's token.
 """
 import argparse
+import ast
 import datetime as dt
 import fcntl
 import hashlib
@@ -1046,10 +1047,28 @@ def inventory_core_compatibility(errors):
         code = (HA_CONFIG / source).read_text()
     except FileNotFoundError:
         return []
-    version = re.search(r"""(?m)^SUPPORTED_VERSION[ \t]*=[ \t]*["'](\d{4}\.\d{1,2}\.\d+)["'][ \t]*$""", code)
-    if not version:
-        errors["home_assistant.compatibility"] = "Could not read the supported Core version for Assist Auto Language"
-    return [{"domain": domain, "source": str(source), "supported_core": version.group(1) if version else None}]
+    supported = None
+    try:
+        for node in ast.parse(code).body:
+            if not isinstance(node, ast.Assign):
+                continue
+            if not any(isinstance(target, ast.Name) and target.id in {"SUPPORTED_VERSION", "SUPPORTED_VERSIONS"}
+                       for target in node.targets):
+                continue
+            versions = ast.literal_eval(node.value)
+            if isinstance(versions, str):
+                versions = (versions,)
+            if isinstance(versions, (tuple, list)) and versions and all(
+                isinstance(version, str) and re.fullmatch(r"\d{4}\.\d{1,2}\.\d+", version)
+                for version in versions
+            ):
+                supported = versions[0] if len(versions) == 1 else list(versions)
+            break
+    except (SyntaxError, ValueError):
+        pass
+    if not supported:
+        errors["home_assistant.compatibility"] = "Could not read the supported Core versions for Assist Auto Language"
+    return [{"domain": domain, "source": str(source), "supported_core": supported}]
 
 
 def inventory_home_assistant(errors):
