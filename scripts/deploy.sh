@@ -50,6 +50,7 @@ for tdir in apps/*/tests; do
   [ -d "$tdir" ] && python3 -m unittest discover -s "$tdir" -q
 done
 python3 -m unittest discover -s scripts/tests -p 'test_appdaemon_deploy.py' -q
+python3 -m unittest discover -s scripts/tests -p 'test_room_display_icons.py' -q
 echo "unit tests OK"
 
 # 2b. speaker registry drift guard
@@ -182,6 +183,13 @@ if ! IFS= read -r -u "$CONTROL_OUT" READY; then
   exit 1
 fi
 python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print("Deploy lock acquired (pending retry)" if d.get("retry") else "Deploy lock acquired") if d.get("status")=="ready" else sys.exit("FAIL: "+d.get("error","unexpected deploy response"))' "$READY"
+
+# Verify the displays can render the app's task icons before publishing them.
+bash scripts/deploy_room_display_icons.sh
+python3 scripts/appdaemon_deploy.py --manifest | cmp -s "$MANIFEST" - || {
+  echo "FAIL: app files changed while checking display firmware; retry the deploy" >&2
+  exit 1
+}
 
 rc=0
 rsync -rlz --checksum --delay-updates --no-perms --no-owner --no-group \

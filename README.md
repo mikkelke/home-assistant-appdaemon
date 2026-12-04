@@ -44,6 +44,14 @@ the helper enforces this configured mode through AppDaemon's native service
 before allowing transfer. A refused or unreachable service fails the deploy
 before transfer. The helper never changes the private configuration file.
 
+The deploy checks room display icons before transferring apps. It generates
+one ESPHome lookup and font subset from AppDaemon task icons and the displays'
+own icons. When a new glyph is needed, it publishes the generated change to the
+ESPHome repo, builds on Acer using `~/.local/bin/esp-acer-build` with
+`ESP_ACER_JOB_DIR`, and updates each screen while its room is idle. Both
+screens must report firmware with the generated assets before the deploy
+continues. A retry skips a screen whose firmware already matches.
+
 `scripts/appdaemon_deploy.py` runs inside the existing AppDaemon container. It
 holds a deploy lock across transfer and verification, records pending work under
 `/data/appdaemon/.deploy/` (outside the synced apps), and checks every transferred
