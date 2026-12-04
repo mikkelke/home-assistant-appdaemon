@@ -115,7 +115,7 @@ def main():
         status["inventory"] = inventory
         status["phase"] = "registry"
         registry = call(
-            SSH + ["python3 /usr/local/lib/rooftop-maintenance/registry_inventory.py --home-assistant"],
+            SSH + ["python3 /usr/local/lib/rooftop-maintenance/registry_inventory.py --home-assistant --releases"],
             timeout=180,
             text_input=json.dumps(registry_input(inventory)),
         )

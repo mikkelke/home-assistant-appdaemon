@@ -28,7 +28,7 @@ Each run writes `/data/ha-update/runs/<stamp>.json` and `last.json` and consumes
 
 ## Automatic Marketplace updates
 
-The timer also runs with `--marketplace`. If no manual batch is armed, it checks for pending integration patch releases during the same empty-flat window. It honors skipped versions, pins, prereleases and local overrides. An update must match an enabled, loaded Marketplace integration; the current local files must match the installed upstream tag and the offered tag must contain a verifiable manifest and integration tree. Other version changes, custom repositories, Core, OS, firmware and app updates are left for their own update flow.
+The timer also runs with `--marketplace`. If no manual batch is armed, it checks for pending integration patch releases during the same empty-flat window. It honors skipped versions, pins, prereleases and local overrides. An update must match an enabled, loaded Marketplace integration; the current local files must match the installed upstream tag and the offered tag must contain a verifiable manifest and integration tree. Exact transitions listed in `MARKETPLACE_REVIEWED` use the same checks. Core, host, firmware and app updates have their own update flow.
 
 The runner backs up integration files, installs the exact offered version, and compares the on-disk files and reported Marketplace version before one normal restart. It checks the maintenance window again before restarting. If it closes, the staged batch keeps priority at the next window. Interrupted installs resume verification of the same batch. A failed install is not retried automatically for the same version; a source-verification deferral is checked again after six hours or when the version changes.
 
@@ -85,7 +85,8 @@ Python 3 standard library on the host. The HA calls run inside the `homeassistan
 
 The review collects Home Assistant update entities, running Compose images and Ubuntu's
 cached APT candidates. It checks the registry digests for the configured image tags and
-reads the stable Core release feed. It records local builds, failed lookups, and known
+reads the stable Core release feed and official releases for explicitly mapped containers.
+It records local builds, failed lookups, and known
 compatibility pins explicitly. A configured tag check covers that release channel.
 Checking a different release series or an integration with no update entity still needs
 an upstream lookup.

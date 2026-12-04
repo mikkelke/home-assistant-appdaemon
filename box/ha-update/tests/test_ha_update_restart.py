@@ -444,6 +444,30 @@ class Marketplace(unittest.TestCase):
         snapshot["updates"][self.ENTITY]["attributes"]["latest_version"] = "1.4.0"
         self.assertIn("requires review", hur.marketplace_plan(snapshot, {})[0]["decision"])
 
+    def test_reviewed_transition_is_exact_and_preserves_skip(self):
+        snapshot = self.snapshot()
+        snapshot["repositories"][0].update(
+            full_name="ha-parcel-integrations/ha-amazon",
+            installed_version="1.3.1",
+            available_version="1.4.0",
+        )
+        attrs = snapshot["updates"][self.ENTITY]["attributes"]
+        attrs.update(installed_version="1.3.1", latest_version="1.4.0")
+        self.assertIn("eligible", hur.marketplace_plan(snapshot, {})[0]["decision"])
+        attrs["skipped_version"] = "1.4.0"
+        self.assertIn("skipped", hur.marketplace_plan(snapshot, {})[0]["decision"])
+        del attrs["skipped_version"]
+        snapshot["repositories"][0]["available_version"] = "1.5.0"
+        attrs["latest_version"] = "1.5.0"
+        self.assertIn("requires review", hur.marketplace_plan(snapshot, {})[0]["decision"])
+
+    def test_pending_boot_defers_marketplace_installation(self):
+        with mock.patch.object(hur, "PENDING", self.root / "pending-boot.json"):
+            hur.PENDING.touch()
+            with mock.patch.object(hur, "prepare_marketplace") as prepare:
+                self.assertEqual(hur.cmd_run(argparse.Namespace(dry=False, marketplace=True)), 0)
+                prepare.assert_not_called()
+
     def test_closed_window_never_discovers_or_installs_updates(self):
         self.gates.return_value = (False, ["someone home"])
         with mock.patch.object(hur, "prepare_marketplace") as prepare:

@@ -84,6 +84,10 @@ MARKETPLACE_HOLDS = {
     "parcel_aggregator": "local Burd support",
     "wait_for_wolt": "local delivery patch",
 }
+# Exact, reviewed transitions share the normal Marketplace provenance checks and away window.
+MARKETPLACE_REVIEWED = {
+    ("amazon_orders", "ha-parcel-integrations/ha-amazon", "1.3.1", "1.4.0"),
+}
 MAX_RELEASE_BYTES = 32 * 1024 * 1024
 PROVENANCE_RETRY = dt.timedelta(hours=6)
 APT_ENV = {**os.environ, "DEBIAN_FRONTEND": "noninteractive"}
@@ -494,8 +498,9 @@ def marketplace_plan(snapshot, attempts):
             reason = "repository or installation metadata does not match"
         elif attrs.get("in_progress"):
             reason = "installation in progress"
-        elif not (source and target and source.groups()[:2] == target.groups()[:2]
-                  and int(source[3]) < int(target[3])):
+        elif (domain, upstream, installed, latest) not in MARKETPLACE_REVIEWED and not (
+            source and target and source.groups()[:2] == target.groups()[:2] and int(source[3]) < int(target[3])
+        ):
             reason = "requires review outside the installed stable patch series"
         elif attempts.get(entity) == latest:
             reason = "previously attempted; inspect the run report before retrying"
@@ -666,7 +671,7 @@ def prepare_marketplace(stamp):
             break
         if armed is None:
             armed = {"mode": "ha", "touched": [], "core": None, "rollback_image": None, "session": "",
-                     "note": "automatic Marketplace patch updates", "armed_at": now().isoformat(),
+                     "note": "eligible Marketplace updates", "armed_at": now().isoformat(),
                      "marketplace": []}
         MARKETPLACE_BACKUPS.mkdir(mode=0o700, parents=True, exist_ok=True)
         backup = MARKETPLACE_BACKUPS / stamp / row["domain"]
@@ -698,6 +703,8 @@ def cmd_run(args):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            return 0
+        if PENDING.exists() and not args.dry:
             return 0
         armed = json.loads(ARMED.read_text()) if ARMED.exists() else None
         at = now()
