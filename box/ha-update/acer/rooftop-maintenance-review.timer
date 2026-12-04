@@ -1,0 +1,9 @@
+[Unit]
+Description=Check for Rooftop update candidates four times a day
+
+[Timer]
+OnCalendar=*-*-* 05,11,17,23:40:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

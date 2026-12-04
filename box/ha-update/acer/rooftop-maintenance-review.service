@@ -1,0 +1,7 @@
+[Unit]
+Description=Review Rooftop update candidates on the Signal agent
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/.local/lib/rooftop-maintenance/review.py
+TimeoutStartSec=7min
