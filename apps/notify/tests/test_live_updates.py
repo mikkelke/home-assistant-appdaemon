@@ -429,6 +429,51 @@ class LiveUpdateIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([s for s, _ in h.clears(TAGS["washer"])], ["notify/mobile_app_mikkels_ofx9p"])
         self.assertEqual([s for s, _ in h.ongoing(TAGS["washer"])], ["notify/mobile_app_kristine_iphone_2"])
 
+    async def test_washer_owner_moves_activity_immediately_even_when_moved_back(self):
+        washer = laundry()
+        washer["attributes"]["wash_owner_cycle_id"] = "wash-1"
+        h = await self.make(enabled=list(MOBILE), states={ENTITIES["washer"]: washer,
+                                                        "person.kristine": full("not_home")})
+        tag = TAGS["washer"]
+        mikkel = "notify/mobile_app_mikkels_ofx9p"
+        kristine = "notify/mobile_app_kristine_iphone_2"
+        self.assertEqual([s for s, _ in h.ongoing(tag)], [mikkel])
+
+        for owner, old_device, new_device in (("kristine", mikkel, kristine), ("mikkel", kristine, mikkel)):
+            h.forget_calls()
+            h.states[ENTITIES["washer"]]["attributes"]["wash_owner"] = owner
+            await h.reconcile(1)
+            self.assertEqual([s for s, _ in h.clears(tag)], [old_device])
+            self.assertEqual([s for s, _ in h.ongoing(tag)], [new_device])
+            self.assertNotIn("silent", h.ongoing(tag)[0][1]["data"])
+
+    async def test_washer_owner_survives_reload_and_ignores_stale_state_callback(self):
+        washer = laundry()
+        washer["attributes"].update(wash_owner_cycle_id="wash-1", wash_owner="kristine")
+        h = await self.make(enabled=list(MOBILE), states={ENTITIES["washer"]: washer})
+        tag = TAGS["washer"]
+        kristine = "notify/mobile_app_kristine_iphone_2"
+        self.assertEqual([s for s, _ in h.ongoing(tag)], [kristine])
+
+        restored = await Harness(self.path, enabled=list(MOBILE), states=h.states, now=h.now).initialize()
+        self.assertEqual(restored.ongoing(tag), [])
+        self.assertNotIn(kristine, [s for s, _ in restored.clears(tag)])
+        restored.forget_calls()
+
+        stale = laundry()
+        stale["attributes"].update(wash_owner_cycle_id="wash-1", wash_owner="claudia")
+        await restored.app._on_state(ENTITIES["washer"], "all", None, stale, {})
+        self.assertEqual(restored.clears(tag), [])
+        self.assertEqual(restored.ongoing(tag), [])
+
+        # A new cycle may have started before the last reconciliation of the previous one.
+        next_wash = laundry()
+        next_wash["attributes"]["wash_owner_cycle_id"] = "wash-2"
+        restored.states[ENTITIES["washer"]] = next_wash
+        await restored.app._on_state(ENTITIES["washer"], "all", None, stale, {})
+        self.assertEqual([s for s, _ in restored.clears(tag)], [kristine])
+        self.assertEqual([s for s, _ in restored.ongoing(tag)], ["notify/mobile_app_mikkels_ofx9p"])
+
     async def test_available_unchanged_source_is_not_stale_from_old_last_updated(self):
         state = laundry()
         state["last_updated"] = iso(NOW - 86400)

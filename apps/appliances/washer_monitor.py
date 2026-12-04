@@ -48,6 +48,7 @@ Duration, progress, announcement:
 """
 
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
+import asyncio
 import collections
 import json
 import time
@@ -92,6 +93,9 @@ except ImportError:
 # Kept as a module-level name so the many `_parse_utc(...)` call sites below,
 # and anything importing it from this module, stay unchanged.
 _parse_utc = whist.parse_utc
+
+WASH_OWNERS = ("mikkel", "kristine", "claudia")
+OWNER_EDITABLE_STATES = ("Running", "Paused", "Unemptied")
 
 # Provenance ranking for self.start_time: lower = more trustworthy. entity_last_changed
 # (rank 6) is the weakest signal - after an HA restart erases and recreates the AppDaemon
@@ -333,8 +337,12 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         reaches the caller, whose own tick retries. Internal state therefore never runs ahead of the entity."""
         if _store_only:
             return super()._set_state_entity(_store_only=True, **kwargs)
-        kwargs["attributes"] = {**(kwargs.get("attributes") or {}), "last_drum_clean": self._drum_clean_attr()}
         state = kwargs.get("state")
+        kwargs["attributes"] = {
+            **(kwargs.get("attributes") or {}),
+            **self._wash_owner_attrs(state),
+            "last_drum_clean": self._drum_clean_attr(),
+        }
         # The store stamps state_since after this publish, so a new state is entered now.
         entered = state != getattr(self, "_store_last_written_state", None)
         self._add_state_since_attr(kwargs, self._now_utc() if entered else self._store_state_since)
@@ -500,6 +508,7 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             lambda: bool(self.programme_confirmed_by_user),
             lambda: self.last_door_closed_at,
             lambda: (self._cycle_actor or {}).get("person"),
+            lambda: getattr(self, "_wash_owner", {}).get("wash_owner_revision"),
         )
 
     def _cycle_store_last_off_at(self):
@@ -530,6 +539,7 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             "started_by": lambda: (self._cycle_actor or {}).get("person") or "",
             "started_by_method": lambda: (self._cycle_actor or {}).get("method") or "unknown",
             "started_by_anchor": lambda: (self._cycle_actor or {}).get("anchor") or "",
+            "owner_selection": lambda: getattr(self, "_wash_owner", {}),
             "session_cost_kr": lambda: self._session_cost_kr,
             "detected_programme": lambda: self.detected_programme,
             "detected_temperature": lambda: self.detected_temperature,
@@ -915,6 +925,7 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         # below, _restore_reconcile and _power_changed's clear).
         self.restore_corroboration_window_minutes = float(self.args.get("restore_corroboration_window_minutes", 10))
         self._cycle_id = None  # uuid4, minted below/in _begin_running_cycle - notification_sent's own scoping is on _start_time_source == "durable_store", see _finalize_restored_cycle_identity
+        self._wash_owner = {}
         # state_since for the durable store - deliberately its own field, not last_state_change -
         # see cycle_persistence.py's _build_cycle_store_payload for why last_state_change itself
         # is never persisted.
@@ -1157,12 +1168,25 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
                 self._store_state_since = restored_since
                 self._store_last_written_state = self.state
 
+        if self.state == "Unemptied":
+            # Before a full HA restart the live entity may have the cycle ID; after a
+            # restart the durable snapshot and the completed feedback carry it.
+            self._restore_finished_wash_owner(boot_attrs if entity_trusted else {}, store_data, store_used)
+            if store_used and store_data:
+                # Restore the finish anchor before the first publish writes the store.
+                self.last_high_energy_at = cystore.parse_utc(store_data.get("last_high_energy_at"))
+                self.start_time = cystore.parse_utc(store_data.get("start_time"))
+
         # Only publish when state differs. Re-sending the same state can strip attributes on
         # some HA/AppDaemon setups. (seeded_from_helper/store_used always publish: the state
         # entity itself is still missing/unknown, or literally disagreed with what we resolved.)
         if self.state != existing or seeded_from_helper:                                       # H
             if self.state in ("Running", "Paused"):
                 self._set_state_entity(state=self.state, attributes=restore_attrs, replace=True)
+            elif self.state == "Unemptied":
+                # The durable snapshot's starter is the fallback owner after a HA wipe.
+                starter = (self._cycle_actor or {}).get("person") or ""
+                self._set_state_entity(state=self.state, attributes={"started_by": starter})
             else:
                 self._set_state_entity(state=self.state)
 
@@ -1175,8 +1199,10 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         # time too (never cancelled on pause - see _transition_to_paused), so a restored Paused
         # needs the same timer re-arm Running always got; previously it got none at all.
         if self.state in ("Running", "Paused"):
+            running_attrs = restore_attrs if restore_attrs is not None else boot_attrs
+            original_start = cystore.parse_utc(running_attrs.get("cycle_start_time"))
             self._restore_running_state(                                                       # I
-                attrs=restore_attrs if restore_attrs is not None else boot_attrs,
+                attrs=running_attrs,
                 last_changed=restore_last_changed,
             )
             # Post-condition safety net on top of the gate above: _restore_running_state's
@@ -1192,6 +1218,7 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
                 self._transition_to_off("Restore: lost start_time during restore", force=True)
             else:
                 self._finalize_restored_cycle_identity(store_data if store_used else None)
+                self._restore_running_wash_owner(running_attrs, original_start, store_data, store_used)
                 # force=True: unconditional, matching this call's original always-write
                 # behaviour (see the mixin's _save_cycle_state) - the FIRST write this boot (a
                 # few lines up) necessarily persisted a snapshot from before this restore
@@ -1247,22 +1274,6 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
                     self._unemptied_watchdog_timeout,
                     int(self.unemptied_timeout_hours * 3600),
                 )
-            # D1 (2026-08-19 adversarial pass): restore last_high_energy_at and start_time from
-            # the store so _finish_anchor() has a real floor for the FIX-4 door-history recheck,
-            # instead of collapsing to "now - anti_crease_window_minutes" (8min) and missing an
-            # older ajar emptying. Scoped to exactly these two fields - no other Running-side
-            # restore logic runs for Unemptied. Only when THIS boot's Unemptied resolution
-            # actually came from the store (store_used - never from an unrelated/stale record,
-            # matching the same guard the Running/Paused branch above uses). When the payload
-            # lacks them, _finish_anchor()'s _store_state_since fallback (step c, restored
-            # separately just above) still covers it.
-            if store_used and store_data:
-                restored_high = cystore.parse_utc(store_data.get("last_high_energy_at"))
-                if restored_high is not None:
-                    self.last_high_energy_at = restored_high
-                restored_start = cystore.parse_utc(store_data.get("start_time"))
-                if restored_start is not None:
-                    self.start_time = restored_start
         elif self.state == "Emptied":
             # Check if power is already 0W - machine is off, go directly to Off.
             try:
@@ -1278,6 +1289,17 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
                     self._emptied_watchdog_timeout,
                     int(self.emptied_timeout_minutes * 60),
                 )
+
+        owner_attrs = self._wash_owner_attrs(self.state)
+        if self.state in OWNER_EDITABLE_STATES and self._cycle_id and any(
+            boot_attrs.get(key) != value for key, value in owner_attrs.items()
+        ) and (self.state in ("Running", "Paused") or self.state == existing):
+            # On an AppDaemon-only restart the state string can stay unchanged.
+            # Publish the restored ownership/identity before accepting dashboard commands.
+            attrs = {}
+            if self.start_time and self.state in ("Running", "Paused"):
+                attrs["cycle_start_time"] = self._format_utc(self.start_time)
+            self._set_state_entity(state=self.state, attributes=attrs)
 
         # Boot-only snapshot: drop it now so any future call to a restore-flavoured helper
         # falls back to a live read instead of replaying this boot's stale snapshot - see
@@ -1312,6 +1334,7 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         # Kept for the Developer Tools manual test path; see _on_emptied_button for the
         # HA-native replacement the dashboard itself now uses.
         self.listen_event(self._handle_force_emptied, "washer_force_emptied")
+        self.listen_event(self._on_set_wash_owner, "washer_set_owner")
         self.listen_event(self._on_emptied_button, "state_changed", entity_id=self.emptied_button_entity)
 
         # Load historical feedback and derive learned duration estimates
@@ -3448,7 +3471,7 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
                 # exceed freshness_min (see _restore_reconcile's docstring).
                 force_push = bool(getattr(self, "restored_uncorroborated", False))
                 if latency_min > freshness_min or force_push:
-                    self._push_mobile(
+                    self._push_late_finish(
                         f"Washer finished about {latency_min:.0f} min ago (late detection) - "
                         f"{'open the door to air it' if confirmed_prog == wp.DRUM_CLEAN else 'ready to empty'}.",
                         link=f"/dashboard-rooftop/home#now=washer-{int(self._now_utc().timestamp())}",
@@ -3486,6 +3509,193 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         data = data or {}
         reason = data.get("reason") or "Forced via event"
         self._force_emptied(reason)
+
+    def _wash_owner_attrs(self, state):
+        editable = state in OWNER_EDITABLE_STATES
+        selection = getattr(self, "_wash_owner", {}) if editable else {}
+        return {
+            "wash_owner_cycle_id": (getattr(self, "_cycle_id", None) or "") if editable else "",
+            "wash_owner": selection.get("wash_owner", ""),
+            "wash_owner_request_id": selection.get("wash_owner_request_id", ""),
+            "wash_owner_revision": selection.get("wash_owner_revision", 0),
+        }
+
+    @staticmethod
+    def _read_wash_owner(data):
+        if not isinstance(data, dict):
+            return {}
+        owner = data.get("wash_owner")
+        revision = data.get("wash_owner_revision")
+        request_id = data.get("wash_owner_request_id")
+        if owner not in WASH_OWNERS or type(revision) is not int or revision < 1:
+            return {}
+        if not isinstance(request_id, str) or not request_id:
+            return {}
+        return {"wash_owner": owner, "wash_owner_revision": revision, "wash_owner_request_id": request_id}
+
+    def _restore_running_wash_owner(self, attrs, original_start, store_data, store_used):
+        # A later inferred motor start can still be the same delayed load. Keep the
+        # selection across that correction only when its trusted door close still
+        # identifies the original load and there is no intervening Off boundary.
+        if original_start is None:
+            return
+        if self.start_time != original_start:
+            load_limit = original_start + timedelta(seconds=2)
+            last_off = cystore.parse_utc(attrs.get("last_off_at"))
+            if not (
+                self.last_door_closed_trusted
+                and self.last_door_closed_at is not None
+                and self.last_door_closed_at <= load_limit
+                and (last_off is None or last_off <= load_limit)
+            ):
+                return
+            if self._start_time_source == "power_history":
+                recorded_close = self._door_close_from_history(self._now_utc())
+                if recorded_close is None or recorded_close > load_limit:
+                    return
+        live_id = attrs.get("wash_owner_cycle_id")
+        store_data = store_data or {}
+        store_matches = store_used or (
+            store_data.get("state") in ("Running", "Paused")
+            and cystore.parse_utc(store_data.get("start_time")) == original_start
+            and (not live_id or live_id == store_data.get("cycle_id"))
+        )
+        self._cycle_id = live_id or (store_data.get("cycle_id") if store_matches else None) or self._cycle_id
+        if live_id:
+            self._wash_owner = self._read_wash_owner(attrs)
+        if store_matches:
+            stored = self._read_wash_owner(store_data.get("owner_selection") or {})
+            if stored.get("wash_owner_revision", 0) > self._wash_owner.get("wash_owner_revision", 0):
+                self._wash_owner = stored
+
+    def _restore_finished_wash_owner(self, attrs, store_data, store_used):
+        store_data = store_data or {}
+        live_id = attrs.get("wash_owner_cycle_id")
+        same_cycle = live_id == store_data.get("cycle_id") if live_id else (
+            self._store_state_since is not None and
+            self._store_state_since == cystore.parse_utc(store_data.get("state_since"))
+        )
+        store_matches = store_used or (store_data.get("state") == "Unemptied" and same_cycle)
+        self._cycle_id = live_id or (store_data.get("cycle_id") if store_matches else None) or str(uuid.uuid4())
+        self._cycle_actor = self._cycle_actor_from_state_attrs(store_data if store_used else attrs)
+        _, record = self._wash_owner_history(self._cycle_id)
+        if record:
+            self._last_saved_record_ts = record.get("ts")
+        candidates = [record]
+        if store_matches:
+            candidates.append(store_data.get("owner_selection"))
+        if live_id:
+            candidates.append(attrs)
+        self._wash_owner = max(map(self._read_wash_owner, candidates), key=lambda owner: owner.get("wash_owner_revision", 0))
+
+    def _wash_owner_history(self, cycle_id):
+        """Find the exact completed cycle. Older records can be bound once, by the
+        Unemptied transition's detection time (never by newest-record position)."""
+        try:
+            with open(self.feedback_file, encoding="utf-8") as file:
+                history = json.load(file)
+            records = history.get("cycles", [])
+            matches = [record for record in records if record.get("wash_owner_cycle_id") == cycle_id]
+            if matches:
+                return history, matches[-1]
+            entered = self._store_state_since
+            legacy = []
+            if entered is not None:
+                for record in records:
+                    detected = cystore.parse_utc(record.get("detected_at"))
+                    if (
+                        detected is not None
+                        and abs((entered - detected).total_seconds()) <= 2
+                        and not record.get("wash_owner_cycle_id")
+                        and not record.get("emptied_ts")
+                    ):
+                        legacy.append(record)
+            return history, legacy[0] if len(legacy) == 1 else None
+        except FileNotFoundError:
+            return feedback_io.new_history(), None
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            self.log(f"Could not read feedback for washer owner: {error}", level="WARNING")
+            return None, None
+
+    def _on_set_wash_owner(self, event_name, data, kwargs):
+        """Handle the resident HA script event on the washer app's pinned thread.
+
+        Check the cycle ID and the sheet's revision against in-memory state before
+        writing. The ID survives a finish but changes when the next load starts.
+        """
+        if not isinstance(data, dict):
+            return
+        cycle_id = data.get("cycle_id")
+        owner = data.get("owner")
+        request_id = data.get("request_id")
+        revision = data.get("revision")
+        if (
+            self.state not in OWNER_EDITABLE_STATES
+            or not cycle_id
+            or cycle_id != self._cycle_id
+            or owner not in WASH_OWNERS
+            or not isinstance(request_id, str)
+            or not 1 <= len(request_id) <= 64
+            or type(revision) is not int
+            or revision < 0
+        ):
+            return
+        current = self._wash_owner
+        current_revision = current.get("wash_owner_revision", 0)
+        if request_id == current.get("wash_owner_request_id"):
+            if owner == current.get("wash_owner") and revision + 1 == current_revision:
+                self._publish_wash_owner({"cycle_id": cycle_id, "revision": current_revision})
+            return
+        if revision != current_revision:
+            return
+        selection = {
+            "wash_owner": owner,
+            "wash_owner_request_id": request_id,
+            "wash_owner_revision": revision + 1,
+        }
+        record = None
+        previous_target = None
+        if self.state == "Unemptied":
+            history, record = self._wash_owner_history(cycle_id)
+            if history is None:
+                return
+            if record is not None:
+                target = record.get("confirm_push_target")
+                if not target and not record.get("wash_owner_cycle_id"):
+                    # The old monitor also targeted a named starter directly. A
+                    # legacy "home" broadcast has no stable audience to transfer.
+                    legacy_target = self._confirm_push_target_for(record)
+                    if legacy_target == [record.get("started_by")] and record.get("started_by") in WASH_OWNERS:
+                        target = legacy_target
+                record.update(selection, wash_owner_cycle_id=cycle_id)
+                if target and target != [owner] and self._should_send_confirm_push(record, self.confirm_push_enabled):
+                    previous_target = target
+                    record["confirm_push_target"] = [owner]
+                try:
+                    feedback_io.write_json(self.feedback_file, history)
+                except OSError as error:
+                    self.log(f"Could not save completed washer owner: {error}", level="WARNING")
+                    return
+        self._wash_owner = selection
+        if record is None and not self._save_cycle_state(force=True):
+            self._wash_owner = current
+            return
+        self._publish_wash_owner({"cycle_id": cycle_id, "revision": revision + 1})
+        if previous_target:
+            self._send_confirm_push(record, previous_target=previous_target, ordered=True)
+
+    def _publish_wash_owner(self, kwargs):
+        if (
+            self.state not in OWNER_EDITABLE_STATES
+            or kwargs["cycle_id"] != self._cycle_id
+            or kwargs["revision"] != self._wash_owner.get("wash_owner_revision")
+        ):
+            return
+        try:
+            self._set_state_entity(state=self.state)
+        except Exception as error:
+            self.log(f"Could not publish saved washer owner: {error}", level="WARNING")
+            self.run_in(self._publish_wash_owner, 2, **kwargs)
 
     def _on_emptied_button(self, event_name, data, kwargs):
         """input_button.washer_emptied press (raw state_changed, not listen_state, so
@@ -3738,6 +3948,7 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         self.start_time = None
         self._start_time_source = None  # must not leak into the next cycle's block C rank gate
         self._cycle_id = None  # the store is already cleared by now (Off just called _set_state_entity)
+        self._wash_owner = {}
         self._cycle_actor = None
         self.energy_start = None
         self._session_cost_kr = 0.0
@@ -4112,6 +4323,7 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         # not by comparing cycle_id values - see _finalize_restored_cycle_identity; cycle_id
         # there is only carried alongside that same decision, never itself the discriminator.
         self._cycle_id = str(uuid.uuid4())
+        self._wash_owner = {}
         self.door_opened_during_cycle = False
         self.power_readings = []
 
@@ -4249,12 +4461,20 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
 
     def _push_mobile(self, message, link=None):
         """Page the phone (plug outage / recovery) - same pattern as gw2000a_watchdog."""
+        self._notify_mobile(message, self.notify_target, link)
+
+    def _push_late_finish(self, message, link):
+        owner = getattr(self, "_wash_owner", {}).get("wash_owner") or (self._cycle_actor or {}).get("person")
+        target = [owner] if owner in WASH_OWNERS else self.notify_target
+        self._notify_mobile(message, target, link)
+
+    def _notify_mobile(self, message, target, link):
         try:
             notifier = self.get_app("MobileNotifier")
             if notifier is None:
                 self.log("MobileNotifier app not found - cannot push", level="WARNING")
                 return
-            self.create_task(notifier.notify(title="Washer", message=message, target=self.notify_target, link=link))
+            self.create_task(notifier.notify(title="Washer", message=message, target=target, link=link))
         except Exception as e:
             self.log(f"notify failed: {e}", level="WARNING")
 
@@ -4747,6 +4967,11 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             actor_empty=actor_empty,
             emptied_ts=(self._format_local(self._now_utc()) if actor_empty is not None else None),
         )
+        cycle_id = getattr(self, "_cycle_id", None)
+        if cycle_id:
+            record.update(getattr(self, "_wash_owner", {}), wash_owner_cycle_id=cycle_id)
+            if self._should_send_confirm_push(record, getattr(self, "confirm_push_enabled", False)):
+                record["confirm_push_target"] = self._confirm_push_target_for(record)
 
         if os.path.exists(self.feedback_file):
             data = feedback_io.load_for_append(self.feedback_file, self.log)
@@ -5008,7 +5233,7 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         when _should_send_confirm_push gates it through."""
         if not self._should_send_confirm_push(record, self.confirm_push_enabled):
             return
-        self._send_confirm_push(record)
+        self._send_confirm_push(record, ordered=True)
 
     # =========================================================================
     # Actor attribution ("who started this wash / who emptied it") via the shared
@@ -5085,7 +5310,7 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             self.log(f"ActorAttribution.attribute raised for event={event!r}: {e}", level="WARNING")
             return self._unknown_actor("attribution_error", at)
 
-    def _send_confirm_push(self, record: dict):
+    def _send_confirm_push(self, record: dict, previous_target=None, ordered=False):
         """Build and send the confirm-programme push for `record` (unconditional -
         callers gate as needed; the washer_test_confirm_push test hook calls this
         directly to preview the message/buttons). Same pattern as _push_mobile.
@@ -5119,8 +5344,8 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             if notifier is None:
                 self.log("MobileNotifier app not found - cannot send confirm push", level="WARNING")
                 return
-            target = self._confirm_push_target_for(record)
-            self.create_task(notifier.notify(
+            target = record.get("confirm_push_target") or self._confirm_push_target_for(record)
+            payload = dict(
                 title=title,
                 message=message,
                 target=target,
@@ -5128,10 +5353,22 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
                 category="washer_confirm",
                 link=wfb.confirm_push_link(ts),
                 per_person_actions=self._drum_clean_actions(ts, actions),
-            ))
+            )
+            delivery = self._deliver_confirm_push(notifier, payload, previous_target) if ordered else notifier.notify(**payload)
+            self.create_task(delivery)
             self.log(f"Confirm push sent for cycle ts={ts} predicted={predicted} target={target}", level="INFO")
         except Exception as e:
             self.log(f"Could not send confirm push: {e}", level="WARNING")
+
+    async def _deliver_confirm_push(self, notifier, payload, clear_target):
+        """Order sends, transfers and dismissals even if the device call awaits."""
+        if not hasattr(self, "_confirm_delivery_lock"):
+            self._confirm_delivery_lock = asyncio.Lock()
+        async with self._confirm_delivery_lock:
+            if clear_target:
+                await notifier.clear_notification(tag="washer_confirm", target=clear_target, category="washer_confirm")
+            if payload:
+                await notifier.notify(**payload)
 
     def _drum_clean_actions(self, ts, actions):
         """MobileNotifier per_person_actions for the confirm push of record `ts`: while a drum clean is
@@ -5159,6 +5396,9 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
     def _confirm_push_target_for(self, record: dict):
         """Same target resolution _send_confirm_push uses, so a dismiss (clear_notification)
         reaches the same device(s) the original confirm push was sent to."""
+        owner = record.get("wash_owner")
+        if owner in WASH_OWNERS:
+            return [owner]
         started_by = record.get("started_by")
         return [started_by] if (self.confirm_push_target_actor and started_by) else self.confirm_push_target
 
@@ -5171,16 +5411,20 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             notifier = self.get_app("MobileNotifier")
             if notifier is None:
                 return
-            target = self._confirm_push_target_for(record)
+            recorded_target = record.get("confirm_push_target")
+            if recorded_target:
+                self.create_task(self._deliver_confirm_push(notifier, None, recorded_target))
+                return
+            # No target was recorded with older pushes. Resolve their original
+            # route using the starter and the configured fallback broadcast.
+            target = self._confirm_push_target_for({**record, "wash_owner": None})
             self.create_task(notifier.clear_notification(tag="washer_confirm", target=target, category="washer_confirm"))
         except Exception as e:
             self.log(f"Could not dismiss confirm push: {e}", level="DEBUG")
 
     def _on_confirm_push_action(self, event_name, data, kwargs):
         """Handle WASHER_CONFIRM|<ts>|<prog>|<temp> button presses from the confirm push
-        (see _send_confirm_push). Sync handler - this app has no async def anywhere and
-        listen_event callbacks elsewhere in this codebase (dishwasher_monitor's force-*
-        events, wakeup_reminder's notification-action handler) are plain sync methods too.
+        (see _send_confirm_push). This synchronous callback runs on the monitor's thread.
         """
         data = data or {}
         action = data.get("action", "") if isinstance(data, dict) else ""

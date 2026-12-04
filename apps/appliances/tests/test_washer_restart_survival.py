@@ -304,8 +304,7 @@ class TheIncidentEndToEnd(unittest.TestCase):
 
 
 class EntityPresentIgnoresStore(unittest.TestCase):
-    """Case 2: the AD-only-reload path - a still-live, valid entity must never be overridden
-    by (or even meaningfully consult) the durable store, and must not spuriously republish."""
+    """Case 2: an AD-only reload must not import a stale cycle's durable state."""
 
     def test_live_entity_wins_over_a_disagreeing_store(self):
         entity_start = NOW - timedelta(minutes=40)
@@ -330,9 +329,12 @@ class EntityPresentIgnoresStore(unittest.TestCase):
         self.assertEqual(app.state, "Running")
         self.assertLessEqual(abs((app.start_time - entity_start).total_seconds()), 2)
         self.assertEqual(app.detected_programme, "strygelet")
-        # No republish: the live entity already agreed with itself, so seeded_from_helper was
-        # never true and self.state == existing throughout.
-        self.assertEqual(app.set_state_calls, [])
+        # A legacy live sensor gets its new ownership identity exactly once, by merge.
+        self.assertEqual(len(app.set_state_calls), 1)
+        self.assertFalse(app.set_state_calls[0]["replace"])
+        attrs = app.attrs_store["sensor.washer_state"]
+        self.assertEqual(attrs["detected_programme"], "strygelet")
+        self.assertNotEqual(attrs["wash_owner_cycle_id"], "cycle-stale-store")
 
 
 class StoreWinsOverDisagreeingHelper(unittest.TestCase):

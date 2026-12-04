@@ -271,6 +271,8 @@
 washer_monitor:
   module: washer_monitor
   class: WasherMonitor
+  # Ownership, finish and start callbacks share one state machine and cycle store.
+  pin_app: true
   log: washer_monitor_log
   # Init-order guarantee for get_app("SonosNotifier") cached in initialize(); also reloads this app when SonosNotifier reloads.
   dependencies: SonosNotifier

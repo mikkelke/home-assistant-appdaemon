@@ -330,10 +330,13 @@ class CyclePersistenceMixin:
         for an up-to-date one and left unretried for up to store_min_write_interval_s. Never
         raises - CycleStore.save() itself never raises, and this stays defensive on its own
         terms since it runs on every single state publish.
+
+        True reports a completed snapshot write, so an explicit washer assignment can
+        confirm its durable save before publishing the new owner.
         """
         store = getattr(self, "_cycle_store", None)
         if store is None:
-            return
+            return False
         try:
             state = new_state if new_state is not None else getattr(self, "state", None)
             if state == "Off":
@@ -362,8 +365,10 @@ class CyclePersistenceMixin:
                 self._store_last_write_at = now
                 self._store_last_fingerprint = fingerprint
                 self._store_last_written_state = state
+                return True
         except Exception as e:
             self._cycle_store_safe_log(f"_save_cycle_state failed: {e}")
+        return False
 
     def _set_state_entity(self, *, _store_only=False, **kwargs):
         """Publish to the state entity and sync the UI input_select when state changes.

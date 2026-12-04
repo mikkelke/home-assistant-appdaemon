@@ -13,6 +13,7 @@ LiveUpdates:
   # Laundry goes to started_by, including late attribution. Until that is known the card goes to
   # nobody for up to laundry_hold_s, then to enabled people home at that moment (nobody if none). That
   # audience stays fixed for the cycle, including reloads; the first named starter replaces it once.
+  # An explicit wash_owner on the washer moves its card to that resident.
   washer_entity: sensor.washer_state
   dryer_entity: sensor.dryer_state
   laundry_hold_s: 1200
