@@ -29,6 +29,7 @@ Explain in Danish which available changes need compatibility verification and wh
 establish it. Call out explicit pinned versions, custom dependencies, skipped integrations,
 and incomplete data. Distinguish digest changes on configured Docker tags from newly
 available release series and local builds. Treat available package lists as a snapshot.
+The inventory limitations describe the local snapshot; registry results below supplement it.
 The established Marketplace patch selector already queues eligible patches. You are reviewing
 only. A version match or lack of a known blocker is insufficient to say a change is safe.
 Return only a JSON object with a concise string "summary" and an array of short Danish strings
