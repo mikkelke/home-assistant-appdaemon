@@ -1,0 +1,10 @@
+[Unit]
+Description=Restore the kitchen tablet update helper after reconnects and reboots
+
+[Timer]
+OnStartupSec=45s
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
