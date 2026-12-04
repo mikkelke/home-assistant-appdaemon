@@ -95,6 +95,7 @@ def registry_input(inventory):
             "name": item["name"],
             "image": item["configured_ref"] or item["running_ref"],
             "image_id": item["image_id"],
+            "running_ref": item["running_ref"],
             "local_only": (item["configured_ref"] or item["running_ref"]) in LOCAL_IMAGES,
         }
         for item in inventory["containers"] or []
@@ -137,7 +138,7 @@ def main():
             status["review"] = review(evidence)
             status["reviewed_at"] = now
         status["phase"] = "complete"
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
         status["error"] = type(error).__name__
         if "review" in previous:
             status["previous_review"] = {
