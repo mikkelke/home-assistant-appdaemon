@@ -31,7 +31,6 @@ States:
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 import os
 import time
-import uuid
 import yaml
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -44,6 +43,7 @@ from cycle_store import format_utc, parse_utc
 # cycle_persistence.py's module docstring for the split between what it owns and what stays
 # here (boot resolution policy, detection/guard/classification logic).
 from cycle_persistence import CyclePersistenceMixin
+from appliance_owner import ApplianceOwnerMixin
 
 # A start or emptying that ActorAttribution can only settle minutes after the event.
 from actor_followup import ActorFollowupMixin
@@ -73,7 +73,7 @@ def _parse_utc(s: str):
         return None
 
 
-class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
+class DishwasherMonitor(ActorFollowupMixin, ApplianceOwnerMixin, CyclePersistenceMixin, hass.Hass):
     PROGRAMME_PROFILES = {}
 
     # Attribution state (see _attribute), class-level so it also exists before initialize().
@@ -405,14 +405,7 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         except Exception as e:
             self.log(f"WARN: Error getting SonosNotifier app: {e}", level="WARNING")
 
-        # Cycle identity / observability - part of the on-disk store's "common envelope" (see
-        # _build_cycle_store_payload). cycle_id is minted fresh only when a NEW Running cycle
-        # begins (_publish_running_after_start_validation); restoring a cycle always carries
-        # forward whatever value the store/entity already had, never mints a new one.
-        # Diagnostic only, currently: nothing reads it back to gate a decision (notification_sent
-        # is restored and trusted on its own, not scoped to a matching cycle_id) - it exists so a
-        # human correlating log lines / feedback records / the on-disk store across a restart can
-        # tell "same physical cycle" from "a new one started right after."
+        # Carry the cycle identity through finish and restore so owner edits address one load.
         self.cycle_id = None
         self._entity_recreated_at = None
 
@@ -620,6 +613,7 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         # would get via _should_change_state.
         if self.state != "Off" and self.state_since is None:
             self.state_since = self._now_utc()
+        self._restore_cycle_owner(boot_full, None if boot_store_rejected else store_data, store_start_key="cycle_start_time")
         if self.state != "Off" and not boot_store_rejected:
             self._cycle_actor = self._restored_cycle_actor()
         self._set_state_entity( state=self.state)
@@ -731,6 +725,7 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         self.listen_event(self._handle_force_off, "dishwasher_force_off")
         self.listen_event(self._handle_force_unemptied, "dishwasher_force_unemptied")
         self.listen_event(self._handle_force_emptied, "dishwasher_force_emptied")
+        self.listen_event(self._on_set_cycle_owner, "dishwasher_set_owner")
         # The dashboard presses this helper: input_button.press works for every housemate, while
         # firing the event above needs an HA admin.
         self.listen_event(self._on_emptied_button, "state_changed", entity_id=self.emptied_button_entity)
@@ -950,9 +945,6 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
                 self._last_high_power_time = parse_utc(last_high_power_time)
             if "notification_sent" in store:
                 self.notification_sent = bool(store.get("notification_sent"))
-            if store.get("cycle_id"):
-                self.cycle_id = store.get("cycle_id")
-
             # Re-arm the running watchdog from the time remaining rather than a fresh full
             # period - this was silently missing across every restart before this fix (the
             # dispatch in initialize() only ever re-armed poll_timer/classify_timer). Without
@@ -1102,6 +1094,7 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             return False
 
         self.state = "Running"
+        self._start_cycle_owner()
         self.detected_programme = display_prog
         self.expected_dur_at_start = guard_dur
         self.notification_sent = False
@@ -1213,6 +1206,12 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             self.log(f"Door-open history check failed: {e}", level="DEBUG")
             return False
 
+    def _unemptied_door_edge_seen(self):
+        since = self.state_since
+        if self.door_handled_until and (since is None or self.door_handled_until > since):
+            since = self.door_handled_until
+        return self._door_open_edge_since(since)
+
     def _finish_with_dry_tail(
         self,
         *,
@@ -1319,6 +1318,7 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
                     f"Dishwasher finished about {latency_min:.0f} min ago (late detection) - "
                     f"ready to empty.",
                     link=f"/dashboard-rooftop/home#now=dish-{int(self._now_utc().timestamp())}",
+                    target=self._cycle_owner_notification_target(self.notify_target),
                 )
                 self.notification_sent = True
             return
@@ -1948,6 +1948,7 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             record["idle_min"] = round(idle_min, 1)
         record["started_by"] = (self._cycle_actor or {}).get("person")
         record["attribution"] = {"start": self._cycle_actor}
+        record.update(self._cycle_owner_feedback())
         data = feedback_io.load_for_append(self.feedback_file, self.log)
         if data is None:
             return
@@ -2149,6 +2150,8 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         commit_reason: str = "",
     ):
         """Publish Running after start candidate or strict sustain; mirrors former _confirm_running body."""
+        # A load can start before the Unemptied poll notices a missed door edge.
+        same_cycle = from_unemptied_recovery and not self._unemptied_door_edge_seen()
         force = bool(from_unemptied_recovery)
         if not self._should_change_state("Running", force=force):
             self.pending_start_used_fast_path = False
@@ -2163,12 +2166,15 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         self._start_candidate_began_at = None
         self._start_candidate_energy_at_start = None
 
-        if from_unemptied_recovery:
+        if same_cycle:
             self.log(
                 f"Recovering from false Unemptied (validated): power {watts_confirm:.1f}W -> Running",
                 level="WARNING",
             )
             self._remove_last_cycle_feedback()
+        elif from_unemptied_recovery:
+            self.last_door_closed_at = None
+            self.door_handled_until = None
 
         self.state = "Running"
         self._strict_start_until_door_or_sustain = False
@@ -2180,8 +2186,9 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             and self.start_time < self.last_door_closed_at
         ):
             self.start_time = self.last_door_closed_at
-        self.cycle_id = uuid.uuid4().hex  # fresh identity for a genuinely new cycle
-        if not from_unemptied_recovery:
+        if not same_cycle or not getattr(self, "cycle_id", None):
+            self._start_cycle_owner()
+        if not same_cycle:
             # A recovery is the same run: its starter is already known.
             self._cycle_actor = self._attribute("dishwasher_start", at=self._load_anchor(self._now_utc()))
             self.log(f"Start attribution: {self._cycle_actor}", level="INFO")
@@ -2206,7 +2213,7 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         self.expected_dur_at_start = self._get_guard_duration(tick_prog=display_prog)
         self._set_state_entity(state="Running", attributes=self._started_by_attrs())
         self._update_running_attributes()
-        if not from_unemptied_recovery:
+        if not same_cycle:
             self._follow_up_actor("start", self._cycle_actor, "dishwasher_start")
 
         # A run the delay timer started keeps what was picked while the timer ran; the finish reads it.
@@ -2934,6 +2941,7 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         if self._should_change_state("Off", force=force):
             self.state = "Off"
             self._set_state_entity(state="Off", attributes=self._off_merged_attributes(reason), replace=True)
+            self.cycle_id = None
             self.log(f"State -> Off ({reason})", level="INFO")
             self._reset_cycle_tracking()
             # A pick made after the last run must not pass for a pick made for the next timed run.
@@ -2960,6 +2968,8 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             energy_used = energy_used if energy_used is not None else self._get_energy_used()
 
             self.state = "Unemptied"
+            if not getattr(self, "cycle_id", None):
+                self._start_cycle_owner()
             self._set_state_entity(
                 state="Unemptied",
                 attributes=self._unemptied_merged_attributes(run_minutes, energy_used),
@@ -3318,14 +3328,16 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             error_key="power_sensor",
         )
 
-    def _push_mobile(self, message, link=None):
-        """Page the phone (plug outage / recovery) - same pattern as gw2000a_watchdog."""
+    def _push_mobile(self, message, link=None, *, target=None):
+        """Send a technical push or a late cycle reminder to its specified audience."""
         try:
             notifier = self.get_app("MobileNotifier")
             if notifier is None:
                 self.log("MobileNotifier app not found - cannot push", level="WARNING")
                 return
-            self.create_task(notifier.notify(title="Dishwasher", message=message, target=self.notify_target, link=link))
+            self.create_task(notifier.notify(
+                title="Dishwasher", message=message, target=self.notify_target if target is None else target, link=link,
+            ))
         except Exception as e:
             self.log(f"notify failed: {e}", level="WARNING")
 
@@ -3348,6 +3360,7 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         was_running = self.get_state(self.state_entity) == "Running"
         self.state = "Error"
         self._set_state_entity(state="Error", attributes=self._error_merged_attributes(reason, error_key), replace=True)
+        self.cycle_id = None
         self.log(f"State -> Error ({reason})", level="WARNING")
         # One push per outage by construction (already-Error returns above).
         self._plug_error_pushed = True
@@ -3476,10 +3489,7 @@ class DishwasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
             # without this a missed edge left the machine wedged in Unemptied forever. The
             # recorder, not power, is the arbiter: 0W here is the NORMAL steady state (a
             # finished, unemptied dishwasher), never evidence of anything on its own.
-            since = self.state_since
-            if self.door_handled_until and (since is None or self.door_handled_until > since):
-                since = self.door_handled_until
-            if self._door_open_edge_since(since):
+            if self._unemptied_door_edge_seen():
                 self.log(
                     "Poll: Unemptied door-open edge found in history since the last handled door event - "
                     "a door event was missed",

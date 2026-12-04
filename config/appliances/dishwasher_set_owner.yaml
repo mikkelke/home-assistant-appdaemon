@@ -1,0 +1,36 @@
+dishwasher_set_owner:
+  alias: Set dishwasher owner
+  description: Passes a cycle-bound owner change from Rooftop to the dishwasher monitor.
+  icon: mdi:account-outline
+  mode: queued
+  fields:
+    cycle_id:
+      required: true
+      selector:
+        text: {}
+    owner:
+      required: true
+      selector:
+        select:
+          options:
+            - mikkel
+            - kristine
+            - claudia
+    request_id:
+      required: true
+      selector:
+        text: {}
+    revision:
+      required: true
+      selector:
+        number:
+          min: 0
+          step: 1
+          mode: box
+  sequence:
+    - event: dishwasher_set_owner
+      event_data:
+        cycle_id: "{{ cycle_id }}"
+        owner: "{{ owner }}"
+        request_id: "{{ request_id }}"
+        revision: "{{ revision }}"

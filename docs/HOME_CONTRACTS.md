@@ -138,13 +138,20 @@ a resident's confirmation and a successful physical action.
   `wash_owner_request_id` on `sensor.washer_state` before confirming Save. The
   `wash_owner` override takes precedence for the wash's phone notifications and Live
   Activity. Starter and programme attribution remain independent.
+- **Dryer and dishwasher owner:** [Dryer](../config/appliances/dryer_set_owner.yaml) and
+  [dishwasher](../config/appliances/dishwasher_set_owner.yaml) use the same command
+  fields as the washer. Their respective `sensor.*_state` entities publish
+  `cycle_owner_cycle_id`, `cycle_owner`, `cycle_owner_revision` and
+  `cycle_owner_request_id`. The two monitors retain starter attribution separately.
+  The dryer routes its Live Activity to the selected owner. Cycle-related phone
+  messages follow the selected owner where the appliance already sends them.
 - **Washer owner rollout:** After the backend PR is merged, add the checked-in
   [script entry](../config/appliances/washer_set_owner.yaml) to Home Assistant's
   `scripts.yaml`, which is included by `configuration.yaml`. Validate the resulting
   HA config, reload scripts and check that `script.washer_set_owner` is available.
   Deploy AppDaemon through its verified deploy script, then deploy the updated
   dashboard. The AppDaemon deploy script transfers app files and leaves HA configuration
-  to the HA rollout.
+  to the HA rollout. Use the same sequence for the dryer and dishwasher scripts.
 - **Other decision owner:** the dashboard [start planner](../../home-assistant-hakit-dashboard/src/energy/startPlan.ts)
   calculates price and feasibility. Trace both repositories when changing start advice.
 - **Proof:** [attribution](../apps/presence/tests/test_actor_attribution.py),

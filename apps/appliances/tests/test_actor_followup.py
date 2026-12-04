@@ -611,10 +611,11 @@ class DryerFollowUps(unittest.TestCase):
             self.assertEqual(record["attribution"]["start"]["method"], "room_elimination")
             self.assertNotIn("pending_until", record["attribution"]["start"])
 
-    def test_the_publish_is_a_merge_of_the_names_only_and_leaves_the_state_alone(self):
+    def test_the_publish_merges_the_attribution_and_keeps_the_cycle_identity(self):
         with tempfile.TemporaryDirectory() as tmp:
             app, clock, _actor = self._started(tmp)
             last_change, since = app.last_state_change, app.state_since
+            cycle_id = tda.published(app)["cycle_owner_cycle_id"]
             publishes = len(app.publishes)
             (cb, delay, kw), = callbacks_named(app.timers, "_actor_followup_start")
 
@@ -626,7 +627,11 @@ class DryerFollowUps(unittest.TestCase):
             self.assertFalse(call.get("replace"))
             self.assertEqual(
                 call["attributes"],
-                {"started_by": "kristine", "started_by_method": "room_elimination", "state_since": cs.format_utc(since)},
+                {
+                    "started_by": "kristine", "started_by_method": "room_elimination",
+                    "state_since": cs.format_utc(since), "cycle_owner_cycle_id": cycle_id,
+                    "cycle_owner": "", "cycle_owner_request_id": "", "cycle_owner_revision": 0,
+                },
             )
             self.assertEqual((app.last_state_change, app.state_since), (last_change, since))
 
@@ -725,6 +730,7 @@ class DryerFollowUps(unittest.TestCase):
             self.assertIsNone(record["emptied_by"])
             self.assertEqual(record["attribution"]["empty"]["pending_until"], aa.ActorAttribution._iso_up(clock.now + timedelta(seconds=390)))
             emptied_ts = record["emptied_ts"]
+            cycle_id = tda.published(app)["cycle_owner_cycle_id"]
             (cb, delay, kw), = callbacks_named(app.timers, "_actor_followup_empty")
             self.assertEqual(kw["actor_event"], "dryer_emptied")
             self.assertEqual(kw["actor_anchor"], record["attribution"]["empty"]["anchor"])
@@ -743,7 +749,11 @@ class DryerFollowUps(unittest.TestCase):
             self.assertEqual(app.state, "Emptied")
             (entity, call), = app.publishes[publishes:]
             self.assertFalse(call.get("replace"))
-            self.assertEqual(set(call["attributes"]), {"emptied_by", "emptied_by_method", "state_since"})
+            self.assertEqual(call["attributes"], {
+                "emptied_by": "kristine", "emptied_by_method": "room_elimination",
+                "state_since": cs.format_utc(app.state_since), "cycle_owner_cycle_id": cycle_id,
+                "cycle_owner": "", "cycle_owner_request_id": "", "cycle_owner_revision": 0,
+            })
 
     def test_a_name_that_arrives_after_the_door_shut_still_reaches_the_record_and_the_entity(self):
         with tempfile.TemporaryDirectory() as tmp:

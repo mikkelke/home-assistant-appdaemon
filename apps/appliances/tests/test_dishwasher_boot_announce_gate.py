@@ -281,6 +281,28 @@ class LatePushInsteadOfSonosWhenStale(unittest.TestCase):
                 "expected an INFO log naming the late-push gate",
             )
 
+    def test_late_finish_follows_the_owner_and_technical_alert_keeps_its_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, _ = make_app(tmp)
+            now = app._now_utc()
+            payload = running_store(now, start_min_ago=260, prog="gentle", guard_dur=149, last_high_min_ago=115)
+            payload.update(cycle_id="saved-cycle", owner_selection={
+                "cycle_owner_cycle_id": "cycle-saved-cycle",
+                "cycle_owner": "kristine",
+                "cycle_owner_request_id": "owner-1",
+                "cycle_owner_revision": 1,
+            })
+            seed_store(tmp, payload)
+
+            app.initialize()
+            self.assertEqual(app.state, "Unemptied")
+            self.assertEqual(app.sonos_calls, [])
+            late_call, = app.mobile_calls
+            self.assertEqual(late_call["target"], ["kristine"])
+
+            app._transition_to_error("Test plug outage")
+            self.assertEqual(app.mobile_calls[-1]["target"], ["mikkel"])
+
 
 class FreshFinishStillAnnouncesNormally(unittest.TestCase):
     """(c/fresh) Regression guard: a zero-tail finish detected only ~3 min late (HA restarted
