@@ -28,7 +28,7 @@ Each run writes `/data/ha-update/runs/<stamp>.json` and `last.json` and consumes
 
 ## Automatic Marketplace updates
 
-The timer also runs with `--marketplace`. If no manual batch is armed, it checks for pending integration patch releases during the same empty-flat window. It honors skipped versions, pins, prereleases and local overrides. An update must match an enabled, loaded Marketplace integration; the current local files must match the installed upstream tag and the offered tag must contain a verifiable manifest and integration tree. Other version changes, custom repositories, Core, OS, firmware and app updates are left for their own update flow.
+The timer also runs with `--marketplace`. If no manual batch is armed, it checks for pending integration patch releases during the same empty-flat window. It honors skipped versions, pins, prereleases and local overrides. An update must match an enabled, loaded Marketplace integration; the current local files must match the installed upstream tag and the offered tag must contain a verifiable manifest and integration tree. Exact transitions listed in `MARKETPLACE_REVIEWED` use the same checks. Core, host, firmware and app updates have their own update flow.
 
 The runner backs up integration files, installs the exact offered version, and compares the on-disk files and reported Marketplace version before one normal restart. It checks the maintenance window again before restarting. If it closes, the staged batch keeps priority at the next window. Interrupted installs resume verification of the same batch. A failed install is not retried automatically for the same version; a source-verification deferral is checked again after six hours or when the version changes.
 
@@ -54,9 +54,12 @@ sudo ha-update-restart arm --touched gls,parcel_aggregator --note "GLS 2.0.1, Pa
 sudo ha-update-restart arm --touched gls --core 2026.11.3 --rollback-image ha-rollback:2026.11.1
 sudo ha-update-restart run --dry   # gates and every check against the running HA, changes nothing; works unarmed
 sudo ha-update-restart status
+sudo ha-update-restart inventory  # local maintenance inventory as JSON
 ```
 
 `--touched` takes integration domains (the `custom_components/<domain>` folder name). Arming again replaces the armed batch. To disarm, `sudo rm /data/ha-update/armed.json`.
+
+The inventory includes Home Assistant update entities and Marketplace decisions, running containers and their current Compose image references, Ubuntu package candidates and holds, and the armed batch. It reads local package and image metadata, so it leaves latest upstream Core and registry versions to a separate check. Any unreadable source appears under `errors` and makes the command exit nonzero. The inventory never arms maintenance or refreshes package metadata.
 
 Before a dry run on staged but not yet loaded HACS updates, expect the repairs check to fail on their `restart_required` issues; that is the check working.
 
@@ -77,3 +80,38 @@ sudo systemctl enable ha-update-restart-boot.service
 ```
 
 Python 3 standard library on the host. The HA calls run inside the `homeassistant` container (its aiohttp) with the token of the `ha-mcp` container, so both containers must be running.
+
+## Scheduled update review on Acer
+
+The review collects Home Assistant update entities, running Compose images and Ubuntu's
+cached APT candidates. It checks the registry digests for the configured image tags and
+reads the stable Core release feed and official releases for explicitly mapped containers.
+It records local builds, failed lookups, and known
+compatibility pins explicitly. A configured tag check covers that release channel.
+Checking a different release series or an integration with no update entity still needs
+an upstream lookup.
+
+The Acer timer checks four times daily. It calls the Signal agent's
+`gpt-6.1-terra` review profile at low effort only when the evidence changes.
+Signal can read `/srv/agent-spool/rooftop/.state/maintenance-review.json` on demand.
+The model writes a review under the Signal agent's existing read-only profile. The
+Rooftop timer installs eligible Marketplace patches. Use `arm --if-idle` for reviewed
+maintenance batches. It checks for queued work and pending host verification under
+the same lock as the timer.
+
+Install the updated helper as above and install the registry checker on Rooftop:
+
+```sh
+sudo install -D -m 0644 registry_inventory.py /usr/local/lib/rooftop-maintenance/registry_inventory.py
+```
+
+On Acer, as the user already running the Rooftop read-only mirror:
+
+```sh
+install -D -m 0644 acer/review.py ~/.local/lib/rooftop-maintenance/review.py
+install -D -m 0644 acer/rooftop-maintenance-review.service ~/.config/systemd/user/rooftop-maintenance-review.service
+install -D -m 0644 acer/rooftop-maintenance-review.timer ~/.config/systemd/user/rooftop-maintenance-review.timer
+systemctl --user daemon-reload
+systemctl --user enable --now rooftop-maintenance-review.timer
+systemctl --user start rooftop-maintenance-review.service
+```

@@ -27,6 +27,7 @@ Root only. Python standard library on the host; HA calls run inside the homeassi
 container (aiohttp) with the ha-mcp container's token.
 """
 import argparse
+import ast
 import datetime as dt
 import fcntl
 import hashlib
@@ -83,6 +84,10 @@ MARKETPLACE_HOLDS = {
     "huawei_ah100": "local scale timing patch",
     "parcel_aggregator": "local Burd support",
     "wait_for_wolt": "local delivery patch",
+}
+# Exact, reviewed transitions share the normal Marketplace provenance checks and away window.
+MARKETPLACE_REVIEWED = {
+    ("amazon_orders", "ha-parcel-integrations/ha-amazon", "1.3.1", "1.4.0"),
 }
 MAX_RELEASE_BYTES = 32 * 1024 * 1024
 PROVENANCE_RETRY = dt.timedelta(hours=6)
@@ -494,8 +499,9 @@ def marketplace_plan(snapshot, attempts):
             reason = "repository or installation metadata does not match"
         elif attrs.get("in_progress"):
             reason = "installation in progress"
-        elif not (source and target and source.groups()[:2] == target.groups()[:2]
-                  and int(source[3]) < int(target[3])):
+        elif (domain, upstream, installed, latest) not in MARKETPLACE_REVIEWED and not (
+            source and target and source.groups()[:2] == target.groups()[:2] and int(source[3]) < int(target[3])
+        ):
             reason = "requires review outside the installed stable patch series"
         elif attempts.get(entity) == latest:
             reason = "previously attempted; inspect the run report before retrying"
@@ -666,7 +672,7 @@ def prepare_marketplace(stamp):
             break
         if armed is None:
             armed = {"mode": "ha", "touched": [], "core": None, "rollback_image": None, "session": "",
-                     "note": "automatic Marketplace patch updates", "armed_at": now().isoformat(),
+                     "note": "eligible Marketplace updates", "armed_at": now().isoformat(),
                      "marketplace": []}
         MARKETPLACE_BACKUPS.mkdir(mode=0o700, parents=True, exist_ok=True)
         backup = MARKETPLACE_BACKUPS / stamp / row["domain"]
@@ -698,6 +704,8 @@ def cmd_run(args):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            return 0
+        if PENDING.exists() and not args.dry:
             return 0
         armed = json.loads(ARMED.read_text()) if ARMED.exists() else None
         at = now()
@@ -970,7 +978,6 @@ def cmd_post_boot(_args):
     pending = json.loads(PENDING.read_text())
     if pending["boot_id"] == boot_id():
         return 0
-    PENDING.rename(STATE / f"pending-boot-{pending['stamp']}.json")
     result = pending["result"]
     booted_at = now()
     result["booted_at"] = booted_at.isoformat(timespec="seconds")
@@ -992,6 +999,7 @@ def cmd_post_boot(_args):
         result.update(ok=False, failures=result.get("failures", []) + [f"{type(e).__name__}: {e}"[:400]])
     result["finished"] = now().isoformat(timespec="seconds")
     print("ok" if result["ok"] else "FAILED", write_result(pending["stamp"], result))
+    PENDING.rename(STATE / f"pending-boot-{pending['stamp']}.json")
     return 0 if result["ok"] else 1
 
 
@@ -1009,8 +1017,13 @@ def cmd_arm(args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit("maintenance already running")
-        if ARMED.exists() and "marketplace" in json.loads(ARMED.read_text()):
-            sys.exit("a staged Marketplace batch must finish before arming another run")
+        if ARMED.exists():
+            if args.if_idle:
+                sys.exit("a maintenance batch is already armed")
+            if "marketplace" in json.loads(ARMED.read_text()):
+                sys.exit("a staged Marketplace batch must finish before arming another run")
+        if args.if_idle and PENDING.exists():
+            sys.exit("a host reboot check is pending")
         write_json_atomic(ARMED, armed)
         print(ARMED.read_text(), end="")
 
@@ -1027,12 +1040,194 @@ def cmd_status(_args):
     print("last:", LAST.read_text() if LAST.exists() else "none")
 
 
+def inventory_core_compatibility(errors):
+    domain = "assist_auto_language"
+    source = Path("custom_components") / domain / "__init__.py"
+    try:
+        code = (HA_CONFIG / source).read_text()
+    except FileNotFoundError:
+        return []
+    supported = None
+    try:
+        for node in ast.parse(code).body:
+            if not isinstance(node, ast.Assign):
+                continue
+            if not any(isinstance(target, ast.Name) and target.id in {"SUPPORTED_VERSION", "SUPPORTED_VERSIONS"}
+                       for target in node.targets):
+                continue
+            versions = ast.literal_eval(node.value)
+            if isinstance(versions, str):
+                versions = (versions,)
+            if isinstance(versions, (tuple, list)) and versions and all(
+                isinstance(version, str) and re.fullmatch(r"\d{4}\.\d{1,2}\.\d+", version)
+                for version in versions
+            ):
+                supported = versions[0] if len(versions) == 1 else list(versions)
+            break
+    except (SyntaxError, ValueError):
+        pass
+    if not supported:
+        errors["home_assistant.compatibility"] = "Could not read the supported Core versions for Assist Auto Language"
+    return [{"domain": domain, "source": str(source), "supported_core": supported}]
+
+
+def inventory_home_assistant(errors):
+    snapshot = probe({"marketplace": True})
+    registry = {row["entity_id"]: row for row in snapshot.get("registry") or []}
+    updates = []
+    for entity_id, state in sorted(snapshot["updates"].items()):
+        attrs = state["attributes"]
+        if state["state"] == "off" and not (attrs.get("skipped_version") or attrs.get("in_progress")):
+            continue
+        updates.append({
+            "entity_id": entity_id,
+            "platform": registry.get(entity_id, {}).get("platform"),
+            "state": state["state"],
+            "installed": attrs.get("installed_version"),
+            "target": attrs.get("latest_version"),
+            "skipped": attrs.get("skipped_version"),
+            "in_progress": attrs.get("in_progress", False),
+        })
+    marketplace = None
+    expected_types = {"registry": list, "repositories": list, "marketplace": dict}
+    if all(isinstance(snapshot.get(key), expected) for key, expected in expected_types.items()):
+        state = inventory_state_file(MARKETPLACE_STATUS) or {}
+        attempts = state.get("attempts", {})
+        marketplace = marketplace_plan(snapshot, attempts)
+    else:
+        errors["home_assistant.marketplace"] = "Marketplace or entity registry data unavailable"
+    return {"core": snapshot["core"], "updates": updates, "marketplace_plan": marketplace,
+            "marketplace_holds": MARKETPLACE_HOLDS, "compatibility": inventory_core_compatibility(errors)}
+
+
+INVENTORY_CONTAINER_FORMAT = (
+    '[{{json .Name}}, {{json .Image}}, {{json .Config.Image}}, '
+    '{{json (index .Config.Labels "com.docker.compose.project")}}, '
+    '{{json (index .Config.Labels "com.docker.compose.service")}}, '
+    '{{json (index .Config.Labels "com.docker.compose.project.working_dir")}}, '
+    '{{json (index .Config.Labels "com.docker.compose.project.config_files")}}]'
+)
+
+
+def inventory_compose_images(project, directory, files):
+    paths = files.split(",")
+    if not Path(directory).is_absolute() or any(not Path(path).is_absolute() for path in paths):
+        raise ValueError("Compose labels must provide absolute paths")
+    arguments = ["docker", "compose", "--project-name", project, "--project-directory", directory]
+    for path in paths:
+        arguments.extend(["--file", path])
+    config = sh(*arguments, "config", "--no-env-resolution", "--format", "json", timeout=30)
+    return {name: service.get("image") for name, service in json.loads(config.stdout)["services"].items()}
+
+
+def inventory_command_error(error):
+    if isinstance(error, subprocess.CalledProcessError):
+        return f"command failed with exit status {error.returncode}"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "command timed out"
+    return type(error).__name__
+
+
+def inventory_containers(errors):
+    ids = sh("docker", "ps", "-q", "--no-trunc", timeout=30).stdout.split()
+    if not ids:
+        return []
+    containers = sh("docker", "inspect", "--type", "container", "--format", INVENTORY_CONTAINER_FORMAT,
+                    *ids, timeout=30).stdout.splitlines()
+    projects, images, rows = {}, {}, []
+    for line in containers:
+        name, image_id, running_ref, project, service, directory, files = json.loads(line)
+        name = name.removeprefix("/")
+        if image_id not in images:
+            images[image_id] = None
+            try:
+                info = sh("docker", "image", "inspect", "--format", "{{json .RepoDigests}}", image_id, timeout=30)
+                images[image_id] = json.loads(info.stdout) or []
+            except (subprocess.SubprocessError, OSError, ValueError) as error:
+                errors[f"containers.image.{image_id}"] = inventory_command_error(error)
+        configured_ref = None
+        if project or service:
+            key = (project, directory, files)
+            if key not in projects:
+                projects[key] = None
+                try:
+                    if not all(key):
+                        raise ValueError("Compose labels incomplete")
+                    projects[key] = inventory_compose_images(*key)
+                except (subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
+                    errors[f"containers.compose.{project or name}"] = inventory_command_error(error)
+            if projects[key] is not None:
+                if service in projects[key]:
+                    configured_ref = projects[key][service]
+                else:
+                    errors[f"containers.service.{name}"] = "running service absent from current Compose config"
+        rows.append({"name": name, "project": project or None, "service": service or None,
+                     "running_ref": running_ref, "configured_ref": configured_ref, "image_id": image_id,
+                     "repo_digests": images[image_id]})
+    return sorted(rows, key=lambda row: row["name"])
+
+
+def inventory_ubuntu():
+    pending = sh("env", "LC_ALL=C", "apt", "list", "--upgradable", timeout=30).stdout
+    simulation = sh("env", "LC_ALL=C", "apt-get", "-s", "full-upgrade", timeout=90).stdout
+    holds = sh("apt-mark", "showhold", timeout=30).stdout.splitlines()
+    release = {}
+    for line in Path("/etc/os-release").read_text().splitlines():
+        key, _, value = line.partition("=")
+        if key in {"ID", "VERSION_ID", "VERSION_CODENAME"}:
+            release[key.lower()] = value.strip('"')
+    return {**release, "upgradable": sorted(line for line in pending.splitlines() if "/" in line),
+            "full_upgrade": [line for line in simulation.splitlines() if line.startswith(("Inst ", "Remv "))],
+            "holds": sorted(holds), "reboot_required": Path("/run/reboot-required").exists()}
+
+
+def inventory_state_file(path):
+    try:
+        return json.loads(path.read_text())
+    except FileNotFoundError:
+        return None
+
+
+def inventory_maintenance():
+    armed = inventory_state_file(ARMED)
+    pending = inventory_state_file(PENDING)
+    fields = ("mode", "armed_at", "core", "touched", "recreate", "projects")
+    return {"armed": {key: armed.get(key) for key in fields} if armed is not None else None,
+            "pending_boot": pending["stamp"] if pending is not None else None}
+
+
+def cmd_inventory(_args):
+    errors = {}
+    inventory = {
+        "schema": 1,
+        "limitations": [
+            "Integration updates reflect update entities visible to Home Assistant. Custom integrations with no "
+            "update entity and Core releases not advertised by Home Assistant need separate upstream checks.",
+            "Image IDs and repository digests are from the local Docker cache. No registry versions were checked.",
+            "Ubuntu candidates use existing APT lists. No package metadata was refreshed.",
+            "Maintenance state is a point-in-time read and can change before a later staging action.",
+        ],
+        "errors": errors,
+    }
+    for key, collect in (("home_assistant", lambda: inventory_home_assistant(errors)),
+                         ("containers", lambda: inventory_containers(errors)),
+                         ("ubuntu", inventory_ubuntu), ("maintenance", inventory_maintenance)):
+        try:
+            inventory[key] = collect()
+        except (subprocess.SubprocessError, OSError, ValueError, KeyError, TypeError) as error:
+            inventory[key] = None
+            errors[key] = inventory_command_error(error)
+    print(json.dumps(inventory, indent=2))
+    return int(bool(errors))
+
+
 def main():
     if os.geteuid() != 0:
         sys.exit("run as root")
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("arm")
+    a.add_argument("--if-idle", action="store_true", help="refuse if a batch is armed or a host reboot check is pending")
     a.add_argument("--touched", default="", help="comma-separated integration domains")
     a.add_argument("--core", help="HA version the recreate must bring up")
     a.add_argument("--rollback-image", help="local tag of the image running now, e.g. ha-rollback:2026.11.1")
@@ -1047,9 +1242,11 @@ def main():
     r.add_argument("--marketplace", action="store_true",
                    help="check for eligible Marketplace patches when no batch is already armed")
     sub.add_parser("status")
+    sub.add_parser("inventory", help="read Home Assistant, Docker, Ubuntu and pending maintenance as JSON")
     sub.add_parser("post-boot", help="boot oneshot: finish a host round after its reboot")
     args = ap.parse_args()
-    return {"arm": cmd_arm, "run": cmd_run, "status": cmd_status, "post-boot": cmd_post_boot}[args.cmd](args)
+    return {"arm": cmd_arm, "run": cmd_run, "status": cmd_status, "inventory": cmd_inventory,
+            "post-boot": cmd_post_boot}[args.cmd](args)
 
 
 if __name__ == "__main__":

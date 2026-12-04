@@ -42,6 +42,58 @@ def incoming(*parcels):
     return {"attributes": {"parcels": list(parcels)}}
 
 
+class MaintenanceInventory(unittest.TestCase):
+    def test_running_image_and_compose_image_are_reported_separately(self):
+        image_id = "sha256:local"
+        running = json.dumps([
+            "/homeassistant", image_id, "ha:2026.11", "home", "ha",
+            "/data/compose home", "/data/compose home/compose.yaml",
+        ])
+        compose = json.dumps({"services": {"ha": {"image": "ha:2026.12", "environment": {"TOKEN": "secret"}}}})
+        result = lambda stdout: subprocess.CompletedProcess([], 0, stdout, "")
+        errors = {}
+        with mock.patch.object(hur, "sh", side_effect=list(map(result, [
+            "container-id", running, json.dumps(["ha@sha256:registry"]), compose,
+        ]))) as shell:
+            rows = hur.inventory_containers(errors)
+
+        self.assertEqual(errors, {})
+        self.assertEqual(rows, [{
+            "name": "homeassistant", "project": "home", "service": "ha", "running_ref": "ha:2026.11",
+            "configured_ref": "ha:2026.12", "image_id": image_id, "repo_digests": ["ha@sha256:registry"],
+        }])
+        self.assertIn("/data/compose home/compose.yaml", shell.call_args.args)
+
+    def test_unavailable_registry_does_not_hide_reported_update(self):
+        snapshot = {
+            "core": {"version": "2026.11.3"},
+            "updates": {"update.integration": {"state": "on", "attributes": {"latest_version": "1.1.0"}}},
+            "marketplace": None,
+        }
+        errors = {}
+        with mock.patch.object(hur, "probe", return_value=snapshot):
+            report = hur.inventory_home_assistant(errors)
+
+        self.assertIn("home_assistant.marketplace", errors)
+        self.assertIsNone(report["marketplace_plan"])
+        self.assertEqual(report["updates"][0]["target"], "1.1.0")
+
+    def test_assist_compatibility_returns_only_the_version_guard(self):
+        source = Path("custom_components/assist_auto_language/__init__.py")
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            (config / source).parent.mkdir(parents=True)
+            (config / source).write_text('SUPPORTED_VERSION = "2026.11.3"\nPRIVATE_LINE = "secret"\n')
+            errors = {}
+            with mock.patch.object(hur, "HA_CONFIG", config):
+                compatibility = hur.inventory_core_compatibility(errors)
+
+        self.assertEqual(errors, {})
+        self.assertEqual(compatibility, [
+            {"domain": "assist_auto_language", "source": str(source), "supported_core": "2026.11.3"},
+        ])
+
+
 class EmptyGate(unittest.TestCase):
     def test_empty_long_enough(self):
         self.assertTrue(hur.empty_gate(HOME, AT)[0])
@@ -228,6 +280,68 @@ class HostRound(unittest.TestCase):
                          ["c exited", "d unhealthy", "f missing"])
 
 
+class ArmBatch(unittest.TestCase):
+    def setUp(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.multiple(
+            hur, STATE=state, ARMED=state / "armed.json", LOCK=state / "lock",
+            PENDING=state / "pending-boot.json",
+        ))
+        self.enterContext(mock.patch.object(hur.os, "geteuid", return_value=0))
+        self.enterContext(mock.patch("builtins.print"))
+
+    def arm(self, *flags):
+        with mock.patch.object(hur.sys, "argv", ["ha-update-restart", "arm", "--note", "new", *flags]):
+            hur.main()
+
+    def test_idle_arms_new_batch(self):
+        self.arm("--if-idle")
+        self.assertEqual(json.loads(hur.ARMED.read_text())["note"], "new")
+
+    def test_idle_guard_preserves_existing_batch(self):
+        original = '{"note": "existing"}\n'
+        hur.ARMED.write_text(original)
+        with self.assertRaisesRegex(SystemExit, "already armed"):
+            self.arm("--if-idle")
+        self.assertEqual(hur.ARMED.read_text(), original)
+
+    def test_idle_guard_refuses_pending_host_reboot_check(self):
+        hur.PENDING.write_text('{"stamp": "previous"}\n')
+        with self.assertRaisesRegex(SystemExit, "reboot check is pending"):
+            self.arm("--if-idle")
+        self.assertFalse(hur.ARMED.exists())
+
+    def test_idle_guard_refuses_while_post_boot_checks_are_running(self):
+        hur.PENDING.write_text('{"stamp": "previous", "boot_id": "old", "result": {}}\n')
+
+        def wait_up(_timeout):
+            with self.assertRaisesRegex(SystemExit, "reboot check is pending"):
+                self.arm("--if-idle")
+            return False
+
+        with mock.patch.object(hur, "boot_id", return_value="new"), \
+                mock.patch.object(hur, "wait_up", side_effect=wait_up), \
+                mock.patch.object(hur, "write_result") as write_result:
+            self.assertEqual(hur.cmd_post_boot(None), 1)
+        write_result.assert_called_once()
+        self.assertIn("HA not RUNNING", write_result.call_args.args[1]["failures"][0])
+        self.assertFalse(hur.PENDING.exists())
+        self.arm("--if-idle")
+        self.assertTrue(hur.ARMED.exists())
+
+    def test_manual_arm_can_still_replace_batch(self):
+        hur.ARMED.write_text('{"note": "existing"}\n')
+        self.arm()
+        self.assertEqual(json.loads(hur.ARMED.read_text())["note"], "new")
+
+    def test_manual_arm_still_refuses_staged_marketplace_batch(self):
+        original = '{"marketplace": []}\n'
+        hur.ARMED.write_text(original)
+        with self.assertRaisesRegex(SystemExit, "staged Marketplace batch"):
+            self.arm()
+        self.assertEqual(hur.ARMED.read_text(), original)
+
+
 class AppDaemonReconnect(unittest.TestCase):
     START = dt.datetime(2026, 11, 25, 12, 29, tzinfo=hur.CPH)
 
@@ -329,6 +443,30 @@ class Marketplace(unittest.TestCase):
         snapshot["repositories"][0]["available_version"] = "1.4.0"
         snapshot["updates"][self.ENTITY]["attributes"]["latest_version"] = "1.4.0"
         self.assertIn("requires review", hur.marketplace_plan(snapshot, {})[0]["decision"])
+
+    def test_reviewed_transition_is_exact_and_preserves_skip(self):
+        snapshot = self.snapshot()
+        snapshot["repositories"][0].update(
+            full_name="ha-parcel-integrations/ha-amazon",
+            installed_version="1.3.1",
+            available_version="1.4.0",
+        )
+        attrs = snapshot["updates"][self.ENTITY]["attributes"]
+        attrs.update(installed_version="1.3.1", latest_version="1.4.0")
+        self.assertIn("eligible", hur.marketplace_plan(snapshot, {})[0]["decision"])
+        attrs["skipped_version"] = "1.4.0"
+        self.assertIn("skipped", hur.marketplace_plan(snapshot, {})[0]["decision"])
+        del attrs["skipped_version"]
+        snapshot["repositories"][0]["available_version"] = "1.5.0"
+        attrs["latest_version"] = "1.5.0"
+        self.assertIn("requires review", hur.marketplace_plan(snapshot, {})[0]["decision"])
+
+    def test_pending_boot_defers_marketplace_installation(self):
+        with mock.patch.object(hur, "PENDING", self.root / "pending-boot.json"):
+            hur.PENDING.touch()
+            with mock.patch.object(hur, "prepare_marketplace") as prepare:
+                self.assertEqual(hur.cmd_run(argparse.Namespace(dry=False, marketplace=True)), 0)
+                prepare.assert_not_called()
 
     def test_closed_window_never_discovers_or_installs_updates(self):
         self.gates.return_value = (False, ["someone home"])
