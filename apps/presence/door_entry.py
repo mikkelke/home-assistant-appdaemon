@@ -15,7 +15,10 @@ unknown, unavailable or missing.
 
 ENTERED. A resident came in when they were away at T - pre_s and their phone is heard inside the
 window. Away means their wifi tracker was not home then, or their phone had been unheard for the
-whole away_s before then (that covers a quick return the wifi tracker has not noticed yet).
+whole away_s before then (that covers a quick return the wifi tracker has not noticed yet). A
+resident who came in less than again_s ago is already home, though, even if they stepped out:
+soon after an arrival the window still starts before it, or the wifi tracker still says away,
+and either would count that arrival again.
 
 LEFT. A resident who did not come in went out when their phone was heard in a room of the flat
 (any area but landing_area) between T - pre_s and T, and is heard in landing_area between T and
@@ -24,9 +27,10 @@ to drop out of range.
 
 The state is entered when anyone came in, else left when anyone went out, else unknown: the door
 opened and no resident's phone explains it (a guest, a cleaner, a resident without their phone,
-or a phone that is not tracked over Bluetooth). Each opening is judged on its own; a second opening
-before the first is judged simply publishes after it. Every judgement also appends one JSON line
-to log_file with each resident's evidence, for checking the rule against what really happened.
+a phone that is not tracked over Bluetooth, or a resident who is already home). Apart from each
+resident's last arrival, openings are judged on their own; a second opening before the first is
+judged simply publishes after it. Every judgement also appends one JSON line to log_file with
+each resident's evidence, for checking the rule against what really happened.
 """
 
 from __future__ import annotations
@@ -128,12 +132,14 @@ class DoorEntry(hass.Hass):
         self.pre_s = float(a.get("pre_s", 120))
         self.post_s = float(a.get("post_s", 30))
         self.away_s = float(a.get("away_s", 300))
+        self.again_s = float(a.get("again_s", 150))
         self.keep_s = self.pre_s + self.post_s + self.away_s + 60
         self.log_file = Path(a.get("log_file") or Path(__file__).resolve().parent / "door_entry_log.jsonl")
         self.residents = [(r["name"], r["area_sensor"], r["tracker"]) for r in a["residents"]]
-        if self.pre_s < 0 or self.post_s <= 0 or self.away_s < 0:
-            raise ValueError("DoorEntry: pre_s and away_s must not be negative and post_s must be positive")
+        if self.pre_s < 0 or self.post_s <= 0 or self.away_s < 0 or self.again_s < 0:
+            raise ValueError("DoorEntry: pre_s, away_s and again_s must not be negative and post_s must be positive")
         self._tz = self.get_now().tzinfo
+        self._entered_at = {}
         self._history = {}
         for name, area, tracker in self.residents:
             for entity in (area, tracker):
@@ -178,6 +184,9 @@ class DoorEntry(hass.Hass):
             verdict, evidence[name] = judge(snapshot[area], snapshot[tracker], t_open, self.pre_s, self.post_s,
                                             self.away_s, self.landing)
             if verdict == "entered":
+                if t_open - self._entered_at.get(name, float("-inf")) < self.again_s:
+                    continue
+                self._entered_at[name] = t_open
                 entered.append(name)
             elif verdict == "left":
                 left.append(name)

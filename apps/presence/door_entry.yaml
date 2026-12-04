@@ -26,4 +26,5 @@ DoorEntry:
   pre_s: 120
   post_s: 45
   away_s: 300
+  again_s: 150
   # Defaults to door_entry_log.jsonl beside the module (*_log.jsonl is gitignored).

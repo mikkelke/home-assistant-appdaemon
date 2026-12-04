@@ -125,7 +125,7 @@ def iso(seconds):
 def make_app(states=None, changed=-3600, published=False):
     app = de.DoorEntry.__new__(de.DoorEntry)
     app.args = {"entity": ENTITY, "door": DOOR, "landing_area": L, "landing_online": ONLINE,
-                "log_file": os.path.join(_DIR.name, f"log_{id(app)}.jsonl"),
+                "log_file": os.path.join(tempfile.mkdtemp(dir=_DIR.name), "log.jsonl"),
                 "residents": [{"name": "Mikkel", "area_sensor": MIKKEL_AREA, "tracker": MIKKEL_WIFI},
                               {"name": "Claudia", "area_sensor": CLAUDIA_AREA, "tracker": CLAUDIA_WIFI}]}
     app.states = {MIKKEL_AREA: "unknown", MIKKEL_WIFI: "not_home", CLAUDIA_AREA: "Bedroom",
@@ -226,6 +226,56 @@ class App(unittest.TestCase):
         run_timers(app, 90)
         self.assertEqual(app.published[-1][1:2], ("left",))
 
+    def test_the_door_opened_again_soon_after_an_arrival_is_not_a_second_arrival(self):
+        app = make_app()
+        at(app, 40, MIKKEL_AREA, L)
+        at(app, 60, DOOR, "on")
+        at(app, 70, MIKKEL_AREA, "Hallway")
+        at(app, 140, DOOR, "on")
+        run_timers(app, 200)
+        self.assertEqual([state for _, state, _ in app.published], ["none", "entered", "unknown"])
+        attributes = app.published[-1][2]
+        self.assertEqual((attributes["entered"], attributes["left"]), ([], []))
+
+    def test_the_door_opened_again_once_again_s_has_passed_is_an_arrival(self):
+        app = make_app()
+        at(app, 40, MIKKEL_AREA, L)
+        at(app, 60, DOOR, "on")
+        at(app, 70, MIKKEL_AREA, "Hallway")
+        at(app, 210, DOOR, "on")
+        run_timers(app, 300)
+        self.assertEqual([state for _, state, _ in app.published], ["none", "entered", "entered"])
+
+    def test_someone_else_arriving_does_not_name_the_one_already_home_again(self):
+        app = make_app(states={CLAUDIA_AREA: "unknown", CLAUDIA_WIFI: "not_home"})
+        at(app, 5, ONLINE, "1.2")
+        at(app, 40, MIKKEL_AREA, L)
+        at(app, 60, DOOR, "on")
+        at(app, 70, MIKKEL_AREA, "Hallway")
+        at(app, 130, CLAUDIA_AREA, L)
+        at(app, 140, DOOR, "on")
+        at(app, 150, CLAUDIA_AREA, "Kitchen")
+        run_timers(app, 200)
+        self.assertEqual([state for _, state, _ in app.published], ["none", "entered", "entered"])
+        attributes = app.published[-1][2]
+        self.assertEqual((attributes["entered"], attributes["left"]), (["Claudia"], []))
+        self.assertEqual(attributes["reason"], "Claudia came in (phone first heard 10 s before the door opened).")
+
+    def test_stepping_out_and_back_soon_after_coming_in_is_one_arrival(self):
+        app = make_app()
+        at(app, 40, MIKKEL_AREA, L)
+        at(app, 60, DOOR, "on")
+        at(app, 70, MIKKEL_AREA, "Hallway")
+        at(app, 120, DOOR, "on")
+        at(app, 125, MIKKEL_AREA, L)
+        at(app, 130, MIKKEL_AREA, "unknown")
+        at(app, 190, MIKKEL_AREA, L)
+        at(app, 195, DOOR, "on")
+        at(app, 205, MIKKEL_AREA, "Hallway")
+        run_timers(app, 300)
+        self.assertEqual([(state, attributes["entered"], attributes["left"]) for _, state, attributes in app.published],
+                         [("none", [], []), ("entered", ["Mikkel"], []), ("unknown", [], []), ("unknown", [], [])])
+
     def test_no_phone_explains_it_and_a_dark_landing_is_said(self):
         app = make_app()
         at(app, 60, DOOR, "on")
@@ -245,7 +295,7 @@ class App(unittest.TestCase):
         self.assertEqual(de.state_at(history, T0 + 1990), "199")
 
     def test_bad_windows_fail_at_start(self):
-        for key, value in (("post_s", 0), ("pre_s", -1), ("away_s", -1)):
+        for key, value in (("post_s", 0), ("pre_s", -1), ("away_s", -1), ("again_s", -1)):
             with self.subTest(key=key):
                 app = de.DoorEntry.__new__(de.DoorEntry)
                 app.args = {"door": DOOR, "landing_area": L, "residents": [], key: value}
