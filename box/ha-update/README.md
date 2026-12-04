@@ -144,9 +144,10 @@ systemctl --user start rooftop-maintenance-review.service
 ## Kitchen tablet updates
 
 AppDaemon requests stable Kiosk Satellite updates on the kitchen OPPO Pad once Family
-Room has been vacant for five minutes. It waits for the kiosk to reconnect and runs
-only when the app is in the foreground, hold mode is off and Assist is idle. Each
-release gets at most two automatic attempts, spaced at least six hours apart.
+Room has been vacant for five minutes. It waits for the kiosk to reconnect, hold
+mode to turn off and Assist to be idle. The app must be in the foreground, or the
+screen must be off with Android reporting an unknown foreground app. Each release
+gets at most two automatic attempts, spaced at least six hours apart.
 AppDaemon checks the installed version after 15 minutes and logs if the result
 is still unverified. For a release that stays pending, check the helper and tablet
 before retrying from Home Assistant.
