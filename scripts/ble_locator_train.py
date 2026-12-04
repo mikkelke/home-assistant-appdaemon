@@ -166,8 +166,8 @@ def fit(samples, c=CONSTANTS):
 
 # ---------- reading the recorder and the registries ----------
 
-def read_storage(name):
-    with open(STORAGE + name, encoding="utf-8") as f:
+def read_storage(name, directory=STORAGE):
+    with open(directory + name, encoding="utf-8") as f:
         return json.load(f)["data"]
 
 
@@ -224,11 +224,11 @@ def history(db, entity_ids, start, end):
     return out
 
 
-def read_scanners():
-    """(area names by id, the scanner table) out of HA's registries."""
-    areas = {a["id"]: a["name"] for a in read_storage("core.area_registry")["areas"]}
-    return areas, scanner_table(read_storage("core.entity_registry")["entities"],
-                                read_storage("core.device_registry")["devices"], areas)
+def read_scanners(directory=STORAGE):
+    """(area names by id, the scanner table) out of HA's registries in `directory`."""
+    areas = {a["id"]: a["name"] for a in read_storage("core.area_registry", directory)["areas"]}
+    return areas, scanner_table(read_storage("core.entity_registry", directory)["entities"],
+                                read_storage("core.device_registry", directory)["devices"], areas)
 
 
 def distance_series(rows, table, offset_history=OFFSET_HISTORY, c=CONSTANTS):
