@@ -92,3 +92,22 @@ class RegistryInventory(unittest.TestCase):
             result = registry.home_assistant_stable()
         self.assertEqual(result["version"], "2026.12.0")
         self.assertEqual(result["image"], "ghcr.io/home-assistant/home-assistant:2026.12.0")
+
+    def test_published_releases_uses_only_known_sources_and_deduplicates_repositories(self):
+        rows = [{"image": "traefik:v3.7"}, {"image": "docker.io/library/traefik:v3.7"},
+                {"image": "ghcr.io/duartesantos8/opengym-api:1.4.5"},
+                {"image": "ghcr.io/duartesantos8/opengym-web:1.4.5"},
+                {"image": "unmapped-project:1.0"}]
+        with mock.patch.object(registry, "github_release", side_effect=lambda repo: {"repo": repo}) as release:
+            result = registry.published_releases(rows)
+        self.assertEqual(result["traefik"], {"repo": "traefik/traefik"})
+        self.assertEqual(result["ghcr.io/duartesantos8/opengym-api"], result["ghcr.io/duartesantos8/opengym-web"])
+        self.assertNotIn("unmapped-project", result)
+        self.assertCountEqual(release.call_args_list, [mock.call("traefik/traefik"), mock.call("duartesantos8/opengym")])
+
+    def test_github_release_rejects_prerelease(self):
+        response = io.BytesIO(b'{"draft": false, "prerelease": true, "tag_name": "v3.8.0-rc3"}')
+        with mock.patch.object(registry.urllib.request, "urlopen", return_value=response):
+            result = registry.github_release("traefik/traefik")
+        self.assertEqual(result["status"], "unavailable")
+        self.assertNotIn("tag", result)

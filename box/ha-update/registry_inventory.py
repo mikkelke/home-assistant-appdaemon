@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Compare running Docker image IDs with the manifests behind configured references."""
+"""Compare running Docker image IDs with the manifests behind configured references.
+
+Stdin is a JSON array with image and image_id fields for each container. Rows may
+declare a local-only image or override the default architecture and OS. Available
+means the registry offers a different image, without implying version order.
+"""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -9,6 +14,7 @@ import platform
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 
 
@@ -16,6 +22,26 @@ WORKERS = 4
 REGISTRY_TIMEOUT = 12
 CORE_FEED = "https://version.home-assistant.io/stable.json"
 CORE_IMAGE = "ghcr.io/home-assistant/home-assistant"
+USER_AGENT = "rooftop-maintenance-inventory/1.0"
+# An upstream release is separate evidence from the configured registry manifest.
+RELEASE_REPOS = {
+    "acockburn/appdaemon": "AppDaemon/appdaemon",
+    "ghcr.io/duartesantos8/opengym-api": "duartesantos8/opengym",
+    "ghcr.io/duartesantos8/opengym-mcp": "duartesantos8/opengym",
+    "ghcr.io/duartesantos8/opengym-web": "duartesantos8/opengym",
+    "ghcr.io/esphome/esphome": "esphome/esphome",
+    "ghcr.io/homeassistant-ai/ha-mcp": "homeassistant-ai/ha-mcp",
+    "ghcr.io/midasvo/podimo-rs": "midasvo/podimo-rs",
+    "ghcr.io/music-assistant/server": "music-assistant/server",
+    "henrygd/beszel-agent": "henrygd/beszel",
+    "koenkk/zigbee2mqtt": "Koenkk/zigbee2mqtt",
+    "louislam/uptime-kuma": "louislam/uptime-kuma",
+    "lscr.io/linuxserver/faster-whisper": "linuxserver/docker-faster-whisper",
+    "lscr.io/linuxserver/piper": "linuxserver/docker-piper",
+    "openziti/ziti-router": "openziti/ziti",
+    "traefik": "traefik/traefik",
+    "zwavejs/zwave-js-ui": "zwave-js/zwave-js-ui",
+}
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 IMAGE_REF = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._:/@-]{0,254}")
 ARCHITECTURE_ALIASES = {"x86_64": "amd64", "x86-64": "amd64", "aarch64": "arm64", "i386": "386", "i686": "386"}
@@ -152,7 +178,7 @@ def inventory(rows, os_name, architecture):
 
 def home_assistant_stable():
     try:
-        request = urllib.request.Request(CORE_FEED, headers={"User-Agent": "rooftop-maintenance-inventory/1.0"})
+        request = urllib.request.Request(CORE_FEED, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(request, timeout=REGISTRY_TIMEOUT) as response:
             document = json_object(response.read(32_768))
         version = document["homeassistant"]["default"]
@@ -164,11 +190,42 @@ def home_assistant_stable():
     return {"status": "verified", "source": CORE_FEED, "version": version, "image": f"{CORE_IMAGE}:{version}"}
 
 
+def github_release(repo):
+    source = f"https://api.github.com/repos/{repo}/releases/latest"
+    request = urllib.request.Request(source, headers={"User-Agent": USER_AGENT,
+                                                      "Accept": "application/vnd.github+json"})
+    try:
+        with urllib.request.urlopen(request, timeout=REGISTRY_TIMEOUT) as response:
+            release = json_object(response.read(1_048_576))
+        tag = release.get("tag_name")
+        if (release.get("draft") is not False or release.get("prerelease") is not False or
+                not isinstance(tag, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}", tag)):
+            raise RegistryError("upstream did not return a confirmed stable release")
+        return {"source": source, "status": "verified", "tag": tag,
+                "release_url": f"https://github.com/{repo}/releases/tag/{tag}"}
+    except urllib.error.HTTPError as e:
+        error = "no latest stable release was published" if e.code == 404 else f"GitHub API HTTP {e.code}"
+    except (OSError, RegistryError) as e:
+        error = str(e) if isinstance(e, RegistryError) else "unable to read the upstream release"
+    return {"source": source, "status": "unavailable", "error": error}
+
+
+def published_releases(rows):
+    repositories = {repository(row["image"]).removeprefix("docker.io/").removeprefix("library/")
+                    for row in rows if row.get("image") and row.get("local_only") is not True}
+    mapped = {name: RELEASE_REPOS[name] for name in sorted(repositories & RELEASE_REPOS.keys())}
+    upstream = sorted(set(mapped.values()))
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        releases = dict(zip(upstream, pool.map(github_release, upstream)))
+    return {image: releases[repo] for image, repo in mapped.items()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--os", default=platform.system().lower())
     parser.add_argument("--arch", default=platform.machine())
     parser.add_argument("--home-assistant", action="store_true", help="include the official latest stable Core release")
+    parser.add_argument("--releases", action="store_true", help="include stable releases from known upstream repositories")
     args = parser.parse_args()
     rows = json.load(sys.stdin)
     if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
@@ -176,6 +233,8 @@ def main():
     result = {"containers": inventory(rows, args.os, args.arch)}
     if args.home_assistant:
         result["home_assistant"] = home_assistant_stable()
+    if args.releases:
+        result["container_releases"] = published_releases(rows)
     print(json.dumps(result, indent=2))
 
 
