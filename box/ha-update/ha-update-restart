@@ -970,7 +970,6 @@ def cmd_post_boot(_args):
     pending = json.loads(PENDING.read_text())
     if pending["boot_id"] == boot_id():
         return 0
-    PENDING.rename(STATE / f"pending-boot-{pending['stamp']}.json")
     result = pending["result"]
     booted_at = now()
     result["booted_at"] = booted_at.isoformat(timespec="seconds")
@@ -992,6 +991,7 @@ def cmd_post_boot(_args):
         result.update(ok=False, failures=result.get("failures", []) + [f"{type(e).__name__}: {e}"[:400]])
     result["finished"] = now().isoformat(timespec="seconds")
     print("ok" if result["ok"] else "FAILED", write_result(pending["stamp"], result))
+    PENDING.rename(STATE / f"pending-boot-{pending['stamp']}.json")
     return 0 if result["ok"] else 1
 
 
@@ -1009,8 +1009,13 @@ def cmd_arm(args):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit("maintenance already running")
-        if ARMED.exists() and "marketplace" in json.loads(ARMED.read_text()):
-            sys.exit("a staged Marketplace batch must finish before arming another run")
+        if ARMED.exists():
+            if args.if_idle:
+                sys.exit("a maintenance batch is already armed")
+            if "marketplace" in json.loads(ARMED.read_text()):
+                sys.exit("a staged Marketplace batch must finish before arming another run")
+        if args.if_idle and PENDING.exists():
+            sys.exit("a host reboot check is pending")
         write_json_atomic(ARMED, armed)
         print(ARMED.read_text(), end="")
 
@@ -1033,6 +1038,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
     a = sub.add_parser("arm")
+    a.add_argument("--if-idle", action="store_true", help="refuse if a batch is armed or a host reboot check is pending")
     a.add_argument("--touched", default="", help="comma-separated integration domains")
     a.add_argument("--core", help="HA version the recreate must bring up")
     a.add_argument("--rollback-image", help="local tag of the image running now, e.g. ha-rollback:2026.11.1")

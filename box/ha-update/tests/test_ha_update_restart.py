@@ -228,6 +228,68 @@ class HostRound(unittest.TestCase):
                          ["c exited", "d unhealthy", "f missing"])
 
 
+class ArmBatch(unittest.TestCase):
+    def setUp(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.multiple(
+            hur, STATE=state, ARMED=state / "armed.json", LOCK=state / "lock",
+            PENDING=state / "pending-boot.json",
+        ))
+        self.enterContext(mock.patch.object(hur.os, "geteuid", return_value=0))
+        self.enterContext(mock.patch("builtins.print"))
+
+    def arm(self, *flags):
+        with mock.patch.object(hur.sys, "argv", ["ha-update-restart", "arm", "--note", "new", *flags]):
+            hur.main()
+
+    def test_idle_arms_new_batch(self):
+        self.arm("--if-idle")
+        self.assertEqual(json.loads(hur.ARMED.read_text())["note"], "new")
+
+    def test_idle_guard_preserves_existing_batch(self):
+        original = '{"note": "existing"}\n'
+        hur.ARMED.write_text(original)
+        with self.assertRaisesRegex(SystemExit, "already armed"):
+            self.arm("--if-idle")
+        self.assertEqual(hur.ARMED.read_text(), original)
+
+    def test_idle_guard_refuses_pending_host_reboot_check(self):
+        hur.PENDING.write_text('{"stamp": "previous"}\n')
+        with self.assertRaisesRegex(SystemExit, "reboot check is pending"):
+            self.arm("--if-idle")
+        self.assertFalse(hur.ARMED.exists())
+
+    def test_idle_guard_refuses_while_post_boot_checks_are_running(self):
+        hur.PENDING.write_text('{"stamp": "previous", "boot_id": "old", "result": {}}\n')
+
+        def wait_up(_timeout):
+            with self.assertRaisesRegex(SystemExit, "reboot check is pending"):
+                self.arm("--if-idle")
+            return False
+
+        with mock.patch.object(hur, "boot_id", return_value="new"), \
+                mock.patch.object(hur, "wait_up", side_effect=wait_up), \
+                mock.patch.object(hur, "write_result") as write_result:
+            self.assertEqual(hur.cmd_post_boot(None), 1)
+        write_result.assert_called_once()
+        self.assertIn("HA not RUNNING", write_result.call_args.args[1]["failures"][0])
+        self.assertFalse(hur.PENDING.exists())
+        self.arm("--if-idle")
+        self.assertTrue(hur.ARMED.exists())
+
+    def test_manual_arm_can_still_replace_batch(self):
+        hur.ARMED.write_text('{"note": "existing"}\n')
+        self.arm()
+        self.assertEqual(json.loads(hur.ARMED.read_text())["note"], "new")
+
+    def test_manual_arm_still_refuses_staged_marketplace_batch(self):
+        original = '{"marketplace": []}\n'
+        hur.ARMED.write_text(original)
+        with self.assertRaisesRegex(SystemExit, "staged Marketplace batch"):
+            self.arm()
+        self.assertEqual(hur.ARMED.read_text(), original)
+
+
 class AppDaemonReconnect(unittest.TestCase):
     START = dt.datetime(2026, 11, 25, 12, 29, tzinfo=hur.CPH)
 
