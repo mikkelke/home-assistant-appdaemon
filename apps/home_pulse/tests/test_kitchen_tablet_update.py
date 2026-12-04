@@ -21,6 +21,7 @@ NOW = datetime(2026, 12, 4, 17, tzinfo=timezone.utc)
 UPDATE = "update.kitchen_tablet_update"
 PRESENCE = "binary_sensor.family_room_presence"
 FOREGROUND = "sensor.kitchen_tablet_foreground_app"
+SCREEN = "light.kitchen_tablet_screen"
 PACKAGE = "me.jxl.kiosk_satellite"
 HOLD = "switch.kitchen_tablet_hold_mode"
 ASSIST = "assist_satellite.kitchen_tablet_assist_satellite"
@@ -43,6 +44,7 @@ class KitchenTabletUpdateTest(unittest.TestCase):
             UPDATE: self.update,
             PRESENCE: {"state": "off", "last_changed": (NOW - timedelta(minutes=6)).isoformat()},
             FOREGROUND: PACKAGE,
+            SCREEN: "on",
             HOLD: "off",
             ASSIST: "idle",
         }
@@ -54,6 +56,7 @@ class KitchenTabletUpdateTest(unittest.TestCase):
             "update_entity": UPDATE,
             "room_presence": PRESENCE,
             "foreground_app": FOREGROUND,
+            "screen": SCREEN,
             "package": PACKAGE,
             "hold_mode": HOLD,
             "assist_satellite": ASSIST,
@@ -137,6 +140,23 @@ class KitchenTabletUpdateTest(unittest.TestCase):
         self.states[ASSIST] = "idle"
         self.app._check({})
         self.app.call_service.assert_called_once()
+
+    def test_allows_unknown_foreground_only_with_screen_off(self):
+        for foreground, screen in (
+            ("unknown", "on"),
+            ("unknown", "unavailable"),
+            ("unavailable", "off"),
+            ("com.plexapp.android", "off"),
+            (None, "off"),
+        ):
+            with self.subTest(foreground=foreground, screen=screen):
+                self.states.update({FOREGROUND: foreground, SCREEN: screen})
+                self.app._check({})
+        self.app.call_service.assert_not_called()
+
+        self.states.update({FOREGROUND: "unknown", SCREEN: "off"})
+        self.app._check({})
+        self.app.call_service.assert_called_once_with("update/install", entity_id=UPDATE)
 
     def test_waits_when_attempt_cannot_be_recorded(self):
         self.app.state_file = self.state_file.parent / "missing-dir" / "attempts.json"

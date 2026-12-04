@@ -27,6 +27,7 @@ class KitchenTabletUpdate(hass.Hass):
         self.update_entity = self.args["update_entity"]
         self.room_presence = self.args["room_presence"]
         self.foreground_app = self.args["foreground_app"]
+        self.screen = self.args["screen"]
         self.package = self.args["package"]
         self.hold_mode = self.args["hold_mode"]
         self.assist_satellite = self.args["assist_satellite"]
@@ -79,9 +80,15 @@ class KitchenTabletUpdate(hass.Hass):
         if available_since is None or now - available_since < KIOSK_SETTLE:
             return
 
+        foreground = self.get_state(self.foreground_app)
+        # Android reports an unknown foreground app when the panel powers off.
+        if foreground != self.package and not (
+            foreground == "unknown" and self.get_state(self.screen) == "off"
+        ):
+            return
+
         if (
-            self.get_state(self.foreground_app) != self.package
-            or self.get_state(self.hold_mode) != "off"
+            self.get_state(self.hold_mode) != "off"
             or self.get_state(self.assist_satellite) != "idle"
         ):
             return
