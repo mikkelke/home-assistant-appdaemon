@@ -42,6 +42,58 @@ def incoming(*parcels):
     return {"attributes": {"parcels": list(parcels)}}
 
 
+class MaintenanceInventory(unittest.TestCase):
+    def test_running_image_and_compose_image_are_reported_separately(self):
+        image_id = "sha256:local"
+        running = json.dumps([
+            "/homeassistant", image_id, "ha:2026.11", "home", "ha",
+            "/data/compose home", "/data/compose home/compose.yaml",
+        ])
+        compose = json.dumps({"services": {"ha": {"image": "ha:2026.12", "environment": {"TOKEN": "secret"}}}})
+        result = lambda stdout: subprocess.CompletedProcess([], 0, stdout, "")
+        errors = {}
+        with mock.patch.object(hur, "sh", side_effect=list(map(result, [
+            "container-id", running, json.dumps(["ha@sha256:registry"]), compose,
+        ]))) as shell:
+            rows = hur.inventory_containers(errors)
+
+        self.assertEqual(errors, {})
+        self.assertEqual(rows, [{
+            "name": "homeassistant", "project": "home", "service": "ha", "running_ref": "ha:2026.11",
+            "configured_ref": "ha:2026.12", "image_id": image_id, "repo_digests": ["ha@sha256:registry"],
+        }])
+        self.assertIn("/data/compose home/compose.yaml", shell.call_args.args)
+
+    def test_unavailable_registry_does_not_hide_reported_update(self):
+        snapshot = {
+            "core": {"version": "2026.11.3"},
+            "updates": {"update.integration": {"state": "on", "attributes": {"latest_version": "1.1.0"}}},
+            "marketplace": None,
+        }
+        errors = {}
+        with mock.patch.object(hur, "probe", return_value=snapshot):
+            report = hur.inventory_home_assistant(errors)
+
+        self.assertIn("home_assistant.marketplace", errors)
+        self.assertIsNone(report["marketplace_plan"])
+        self.assertEqual(report["updates"][0]["target"], "1.1.0")
+
+    def test_assist_compatibility_returns_only_the_version_guard(self):
+        source = Path("custom_components/assist_auto_language/__init__.py")
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory)
+            (config / source).parent.mkdir(parents=True)
+            (config / source).write_text('SUPPORTED_VERSION = "2026.11.3"\nPRIVATE_LINE = "secret"\n')
+            errors = {}
+            with mock.patch.object(hur, "HA_CONFIG", config):
+                compatibility = hur.inventory_core_compatibility(errors)
+
+        self.assertEqual(errors, {})
+        self.assertEqual(compatibility, [
+            {"domain": "assist_auto_language", "source": str(source), "supported_core": "2026.11.3"},
+        ])
+
+
 class EmptyGate(unittest.TestCase):
     def test_empty_long_enough(self):
         self.assertTrue(hur.empty_gate(HOME, AT)[0])

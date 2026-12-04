@@ -54,9 +54,12 @@ sudo ha-update-restart arm --touched gls,parcel_aggregator --note "GLS 2.0.1, Pa
 sudo ha-update-restart arm --touched gls --core 2026.11.3 --rollback-image ha-rollback:2026.11.1
 sudo ha-update-restart run --dry   # gates and every check against the running HA, changes nothing; works unarmed
 sudo ha-update-restart status
+sudo ha-update-restart inventory  # local maintenance inventory as JSON
 ```
 
 `--touched` takes integration domains (the `custom_components/<domain>` folder name). Arming again replaces the armed batch. To disarm, `sudo rm /data/ha-update/armed.json`.
+
+The inventory includes Home Assistant update entities and Marketplace decisions, running containers and their current Compose image references, Ubuntu package candidates and holds, and the armed batch. It reads local package and image metadata, so it leaves latest upstream Core and registry versions to a separate check. Any unreadable source appears under `errors` and makes the command exit nonzero. The inventory never arms maintenance or refreshes package metadata.
 
 Before a dry run on staged but not yet loaded HACS updates, expect the repairs check to fail on their `restart_required` issues; that is the check working.
 
