@@ -1,0 +1,13 @@
+{
+  "from": {
+    "version": "2026.11.3",
+    "ref": "ghcr.io/home-assistant/home-assistant:2026.11",
+    "id": "sha256:313029fcb3acece69f9f3294eb1344c8e1ade8ab93d3b42b03e368994da1b587"
+  },
+  "to": {
+    "version": "2026.12.0",
+    "ref": "ghcr.io/home-assistant/home-assistant@sha256:6bdeff76dcd53d628418b33bc58864c21cf908bedafdec045de0e9802fd431d1",
+    "id": "sha256:3b71b71b1aeb07be40e0daf8590ee592f4d29220ffcefa82d026f603c5ea1694"
+  },
+  "recorder_schema": 53
+}

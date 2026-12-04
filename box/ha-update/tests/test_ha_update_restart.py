@@ -342,6 +342,127 @@ class ArmBatch(unittest.TestCase):
         self.assertEqual(hur.ARMED.read_text(), original)
 
 
+class CoreRollout(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        state = root / "state"
+        state.mkdir()
+        config = root / "config"
+        assist = config / "custom_components/assist_auto_language/__init__.py"
+        assist.parent.mkdir(parents=True)
+        assist.write_text('SUPPORTED_VERSIONS = ("2026.11.3", "2026.12.0")\n')
+        self.plan = json.loads((Path(__file__).parents[1] / "rooftop-core-rollout.json").read_text())
+        self.original = f"services:\n  homeassistant:\n    image: {self.plan['from']['ref']}\n".encode()
+        self.candidate = self.original.replace(self.plan["from"]["ref"].encode(), self.plan["to"]["ref"].encode())
+        self.enterContext(mock.patch.multiple(
+            hur, STATE=state, ARMED=state / "armed.json", CORE_ROLLOUT=state / "core-plan.json",
+            CORE_PREFLIGHT=state / "core-preflight.json", CORE_RECOVERY=state / "core-recovery.json",
+            HA_CONFIG=config, COMPOSE=root / "compose.yaml", COMPOSE_DIR=root,
+        ))
+        hur.CORE_ROLLOUT.write_text(json.dumps(self.plan))
+        hur.COMPOSE.write_bytes(self.original)
+        archive = state / "backup"
+        archive.mkdir()
+        recorder = archive / "home-assistant_v2.db"
+        with hur.closing(hur.sqlite3.connect(recorder)) as db:
+            db.execute("CREATE TABLE schema_changes (schema_version INTEGER)")
+            db.execute("INSERT INTO schema_changes VALUES (53)")
+            db.commit()
+        shutil.copyfile(recorder, config / recorder.name)
+        verified = archive / "verified.json"
+        verified.write_text(json.dumps({"file": str(recorder), "bytes": recorder.stat().st_size,
+                                         "schema": 53, "quick_check": "ok"}))
+        hur.CORE_PREFLIGHT.write_text(json.dumps({
+            "result": "valid", "candidate_image_id": self.plan["to"]["id"],
+            "compose_sha256": hur.hashlib.sha256(self.original).hexdigest(),
+            "assist_sha256": hur.hashlib.sha256(assist.read_bytes()).hexdigest(),
+            "recorder_receipt": str(verified),
+        }))
+
+    def test_preflight_binds_receipt_to_current_compose_and_immutable_image(self):
+        source = self.plan["from"]
+        refs = {image["ref"]: image["id"] for image in self.plan.values() if isinstance(image, dict)}
+        with mock.patch.object(hur, "container_image", return_value=[source["ref"], source["id"]]), \
+                mock.patch.object(hur, "probe", return_value={"core": {"version": source["version"]}}), \
+                mock.patch.object(hur, "sh", side_effect=lambda *cmd: mock.Mock(stdout=refs[cmd[-1]])):
+            self.assertEqual(hur.core_rollout_preflight(self.plan), self.original)
+            hur.COMPOSE.write_bytes(self.original + b"# changed\n")
+            with self.assertRaisesRegex(ValueError, "receipt does not match"):
+                hur.core_rollout_preflight(self.plan)
+
+    def test_core_compose_candidate_refuses_other_service_image_changes(self):
+        with mock.patch.object(hur, "compose_images", side_effect=[
+            {"homeassistant": self.plan["from"]["ref"], "mqtt": "before"},
+            {"homeassistant": self.plan["to"]["ref"], "mqtt": "after"},
+        ]):
+            with self.assertRaisesRegex(ValueError, "another Compose service"):
+                hur.core_compose_candidate(self.plan, self.original)
+
+    def test_closed_window_after_preflight_does_not_consume_or_switch_core_batch(self):
+        hur.ARMED.write_text(json.dumps({"core_rollout": self.plan}))
+        backup = hur.STATE / "old-compose.yaml"
+        backup.write_bytes(self.original)
+        result = {"steps": []}
+        with mock.patch.object(hur, "core_rollout_preflight", return_value=self.original), \
+                mock.patch.object(hur, "core_compose_candidate", return_value=self.candidate), \
+                mock.patch.object(hur, "backup", return_value=(str(backup), "storage")), \
+                mock.patch.object(hur, "gates", return_value=(False, ["occupancy changed"])):
+            hur.restart_core_rollout(argparse.Namespace(dry=False), {"core_rollout": self.plan}, result, "closed", set())
+        self.assertIn("window changed", result["deferred"])
+        self.assertTrue(hur.ARMED.exists())
+        self.assertFalse(hur.CORE_RECOVERY.exists())
+        self.assertEqual(hur.COMPOSE.read_bytes(), self.original)
+
+    def test_rollout_starts_exact_image_and_records_success_after_checks(self):
+        hur.ARMED.write_text(json.dumps({"core_rollout": self.plan}))
+        backup = hur.STATE / "old-compose.yaml"
+        backup.write_bytes(self.original)
+        result = {"steps": []}
+        target = self.plan["to"]
+        with mock.patch.object(hur, "core_rollout_preflight", return_value=self.original), \
+                mock.patch.object(hur, "core_compose_candidate", return_value=self.candidate), \
+                mock.patch.object(hur, "backup", return_value=(str(backup), "storage")), \
+                mock.patch.object(hur, "gates", return_value=(True, ["open"])), \
+                mock.patch.object(hur, "sh") as run, mock.patch.object(hur, "settle"), \
+                mock.patch.object(hur, "wait_up", return_value=True), \
+                mock.patch.object(hur, "container_image", return_value=[target["ref"], target["id"]]), \
+                mock.patch.object(hur, "verify", return_value={"ok": True, "failures": []}), \
+                mock.patch.object(hur, "probe", return_value={"components": ["assist_auto_language"]}), \
+                mock.patch.object(hur, "ha_errors", return_value=[]):
+            hur.restart_core_rollout(argparse.Namespace(dry=False), {"core_rollout": self.plan}, result, "open", set())
+        run.assert_any_call("docker", "compose", "-f", str(hur.COMPOSE), "up", "-d", "--no-deps", "--pull", "never",
+                            "homeassistant")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["image_after"], target["id"])
+        self.assertEqual(hur.COMPOSE.read_bytes(), self.candidate)
+        self.assertFalse(hur.CORE_RECOVERY.exists())
+        self.assertFalse(hur.ARMED.exists())
+
+    def test_recovery_restores_old_compose_and_storage_before_booting_old_image(self):
+        storage = hur.HA_CONFIG / ".storage"
+        storage.mkdir()
+        (storage / "marker").write_text("before")
+        previous, tarball = hur.backup("rollout")
+        (storage / "marker").write_text("after")
+        hur.COMPOSE.write_bytes(self.candidate)
+        recovery = {"stamp": "rollout", "plan": self.plan, "compose": previous, "storage": tarball}
+        hur.write_json_atomic(hur.CORE_RECOVERY, recovery)
+        source = self.plan["from"]
+
+        def docker(*cmd):
+            if "up" in cmd:
+                self.assertEqual(hur.COMPOSE.read_bytes(), self.original)
+                self.assertEqual((storage / "marker").read_text(), "before")
+
+        with mock.patch.object(hur, "sh", side_effect=docker) as run, \
+                mock.patch.object(hur, "wait_up", return_value=True), \
+                mock.patch.object(hur, "container_image", return_value=[source["ref"], source["id"]]), \
+                mock.patch.object(hur, "probe", return_value={"core": {"version": source["version"], "state": "RUNNING"}}):
+            self.assertIn("restored previous Compose", hur.recover_core_rollout(recovery))
+        run.assert_any_call("docker", "tag", source["id"], source["ref"])
+        self.assertFalse(hur.CORE_RECOVERY.exists())
+
+
 class AppDaemonReconnect(unittest.TestCase):
     START = dt.datetime(2026, 11, 25, 12, 29, tzinfo=hur.CPH)
 
