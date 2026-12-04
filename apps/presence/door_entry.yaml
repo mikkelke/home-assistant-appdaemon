@@ -19,12 +19,15 @@ DoorEntry:
   landing_online: sensor.ble_proxy_landing_uptime
 
   residents:
-    - {name: Mikkel, area_sensor: sensor.bermuda_d6462f88944242db9e31bdff598edc25_100_40004_area, tracker: device_tracker.mikkels_ofx9p}
-    - {name: Claudia, area_sensor: sensor.claudias_iphone_ble_area, tracker: device_tracker.claudias_iphone_2}
-    - {name: Kristine, area_sensor: sensor.kristines_iphone_ble_area, tracker: device_tracker.kristines_iphone}
+    - {name: Mikkel, area_sensor: sensor.bermuda_d6462f88944242db9e31bdff598edc25_100_40004_area, tracker: device_tracker.mikkels_ofx9p,
+       room_sensor: sensor.mikkel_ble_room}
+    - {name: Claudia, area_sensor: sensor.claudias_iphone_ble_area, tracker: device_tracker.claudias_iphone_2,
+       room_sensor: sensor.claudia_ble_room}
+    - {name: Kristine, area_sensor: sensor.kristines_iphone_ble_area, tracker: device_tracker.kristines_iphone,
+       room_sensor: sensor.kristine_ble_room}
 
   pre_s: 120
   post_s: 45
   away_s: 300
-  again_s: 150
+  again_s: 300
   # Defaults to door_entry_log.jsonl beside the module (*_log.jsonl is gitignored).

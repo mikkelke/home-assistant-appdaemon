@@ -109,6 +109,7 @@ class Judge(unittest.TestCase):
 
 
 MIKKEL_AREA, MIKKEL_WIFI = "sensor.mikkel_area", "device_tracker.mikkel"
+MIKKEL_ROOM = "sensor.mikkel_ble_room"
 CLAUDIA_AREA, CLAUDIA_WIFI = "sensor.claudia_area", "device_tracker.claudia"
 DOOR, ONLINE, ENTITY = "binary_sensor.door", "sensor.landing_uptime", "sensor.door_entry"
 _DIR = tempfile.TemporaryDirectory()
@@ -126,9 +127,10 @@ def make_app(states=None, changed=-3600, published=False):
     app = de.DoorEntry.__new__(de.DoorEntry)
     app.args = {"entity": ENTITY, "door": DOOR, "landing_area": L, "landing_online": ONLINE,
                 "log_file": os.path.join(tempfile.mkdtemp(dir=_DIR.name), "log.jsonl"),
-                "residents": [{"name": "Mikkel", "area_sensor": MIKKEL_AREA, "tracker": MIKKEL_WIFI},
+                "residents": [{"name": "Mikkel", "area_sensor": MIKKEL_AREA, "tracker": MIKKEL_WIFI,
+                               "room_sensor": MIKKEL_ROOM},
                               {"name": "Claudia", "area_sensor": CLAUDIA_AREA, "tracker": CLAUDIA_WIFI}]}
-    app.states = {MIKKEL_AREA: "unknown", MIKKEL_WIFI: "not_home", CLAUDIA_AREA: "Bedroom",
+    app.states = {MIKKEL_AREA: "unknown", MIKKEL_WIFI: "not_home", MIKKEL_ROOM: "unknown", CLAUDIA_AREA: "Bedroom",
                   CLAUDIA_WIFI: "home", ONLINE: "unavailable", DOOR: "off", **(states or {})}
     if published:
         app.states[ENTITY] = "left"
@@ -189,7 +191,7 @@ class App(unittest.TestCase):
         self.assertEqual((entity, state, attributes["entered"], attributes["reason"]),
                          (ENTITY, "none", [], "No door opening judged since AppDaemon started."))
         watched = {c.args[1] for c in app.listen_state.call_args_list}
-        self.assertEqual(watched, {MIKKEL_AREA, MIKKEL_WIFI, CLAUDIA_AREA, CLAUDIA_WIFI, ONLINE, DOOR})
+        self.assertEqual(watched, {MIKKEL_AREA, MIKKEL_WIFI, MIKKEL_ROOM, CLAUDIA_AREA, CLAUDIA_WIFI, ONLINE, DOOR})
 
     def test_a_restart_keeps_the_published_state(self):
         self.assertEqual(make_app(published=True).published, [])
@@ -242,8 +244,8 @@ class App(unittest.TestCase):
         at(app, 40, MIKKEL_AREA, L)
         at(app, 60, DOOR, "on")
         at(app, 70, MIKKEL_AREA, "Hallway")
-        at(app, 210, DOOR, "on")
-        run_timers(app, 300)
+        at(app, 360, DOOR, "on")
+        run_timers(app, 450)
         self.assertEqual([state for _, state, _ in app.published], ["none", "entered", "entered"])
 
     def test_someone_else_arriving_does_not_name_the_one_already_home_again(self):
@@ -275,6 +277,23 @@ class App(unittest.TestCase):
         run_timers(app, 300)
         self.assertEqual([(state, attributes["entered"], attributes["left"]) for _, state, attributes in app.published],
                          [("none", [], []), ("entered", ["Mikkel"], []), ("unknown", [], []), ("unknown", [], [])])
+
+    def test_placed_in_a_room_before_the_window_while_wifi_says_away_is_not_an_arrival(self):
+        app = make_app(states={MIKKEL_AREA: "Living room", MIKKEL_ROOM: "Living room"})
+        at(app, 60, DOOR, "on")
+        run_timers(app, 120)
+        self.assertEqual(app.published[-1][1], "unknown")
+        self.assertEqual(lines(app)[-1]["evidence"]["Mikkel"]["room_before"], "Living room")
+
+    def test_on_the_landing_or_away_before_the_window_is_still_an_arrival(self):
+        for room in (L, "not_home", "unknown"):
+            with self.subTest(room=room):
+                app = make_app(states={MIKKEL_AREA: L, MIKKEL_ROOM: room})
+                at(app, 60, DOOR, "on")
+                at(app, 70, MIKKEL_AREA, "Hallway")
+                at(app, 75, MIKKEL_ROOM, "Hallway")
+                run_timers(app, 120)
+                self.assertEqual(app.published[-1][2]["entered"], ["Mikkel"])
 
     def test_no_phone_explains_it_and_a_dark_landing_is_said(self):
         app = make_app()

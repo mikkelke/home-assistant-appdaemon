@@ -1,8 +1,8 @@
 # /conf/apps/presence/ble_locator.yaml
-# MEASUREMENT ONLY. Per listed device it works out which room the device is in from what every
-# Bluetooth scanner hears of it, with the model scripts/ble_locator_train.py fits on the beacon stuck
-# on Rober2, and publishes sensor.<name>_ble_room next to Bermuda's own area. Nothing consumes these
-# sensors yet. See ble_locator.py's module docstring for the rules.
+# Per listed device it works out which room the device is in from what every Bluetooth scanner hears
+# of it, with the model scripts/ble_locator_train.py fits on the beacon stuck on Rober2, and publishes
+# sensor.<name>_ble_room next to Bermuda's own area. DoorEntry reads the residents' rooms to tell
+# someone already home from an arrival. See ble_locator.py's module docstring for the rules.
 #
 # No `log:` key on purpose: a named log stream must be declared in the box-only appdaemon.yaml
 # first or the app fails to instantiate.

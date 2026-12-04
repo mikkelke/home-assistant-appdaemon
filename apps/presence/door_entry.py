@@ -18,7 +18,9 @@ window. Away means their wifi tracker was not home then, or their phone had been
 whole away_s before then (that covers a quick return the wifi tracker has not noticed yet). A
 resident who came in less than again_s ago is already home, though, even if they stepped out:
 soon after an arrival the window still starts before it, or the wifi tracker still says away,
-and either would count that arrival again.
+and either would count that arrival again. A resident with a room_sensor (BleLocator's room for
+their phone) is already home too when it placed them in a room of the flat (any area but
+landing_area or not_home) at T - pre_s.
 
 LEFT. A resident who did not come in went out when their phone was heard in a room of the flat
 (any area but landing_area) between T - pre_s and T, and is heard in landing_area between T and
@@ -132,17 +134,19 @@ class DoorEntry(hass.Hass):
         self.pre_s = float(a.get("pre_s", 120))
         self.post_s = float(a.get("post_s", 30))
         self.away_s = float(a.get("away_s", 300))
-        self.again_s = float(a.get("again_s", 150))
+        self.again_s = float(a.get("again_s", 300))
         self.keep_s = self.pre_s + self.post_s + self.away_s + 60
         self.log_file = Path(a.get("log_file") or Path(__file__).resolve().parent / "door_entry_log.jsonl")
-        self.residents = [(r["name"], r["area_sensor"], r["tracker"]) for r in a["residents"]]
+        self.residents = [(r["name"], r["area_sensor"], r["tracker"], r.get("room_sensor")) for r in a["residents"]]
         if self.pre_s < 0 or self.post_s <= 0 or self.away_s < 0 or self.again_s < 0:
             raise ValueError("DoorEntry: pre_s, away_s and again_s must not be negative and post_s must be positive")
         self._tz = self.get_now().tzinfo
         self._entered_at = {}
         self._history = {}
-        for name, area, tracker in self.residents:
-            for entity in (area, tracker):
+        for name, area, tracker, room in self.residents:
+            for entity in (area, tracker, room):
+                if entity is None:
+                    continue
                 self._history[entity] = [self._seed(entity)]
                 self.listen_state(self._on_change, entity)
         if self.online_entity is not None:
@@ -151,7 +155,7 @@ class DoorEntry(hass.Hass):
         self.listen_state(self._on_door, self.door_entity, new="on")
         if self.get_state(self.entity) is None:
             self._publish("none", [], [], None, None, "No door opening judged since AppDaemon started.", None)
-        names = ", ".join(name for name, _, _ in self.residents)
+        names = ", ".join(name for name, _, _, _ in self.residents)
         self.log(f"DoorEntry initialized: judges each opening of {self.door_entity} {self.post_s:g} s later "
                  f"for {names} -> {self.entity}", level="INFO")
 
@@ -180,11 +184,15 @@ class DoorEntry(hass.Hass):
             window = held_during(snapshot[self.online_entity], t_open - self.pre_s, t_open + self.post_s)
             online = any(state not in OFFLINE for state in window)
         entered, left, evidence = [], [], {}
-        for name, area, tracker in self.residents:
+        for name, area, tracker, room in self.residents:
             verdict, evidence[name] = judge(snapshot[area], snapshot[tracker], t_open, self.pre_s, self.post_s,
                                             self.away_s, self.landing)
+            if room is not None:
+                evidence[name]["room_before"] = state_at(snapshot[room], t_open - self.pre_s)
             if verdict == "entered":
                 if t_open - self._entered_at.get(name, float("-inf")) < self.again_s:
+                    continue
+                if evidence[name].get("room_before") not in UNHEARD + (self.landing, "not_home"):
                     continue
                 self._entered_at[name] = t_open
                 entered.append(name)

@@ -1,9 +1,9 @@
 """
-BleLocator - MEASUREMENT ONLY: which room is a tracked Bluetooth device in, from what every scanner
-hears of it, by the model scripts/ble_locator_train.py fits on the beacon stuck on Rober2. Per device
-it publishes sensor.<name>_ble_room and logs the answer next to Bermuda's own area, to judge the
-model before anything relies on it. Nothing consumes these sensors yet, and the app decides nothing
-and sends no notification. It also publishes live, approximate nearest-phone indicators for fixed
+BleLocator - which room is a tracked Bluetooth device in, from what every scanner hears of it, by
+the model scripts/ble_locator_train.py fits on the beacon stuck on Rober2. Per device it publishes
+sensor.<name>_ble_room and logs the answer next to Bermuda's own area, to judge the model. DoorEntry
+reads the residents' rooms to tell someone already home from an arrival; the app itself decides
+nothing and sends no notification. It also publishes live, approximate nearest-phone indicators for fixed
 screen locations from that same Bermuda dump.
 
 TICK. Every interval_s the app calls bermuda.dump_devices once for all devices (the addresses
