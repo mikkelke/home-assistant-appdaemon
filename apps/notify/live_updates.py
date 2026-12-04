@@ -390,26 +390,36 @@ def apartment_ring_matched(rings, at):
     return rings[max(keys, key=number)] if keys else None
 
 
-def laundry_audience(previous, cycle, starter, enabled, home, now=None, hold_s=0):
+def laundry_audience(previous, cycle, starter, enabled, home, now=None, hold_s=0, *, owner=None, cycle_id=None):
     """Nobody until the starter is named or hold_s has passed, then the people home at that moment; that audience
-    stays until the first named attribution, including across reloads."""
+    stays until the first named attribution, including across reloads. A manual washer owner always takes priority."""
     enabled = people(enabled)
     starter = starter.strip().lower() if isinstance(starter, str) else ""
+    owner = owner.strip().lower() if isinstance(owner, str) else ""
+    cycle_id = cycle_id if isinstance(cycle_id, str) else None
     previous = previous if isinstance(previous, dict) else {}
     previous_cycle = previous.get("cycle")
+    previous_id = previous.get("cycle_id")
     last_seen = number(previous.get("last_seen_at"))
     start = epoch(cycle)
-    same_cycle = bool(previous) and (previous_cycle == cycle or previous_cycle == "active" or cycle == "active"
-                                    or (last_seen is not None and (start is None or start <= last_seen)))
+    if cycle_id and previous_id:
+        same_cycle = cycle_id == previous_id
+    else:
+        same_cycle = bool(previous) and (previous_cycle == cycle or previous_cycle == "active" or cycle == "active"
+                                        or (last_seen is not None and (start is None or start <= last_seen)))
     if same_cycle:
         result = {"cycle": cycle if cycle != "active" else previous_cycle,
                   "people": [person for person in people(previous.get("people")) if person in enabled],
                   "attributed": bool(previous.get("attributed")), "held_since": number(previous.get("held_since"))}
     else:
         result = {"cycle": cycle, "people": [], "attributed": False, "held_since": now}
+    if cycle_id or (same_cycle and previous_id):
+        result["cycle_id"] = cycle_id or previous_id
     if now is not None:
         result["last_seen_at"] = now
-    if starter and not result["attributed"]:
+    if owner:
+        result.update(people=[owner] if owner in enabled else [], attributed=True, held_since=None)
+    elif starter and not result["attributed"]:
         result.update(people=[starter] if starter in enabled else [], attributed=True, held_since=None)
     elif (not result["attributed"] and result["held_since"] is not None
           and (now is None or now - result["held_since"] >= hold_s)):
@@ -520,7 +530,9 @@ class LiveUpdates(hass.Hass):
             self.log(f"Cannot save live update state: {error}", level="WARNING")
 
     async def _on_state(self, entity, attribute, old, new, kwargs):
-        await self._reconcile(updates={entity: new})
+        # A queued washer callback can describe a former owner or a finished cycle.
+        # Read current washer state once reconciliation has the lock.
+        await self._reconcile(updates=None if entity == self.entities["washer"] else {entity: new})
 
     async def _on_tick(self, kwargs):
         await self._reconcile()
@@ -592,8 +604,10 @@ class LiveUpdates(hass.Hass):
                     if card:
                         attrs = attributes(full[source])
                         cycle = str(attrs.get("cycle_start_time") or "active")
+                        owner = attrs.get("wash_owner") if source == "washer" else None
+                        cycle_id = attrs.get("wash_owner_cycle_id") if source == "washer" else None
                         previous = laundry_audience(previous, cycle, attrs.get("started_by"), self.enabled_people, home, now,
-                                                    self.laundry_hold_s)
+                                                    self.laundry_hold_s, owner=owner, cycle_id=cycle_id)
                         self._state["laundry"][source] = previous
                     else:
                         self._state["laundry"].pop(source, None)
@@ -662,6 +676,10 @@ class LiveUpdates(hass.Hass):
                     records[service] = record
                     if await self._send(service, {"message": "clear_notification", "data": {"tag": tag}}):
                         record.update(card=None, pending_clear=False)
+                        if tag == "live_washer":
+                            # A new owner needs a fresh card immediately, even after a quick transfer back.
+                            record.pop("at", None)
+                            record.pop("attempt_at", None)
                     continue
                 last_sent = number(record.get("at"))
                 last_attempt = number(record.get("attempt_at"))

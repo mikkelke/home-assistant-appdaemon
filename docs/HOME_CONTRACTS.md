@@ -133,6 +133,18 @@ a resident's confirmation and a successful physical action.
   [UntrackedVisitor](../apps/presence/untracked_visitor.py) ends visits at resident arrival.
   Coffee's [command adapter](../../home-assistant-hakit-dashboard/src/coffee/command.ts)
   preserves HA user context through `script.coffee_command`.
+- **Washer owner:** `script.washer_set_owner` sends the selected person's key, cycle ID,
+  request ID and expected revision to WasherMonitor. Rooftop waits for the matching
+  `wash_owner_request_id` on `sensor.washer_state` before confirming Save. The
+  `wash_owner` override takes precedence for the wash's phone notifications and Live
+  Activity. Starter and programme attribution remain independent.
+- **Washer owner rollout:** After the backend PR is merged, add the checked-in
+  [script entry](../config/appliances/washer_set_owner.yaml) to Home Assistant's
+  `scripts.yaml`, which is included by `configuration.yaml`. Validate the resulting
+  HA config, reload scripts and check that `script.washer_set_owner` is available.
+  Deploy AppDaemon through its verified deploy script, then deploy the updated
+  dashboard. The AppDaemon deploy script transfers app files and leaves HA configuration
+  to the HA rollout.
 - **Other decision owner:** the dashboard [start planner](../../home-assistant-hakit-dashboard/src/energy/startPlan.ts)
   calculates price and feasibility. Trace both repositories when changing start advice.
 - **Proof:** [attribution](../apps/presence/tests/test_actor_attribution.py),

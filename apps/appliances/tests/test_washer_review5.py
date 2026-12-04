@@ -69,8 +69,15 @@ class RestoreTrustsACompletedStoreOverAStaleRunningEntity(unittest.TestCase):
         )
         self.assertEqual(app.state, "Running")
         self.assertLessEqual(abs((app.start_time - live_start).total_seconds()), 2)
-        # No spurious republish - the live entity already agreed with itself.
-        self.assertEqual(app.set_state_calls, [])
+        # A legacy live sensor gains an owner ID without changing the existing run.
+        (publish,) = app.set_state_calls
+        self.assertEqual((publish["state"], publish["replace"]), ("Running", False))
+        attrs = app.attrs_store["sensor.washer_state"]
+        self.assertEqual(attrs["cycle_start_time"], trs._iso(live_start))
+        self.assertEqual(attrs["detected_programme"], "eco")
+        self.assertTrue(attrs["wash_owner_cycle_id"])
+        self.assertNotEqual(attrs["wash_owner_cycle_id"], "cycle-old")
+        self.assertEqual(attrs["wash_owner_revision"], 0)
 
 
 class ActivityRecorderFailureRetriesInsteadOfBecomingFalse(unittest.TestCase):
