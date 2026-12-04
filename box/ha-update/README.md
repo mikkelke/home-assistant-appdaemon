@@ -63,6 +63,31 @@ The inventory includes Home Assistant update entities and Marketplace decisions,
 
 Before a dry run on staged but not yet loaded HACS updates, expect the repairs check to fail on their `restart_required` issues; that is the check working.
 
+## Reviewed Core rollout
+
+Install the reviewed `rooftop-core-rollout.json` in `/usr/local/share/ha-update/`.
+Pre-pull the exact target digest and retain the original local image. Install and
+test an Assist Auto Language version that supports both Core releases. Check the
+candidate configuration in an isolated target container and make a verified
+online recorder backup under `/data/ha-update/` before arming.
+
+Write a root-controlled `/data/ha-update/core-preflight.json` with `result: "valid"`,
+`candidate_image_id`, the SHA-256 values `compose_sha256` for the live Compose
+file and `assist_sha256` for the checked integration's `__init__.py`,
+`integrations_sha256` from calling `core_integrations_sha256` on the isolated
+preflight copy's `custom_components`, and the absolute `recorder_receipt` path
+to the recorder backup's `verified.json`.
+The receipt identifies its sibling `home-assistant_v2.db` with `file`, `bytes`,
+`schema`, and `quick_check: "ok"`.
+
+`sudo ha-update-restart arm --core-rollout` refuses to replace queued work.
+`run --dry` checks the armed plan without changing the running configuration.
+The timer rechecks the receipt, original image and empty-flat gates, saves the
+original Compose file and storage, and changes only the Core image. It verifies
+the target image, Core version, Assist and normal post-restart checks. A failed
+or interrupted rollout restores the previous Compose file, image and storage.
+The verified recorder backup remains available for separate recovery if needed.
+
 ## Tests
 
 ```
