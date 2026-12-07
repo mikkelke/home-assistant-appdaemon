@@ -678,8 +678,7 @@ class WakeupRoutine(hass.Hass):
         self._close_wake_window()
         self._remove_wake_cancel_listeners()
         if curtain == "closed":
-            self._stop_light_ramp()
-            self._invalidate_light_wait()
+            self._stop_wake_lighting()
             self._current_bedroom_wake_source = "wake"
             self._current_bedroom_wake_reason = "snooze"
             try:
@@ -706,6 +705,7 @@ class WakeupRoutine(hass.Hass):
         if status != "ringing":
             self.log("[wake] Ignoring dismiss without an active session", log=self.user_log)
             return
+        self._stop_wake_lighting()
         if not keep_radio:
             self._stop_media()
             self._radio_playing = False
@@ -720,6 +720,7 @@ class WakeupRoutine(hass.Hass):
             self.log("[wake] Ignoring snooze cancel without a pending snooze", log=self.user_log)
             return
         self._cancel_snooze_timer()
+        self._stop_wake_lighting()
         self._session_status = "dismissed"
         self._session_reason = "snooze_cancelled"
         self._persist_wake_session()
@@ -1937,6 +1938,10 @@ class WakeupRoutine(hass.Hass):
             if handle in getattr(self, "cancel_listeners", []):
                 self.cancel_listeners.remove(handle)
         self._wake_cancel_handles = []
+
+    def _stop_wake_lighting(self):
+        self._invalidate_light_wait()
+        self._stop_light_ramp()
 
     def _invalidate_light_wait(self):
         self._light_generation = getattr(self, "_light_generation", 0) + 1

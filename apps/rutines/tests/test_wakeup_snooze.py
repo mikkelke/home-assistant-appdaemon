@@ -106,16 +106,21 @@ class WakeSession(unittest.TestCase):
                 await app.tasks.pop(0)
         asyncio.run(drain())
 
-    def test_dismiss_only_stops_radio_and_preserves_window_and_light_work(self):
+    def test_dismiss_stops_radio_and_light_work_and_restores_adaptive_brightness(self):
         app = self.make_app()
-        until, fired, generation = app._wake_window_until, app._alarm_fired_at, app._light_generation
+        until = app._wake_window_until
+        generation = {"generation": app._light_generation}
+        app.states[app.adaptive_brightness_switch] = "off"
         app._dismiss_wake()
         self.assertEqual(app._session_status, "dismissed")
         self.assertEqual(app._wake_window_until, until)
-        self.assertEqual(app._alarm_fired_at, fired)
-        self.assertEqual(app._light_generation, generation)
-        self.assertTrue(app.ramp_active)
-        self.assertEqual(app.cover_listener, "blind-listener")
+        self.assertIsNone(app._alarm_fired_at)
+        self.assertFalse(app.ramp_active)
+        self.assertIsNone(app.cover_listener)
+        app.cancel_timer.assert_any_call("light-timer")
+        app.cancel_listen_state.assert_any_call("blind-listener")
+        app.turn_on.assert_called_once_with(app.adaptive_brightness_switch)
+        app._ramp_tick(generation)
         self.assertEqual([service for service, kw in app.services], ["media_player/media_stop"] * 2)
         self.assertFalse(app.volume_active)
         app.watchdog.suppress_restart.assert_called_once_with(app.watchdog_players)
@@ -134,6 +139,7 @@ class WakeSession(unittest.TestCase):
         current = {"generation": app._media_generation}
         app._on_wake_action("wake_dismiss", {"session_id": app._session_id, "keep_radio": True}, {})
         self.assertEqual((app._session_status, app._session_reason), ("dismissed", "radio_kept"))
+        self.assertFalse(app.ramp_active)
         self.assertEqual(app.services, [])
         self.assertTrue(app.volume_active)
         app.watchdog.suppress_restart.assert_not_called()
@@ -141,6 +147,18 @@ class WakeSession(unittest.TestCase):
         self.assertEqual(app.services, [("volume", {"entity_id": app.master_player, "level": 0.25})])
         self.drain_notifications(app)
         app.notifier.clear_notification.assert_awaited_once_with(tag="wake_alarm", target=["mikkel"])
+
+    def test_dismiss_before_light_ramp_blocks_the_delayed_start(self):
+        app = self.make_app()
+        app.ramp_active = False
+        app.ramp_timer = None
+        app._compute_post_blind_settle_delay = lambda: (10, 0)
+        app._blind_wait_complete()
+        delayed_start, _, kwargs = app.scheduled[-1]
+        app._dismiss_wake(keep_radio=True)
+        delayed_start(kwargs)
+        app._maybe_start_light_ramp.assert_not_called()
+        app.fire_event.assert_not_called()
 
     def test_closed_snooze_starts_clock_at_tap_and_respects_blind_owner(self):
         app = self.make_app()
@@ -227,6 +245,7 @@ class WakeSession(unittest.TestCase):
         app._dismiss_wake()
         self.assertIsNone(app._snooze_until)
         self.assertEqual(app._session_reason, "snooze_cancelled")
+        self.assertFalse(app.ramp_active)
         self.assertEqual(app.services, [])
 
     def test_wake_now_consumes_pending_snooze_and_runs_full_room(self):
