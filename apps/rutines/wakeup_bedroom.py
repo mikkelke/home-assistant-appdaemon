@@ -706,6 +706,7 @@ class WakeupRoutine(hass.Hass):
             self.log("[wake] Ignoring dismiss without an active session", log=self.user_log)
             return
         self._stop_wake_lighting()
+        self._apply_adaptive_lighting_now()
         if not keep_radio:
             self._stop_media()
             self._radio_playing = False
@@ -721,6 +722,7 @@ class WakeupRoutine(hass.Hass):
             return
         self._cancel_snooze_timer()
         self._stop_wake_lighting()
+        self._apply_adaptive_lighting_now()
         self._session_status = "dismissed"
         self._session_reason = "snooze_cancelled"
         self._persist_wake_session()
@@ -1942,6 +1944,24 @@ class WakeupRoutine(hass.Hass):
     def _stop_wake_lighting(self):
         self._invalidate_light_wait()
         self._stop_light_ramp()
+
+    def _apply_adaptive_lighting_now(self):
+        try:
+            self.call_service(
+                "adaptive_lighting/set_manual_control",
+                entity_id=self.adaptive_main_switch,
+                lights=[self.light_entity],
+                manual_control=False,
+            )
+            self.call_service(
+                "adaptive_lighting/apply",
+                entity_id=self.adaptive_main_switch,
+                lights=[self.light_entity],
+                turn_on_lights=False,
+                transition=3,
+            )
+        except Exception as e:
+            self.log(f"[wake] Adaptive Lighting apply failed: {e}", level="WARNING", log=self.user_log)
 
     def _invalidate_light_wait(self):
         self._light_generation = getattr(self, "_light_generation", 0) + 1

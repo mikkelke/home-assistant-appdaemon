@@ -44,6 +44,7 @@ class WakeSession(unittest.TestCase):
         app.closed_is_100 = True
         app.light_entity = "light.bedroom"
         app.adaptive_brightness_switch = "switch.adaptive_brightness"
+        app.adaptive_main_switch = "switch.adaptive_lighting"
         app._session_listener = "bed-session"
         app.cover_listener = "blind-listener"
         app.cancel_listeners = ["person", "toggle", "light-darkness"]
@@ -121,7 +122,21 @@ class WakeSession(unittest.TestCase):
         app.cancel_listen_state.assert_any_call("blind-listener")
         app.turn_on.assert_called_once_with(app.adaptive_brightness_switch)
         app._ramp_tick(generation)
-        self.assertEqual([service for service, kw in app.services], ["media_player/media_stop"] * 2)
+        self.assertEqual(
+            [service for service, kw in app.services],
+            ["adaptive_lighting/set_manual_control", "adaptive_lighting/apply"] + ["media_player/media_stop"] * 2,
+        )
+        self.assertEqual(app.services[0][1], {
+            "entity_id": "switch.adaptive_lighting",
+            "lights": ["light.bedroom"],
+            "manual_control": False,
+        })
+        self.assertEqual(app.services[1][1], {
+            "entity_id": "switch.adaptive_lighting",
+            "lights": ["light.bedroom"],
+            "turn_on_lights": False,
+            "transition": 3,
+        })
         self.assertFalse(app.volume_active)
         app.watchdog.suppress_restart.assert_called_once_with(app.watchdog_players)
         self.drain_notifications(app)
@@ -140,7 +155,8 @@ class WakeSession(unittest.TestCase):
         app._on_wake_action("wake_dismiss", {"session_id": app._session_id, "keep_radio": True}, {})
         self.assertEqual((app._session_status, app._session_reason), ("dismissed", "radio_kept"))
         self.assertFalse(app.ramp_active)
-        self.assertEqual(app.services, [])
+        self.assertEqual([service for service, kw in app.services], ["adaptive_lighting/set_manual_control", "adaptive_lighting/apply"])
+        app.services.clear()
         self.assertTrue(app.volume_active)
         app.watchdog.suppress_restart.assert_not_called()
         app._volume_tick(current)
@@ -176,7 +192,7 @@ class WakeSession(unittest.TestCase):
         self.assertIsNone(app._wake_window_until)
         self.assertIn(("light/turn_off", {"entity_id": app.light_entity, "transition": 3}), app.services)
         app.turn_on.assert_called_with(app.adaptive_brightness_switch)
-        self.assertFalse(any(service.startswith("cover/") for service, kw in app.services))
+        self.assertFalse(any(service.startswith(("cover/", "adaptive_lighting/")) for service, kw in app.services))
         self.assertEqual(app._state["wake_session"]["minutes"], 10)
 
     def test_open_snooze_preserves_room_and_running_light_ramp(self):
@@ -220,7 +236,7 @@ class WakeSession(unittest.TestCase):
             self.assertEqual(app._maybe_start_light_ramp.call_count, 1 if curtain == "closed" else 0)
             self.assertEqual(app._wake_cancel_handles, [])
 
-    def test_replace_invalidates_old_timer_and_cancel_leaves_room_untouched(self):
+    def test_replace_invalidates_old_timer_and_cancel_hands_light_to_adaptive_lighting(self):
         app = self.make_app()
         app._start_snooze(5, "open")
         old_timer = app.scheduled[0][2]
@@ -234,7 +250,7 @@ class WakeSession(unittest.TestCase):
         app._start_wake_sequence.assert_not_called()
         self.assertEqual(app._session_status, "dismissed")
         self.assertEqual(app._session_reason, "snooze_cancelled")
-        self.assertEqual(app.services, [])
+        self.assertEqual([service for service, kw in app.services], ["adaptive_lighting/set_manual_control", "adaptive_lighting/apply"])
         self.assertEqual(app._state["wake_session"]["minutes"], 15)
         self.assertIsNone(app._state["wake_session"]["snooze_until"])
 
@@ -246,7 +262,7 @@ class WakeSession(unittest.TestCase):
         self.assertIsNone(app._snooze_until)
         self.assertEqual(app._session_reason, "snooze_cancelled")
         self.assertFalse(app.ramp_active)
-        self.assertEqual(app.services, [])
+        self.assertEqual([service for service, kw in app.services], ["adaptive_lighting/set_manual_control", "adaptive_lighting/apply"])
 
     def test_wake_now_consumes_pending_snooze_and_runs_full_room(self):
         app = self.make_app()
