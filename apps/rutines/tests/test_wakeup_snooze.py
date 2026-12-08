@@ -45,6 +45,7 @@ class WakeSession(unittest.TestCase):
         app.light_entity = "light.bedroom"
         app.adaptive_brightness_switch = "switch.adaptive_brightness"
         app.adaptive_main_switch = "switch.adaptive_lighting"
+        app.manual_override_entity = "input_boolean.bedroom_lights_manual"
         app._session_listener = "bed-session"
         app.cover_listener = "blind-listener"
         app.cancel_listeners = ["person", "toggle", "light-darkness"]
@@ -124,23 +125,23 @@ class WakeSession(unittest.TestCase):
         app._ramp_tick(generation)
         self.assertEqual(
             [service for service, kw in app.services],
-            ["adaptive_lighting/set_manual_control", "adaptive_lighting/apply"] + ["media_player/media_stop"] * 2,
+            ["media_player/media_stop"] * 2 + ["adaptive_lighting/set_manual_control"],
         )
-        self.assertEqual(app.services[0][1], {
+        self.assertEqual(app.services[-1][1], {
             "entity_id": "switch.adaptive_lighting",
             "lights": ["light.bedroom"],
             "manual_control": False,
-        })
-        self.assertEqual(app.services[1][1], {
-            "entity_id": "switch.adaptive_lighting",
-            "lights": ["light.bedroom"],
-            "turn_on_lights": False,
-            "transition": 3,
         })
         self.assertFalse(app.volume_active)
         app.watchdog.suppress_restart.assert_called_once_with(app.watchdog_players)
         self.drain_notifications(app)
         app.notifier.clear_notification.assert_awaited_once_with(tag="wake_alarm", target=["mikkel"])
+
+    def test_dismiss_leaves_light_alone_under_manual_override(self):
+        app = self.make_app()
+        app.states[app.manual_override_entity] = "on"
+        app._dismiss_wake()
+        self.assertFalse(any(service.startswith("adaptive_lighting/") for service, kw in app.services))
 
     def test_dismiss_keeping_radio_ends_alarm_and_lets_the_volume_ramp_finish(self):
         app = self.make_app()
@@ -155,7 +156,7 @@ class WakeSession(unittest.TestCase):
         app._on_wake_action("wake_dismiss", {"session_id": app._session_id, "keep_radio": True}, {})
         self.assertEqual((app._session_status, app._session_reason), ("dismissed", "radio_kept"))
         self.assertFalse(app.ramp_active)
-        self.assertEqual([service for service, kw in app.services], ["adaptive_lighting/set_manual_control", "adaptive_lighting/apply"])
+        self.assertEqual([service for service, kw in app.services], ["adaptive_lighting/set_manual_control"])
         app.services.clear()
         self.assertTrue(app.volume_active)
         app.watchdog.suppress_restart.assert_not_called()
@@ -250,7 +251,7 @@ class WakeSession(unittest.TestCase):
         app._start_wake_sequence.assert_not_called()
         self.assertEqual(app._session_status, "dismissed")
         self.assertEqual(app._session_reason, "snooze_cancelled")
-        self.assertEqual([service for service, kw in app.services], ["adaptive_lighting/set_manual_control", "adaptive_lighting/apply"])
+        self.assertEqual([service for service, kw in app.services], ["adaptive_lighting/set_manual_control"])
         self.assertEqual(app._state["wake_session"]["minutes"], 15)
         self.assertIsNone(app._state["wake_session"]["snooze_until"])
 
@@ -262,7 +263,7 @@ class WakeSession(unittest.TestCase):
         self.assertIsNone(app._snooze_until)
         self.assertEqual(app._session_reason, "snooze_cancelled")
         self.assertFalse(app.ramp_active)
-        self.assertEqual([service for service, kw in app.services], ["adaptive_lighting/set_manual_control", "adaptive_lighting/apply"])
+        self.assertEqual([service for service, kw in app.services], ["adaptive_lighting/set_manual_control"])
 
     def test_wake_now_consumes_pending_snooze_and_runs_full_room(self):
         app = self.make_app()

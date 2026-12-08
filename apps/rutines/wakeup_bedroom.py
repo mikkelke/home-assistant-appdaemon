@@ -706,10 +706,10 @@ class WakeupRoutine(hass.Hass):
             self.log("[wake] Ignoring dismiss without an active session", log=self.user_log)
             return
         self._stop_wake_lighting()
-        self._apply_adaptive_lighting_now()
         if not keep_radio:
             self._stop_media()
             self._radio_playing = False
+        self._hand_light_back_to_adaptive_lighting()
         self._session_status = "dismissed"
         self._session_reason = "radio_kept" if keep_radio else "dismissed"
         self._persist_wake_session()
@@ -722,7 +722,7 @@ class WakeupRoutine(hass.Hass):
             return
         self._cancel_snooze_timer()
         self._stop_wake_lighting()
-        self._apply_adaptive_lighting_now()
+        self._hand_light_back_to_adaptive_lighting()
         self._session_status = "dismissed"
         self._session_reason = "snooze_cancelled"
         self._persist_wake_session()
@@ -1945,23 +1945,19 @@ class WakeupRoutine(hass.Hass):
         self._invalidate_light_wait()
         self._stop_light_ramp()
 
-    def _apply_adaptive_lighting_now(self):
+    def _hand_light_back_to_adaptive_lighting(self):
+        """Clearing manual control makes Adaptive Lighting adapt the light at once if it is on; an off light stays off."""
         try:
+            if self.manual_override_entity and self.get_state(self.manual_override_entity) == "on":
+                return
             self.call_service(
                 "adaptive_lighting/set_manual_control",
                 entity_id=self.adaptive_main_switch,
                 lights=[self.light_entity],
                 manual_control=False,
             )
-            self.call_service(
-                "adaptive_lighting/apply",
-                entity_id=self.adaptive_main_switch,
-                lights=[self.light_entity],
-                turn_on_lights=False,
-                transition=3,
-            )
         except Exception as e:
-            self.log(f"[wake] Adaptive Lighting apply failed: {e}", level="WARNING", log=self.user_log)
+            self.log(f"[wake] Adaptive Lighting reset failed: {e}", level="WARNING", log=self.user_log)
 
     def _invalidate_light_wait(self):
         self._light_generation = getattr(self, "_light_generation", 0) + 1
