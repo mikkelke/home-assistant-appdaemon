@@ -2018,12 +2018,15 @@ class WakeupRoutine(hass.Hass):
 
     def _stop_all(self, reason):
         self.log(f"[wake] Stopping routine: {reason}", log=self.user_log)
+        was_ringing = getattr(self, "_session_status", "idle") == "ringing"
         self._close_wake_window()
         self._stop_media()
         # Always restore Adaptive Lighting brightness adaptation even if ramp never started
         self._resume_adaptive_brightness()
         self._stop_light_ramp()
         self._invalidate_light_wait()
+        if was_ringing:
+            self._hand_light_back_to_adaptive_lighting()
         self._cleanup_listeners()
         self._cancel_snooze_timer()
         self._session_status = "stopped"

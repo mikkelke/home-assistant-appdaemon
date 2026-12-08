@@ -143,6 +143,23 @@ class WakeSession(unittest.TestCase):
         app._dismiss_wake()
         self.assertFalse(any(service.startswith("adaptive_lighting/") for service, kw in app.services))
 
+    def test_alarm_toggle_off_while_ringing_hands_light_back(self):
+        app = self.make_app()
+        app._stop_all("Alarm toggle turned off")
+        self.assertEqual(app._session_status, "stopped")
+        self.assertIn(("adaptive_lighting/set_manual_control", {
+            "entity_id": "switch.adaptive_lighting",
+            "lights": ["light.bedroom"],
+            "manual_control": False,
+        }), app.services)
+
+    def test_alarm_toggle_off_after_dismiss_leaves_light_alone(self):
+        app = self.make_app()
+        app._dismiss_wake()
+        app.services.clear()
+        app._stop_all("Alarm toggle turned off")
+        self.assertFalse(any(service.startswith("adaptive_lighting/") for service, kw in app.services))
+
     def test_dismiss_keeping_radio_ends_alarm_and_lets_the_volume_ramp_finish(self):
         app = self.make_app()
         app.volume_ramp = {app.master_player: 0.3}
