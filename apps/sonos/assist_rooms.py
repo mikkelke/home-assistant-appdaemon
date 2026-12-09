@@ -175,7 +175,9 @@ def group_actions(mode, sources, targets, states):
     music source; every other named speaker not already in its group joins the group's
     leader. Move: only a named source can be the music source and only the targets join
     (the source leaves later, see move_leave_actions). Ungroup: every speaker that
-    follows a leader leaves, so the leaders keep playing. Nothing playing gives nothing.
+    follows a leader leaves, so the leaders keep playing. Remove: the named source rooms
+    that are in a group leave it, leaders last, so the other rooms keep playing. Nothing
+    playing gives nothing for join and move.
     """
     if mode == "ungroup":
         return [_unjoin(speaker) for speaker, state in states.items()
