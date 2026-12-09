@@ -98,6 +98,7 @@ class World:
         self.silent = False
         self.dry_needs_on = False
         self.auto_dry = True
+        self.lingers = False
         self.action = DERIVED
         self.device_event = False
         self.notifier = MagicMock()
@@ -107,6 +108,7 @@ class World:
         self.args["log_file"] = str(Path(tmp) / "run_log.jsonl")
         self.args["humidity_max_age_min"] = 30
         self.args["run_mode"] = "sleep"
+        self.args["on_below"], self.args["off_at"] = 40, 42
         self.args["preload_from"] = None
         self.args.update(args or {})
         self.state_file = Path(self.args["state_file"])
@@ -192,8 +194,8 @@ class World:
         if service == "humidifier/turn_on":
             device["state"] = "on"
         elif service == "humidifier/turn_off":
-            device["state"] = "off"
-            if self.auto_dry:
+            device["state"] = "on" if self.lingers and device["mode"] != "drying_filter" else "off"
+            if self.auto_dry or self.lingers:
                 device["mode"] = "drying_filter"
         elif service == "humidifier/set_mode":
             device["mode"] = data["mode"]
@@ -699,6 +701,79 @@ class ManualUse(Base):
 class AutoDry(Base):
     """The device dries its wick by itself after a turn_off and then reports state off, mode drying_filter."""
 
+    def test_the_shipped_band_starts_below_38_and_stops_from_45(self):
+        w = self.world(args={"on_below": YAML_ARGS["on_below"], "off_at": YAML_ARGS["off_at"]})
+        w.humidity(38.0)
+        w.sleep(True)
+        self.assertEqual(w.calls, [])
+        w.humidity(37.9)
+        self.assertEqual(w.calls[0], TURN_ON)
+        w.humidity(44.9)
+        self.assertNotIn(TURN_OFF, w.calls)
+        w.humidity(45.0)
+        self.assertEqual(w.calls[-1], TURN_OFF)
+
+    def test_a_start_sends_no_mode_when_the_humidifier_already_comes_up_in_the_wanted_one(self):
+        w = self.world()
+        w.device["mode"] = "sleep"
+        w.humidity(38)
+        w.sleep(True)
+        self.assertEqual(w.calls, [TURN_ON])
+        w.tick_for(H)
+        self.assertEqual(w.calls, [TURN_ON])
+
+    def test_a_start_sets_the_mode_when_the_humidifier_comes_up_in_another(self):
+        w = self.world()
+        w.device["mode"] = "drying_filter"
+        w.humidity(38)
+        w.sleep(True)
+        self.assertEqual(w.calls, [TURN_ON, SLEEP_MODE])
+
+    def test_a_humidifier_drying_itself_after_our_stop_is_not_turned_off_again(self):
+        w = self.night(38)
+        w.lingers = True
+        w.humidity(43)
+        self.assertEqual(w.calls[-1], TURN_OFF)
+        sent = len(w.calls)
+        self.assertEqual(w.device, {"state": "on", "mode": "drying_filter"})
+        w.tick(bh.RETRY_S)
+        w.tick_for(bh.AUTO_DRY_S - 10 * MIN)
+        self.assertEqual(len(w.calls), sent)
+        self.assertIn("drying its wick after the stop", w.sensor()[1]["reason"])
+        self.assertEqual([r["kind"] for r in w.run_log()], ["humidify"])
+
+    def test_a_stop_for_an_open_window_is_not_repeated_while_the_humidifier_dries_itself(self):
+        w = self.night(38)
+        w.lingers = True
+        w.window(True)
+        sent = len(w.calls)
+        self.assertEqual(w.calls[-1], TURN_OFF)
+        w.tick(bh.RETRY_S)
+        w.tick_for(30 * MIN)
+        self.assertEqual(len(w.calls), sent)
+
+    def test_a_stop_that_failed_does_not_start_the_guard(self):
+        w = self.night(38)
+        w.lingers = True
+        w.fail = 1
+        w.humidity(43)
+        w.by_hand("on", "drying_filter")
+        w.tick(bh.RETRY_S)
+        self.assertEqual(w.calls.count(TURN_OFF), 2)
+
+    def test_an_auto_drying_that_outlasts_its_window_is_turned_off_once(self):
+        w = self.night(38)
+        w.lingers = True
+        w.humidity(43)
+        sent = len(w.calls)
+        w.tick_for(bh.AUTO_DRY_S + 10 * MIN)
+        self.assertEqual(w.calls[sent:], [TURN_OFF])
+
+    def test_a_drying_that_was_not_ours_is_still_turned_off_at_night(self):
+        w = self.night(43)
+        w.by_hand("on", "drying_filter")
+        self.assertEqual(w.calls[-1], TURN_OFF)
+
     def test_a_stop_is_neither_repeated_nor_a_run_when_the_device_then_reports_drying_filter(self):
         w = self.night(38)
         w.humidity(43)
@@ -1084,11 +1159,11 @@ class CommandFailures(Base):
         w.humidity(38)
         w.silent = True
         w.sleep(True)
-        self.assertEqual(w.calls, [TURN_ON, SLEEP_MODE])
+        self.assertEqual(w.calls, [TURN_ON])
         w.tick(bh.RETRY_S)
-        self.assertEqual(len(w.calls), 4)
+        self.assertEqual(w.calls, [TURN_ON, TURN_ON])
         w.tick(5 * MIN)
-        self.assertEqual(len(w.calls), 4)
+        self.assertEqual(len(w.calls), 2)
         self.assertTrue(w.lines("ERROR", "start did not take"))
 
     def test_a_stop_that_fails_is_retried_too(self):
@@ -1886,7 +1961,7 @@ class Configuration(unittest.TestCase):
         self.assertEqual(YAML_ARGS["window"], WINDOW)
         self.assertEqual(YAML_ARGS["health_entity"], HEALTH)
         self.assertEqual(YAML_ARGS["notify_target"], "mikkel")
-        self.assertEqual((YAML_ARGS["on_below"], YAML_ARGS["off_at"]), (40, 42))
+        self.assertEqual((YAML_ARGS["on_below"], YAML_ARGS["off_at"]), (38, 45))
         self.assertEqual((YAML_ARGS["run_mode"], YAML_ARGS["drying_mode"], YAML_ARGS["drying_hours"]), ("quiet", "drying_filter", 2))
 
     def test_the_yaml_declares_no_log_stream_and_no_dictionary_values(self):

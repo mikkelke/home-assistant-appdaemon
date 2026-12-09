@@ -39,10 +39,13 @@ without a run. A night in which the humidifier never ran starts nothing.
 BY HAND. With sleep mode off and outside the evening's window, a humidifier that is on is left alone
 and published as manual.
 
-AUTO-DRY. After it is turned off the device dries its wick by itself and then reports state off with
-mode drying_filter. That is off, not a run, not manual use and not a drying: whether the humidifier is
-running is read from its state and action (its mode only when the action is missing), and the morning
-drying below is sent regardless of the mode the device reports.
+AUTO-DRY. After it is turned off the device dries its wick by itself, reporting on with action drying,
+and then reports state off with mode drying_filter. That is off, not a run, not manual use and not a
+drying: whether the humidifier is running is read from its state and action (its mode only when the
+action is missing), and the morning drying below is sent regardless of the mode the device reports.
+For AUTO_DRY_S after a stop the app sent itself, a humidifier that reads drying is left alone instead
+of being turned off again, which would flash its light once more; a drying started by hand within that
+time is left alone too.
 
 WATER. The water level reads empty, low, medium or high (PySwitchbot's HumidifierWaterLevel). An
 empty tank pushes `notify_target` once while `person` is home, or on arrival when not; while the evening's
@@ -54,7 +57,9 @@ meanwhile.
 COMMANDS. They go over Bluetooth through a proxy and can fail or be slow. A command that has not got
 the humidifier where it should be is sent once more RETRY_S later; after two tries in a row the app
 sends nothing for COOLDOWN_S and logs an error. Every evaluation compares the humidifier's real state
-with the wanted one, so a command that was reported done but did not take is noticed the same way.
+with the wanted one, so a command that was reported done but did not take is noticed the same way. A
+start sends turn_on only; the mode is set by the next evaluation, and only when the humidifier reports
+another mode than the wanted one.
 
 Publishes `health_entity` (off | humidifying | drying | manual | no_water | unknown) with a
 `reason` attribute, the control `humidity` and the `humidity_source` that gave it. While the night
@@ -94,6 +99,7 @@ COOLDOWN_S = 900
 MAX_ATTEMPTS = 2
 CALL_TIMEOUT_S = 45
 PUSH_RETRY_S = 600
+AUTO_DRY_S = 3600
 
 WICK_DRY, WICK_WET, WICK_DUE, WICK_DRYING = "dry", "wet", "due", "drying"
 WICKS = (WICK_DRY, WICK_WET, WICK_DUE, WICK_DRYING)
@@ -194,8 +200,8 @@ class BedroomHumidifier(hass.Hass):
         before_bed = a.get("preload_from", "21:00")
         self.preload_from = _clock_time("preload_from", before_bed) if before_bed else None
         self.preload_until = _clock_time("preload_until", a.get("preload_until", "02:00")) if before_bed else None
-        self.on_below = float(a.get("on_below", 40))
-        self.off_at = float(a.get("off_at", 42))
+        self.on_below = float(a.get("on_below", 38))
+        self.off_at = float(a.get("off_at", 45))
         self.drying_s = float(a.get("drying_hours", 2)) * 3600
         here = Path(__file__).resolve().parent
         self.state_file = Path(a.get("state_file") or here / "bedroom_humidifier_state.json")
@@ -230,6 +236,7 @@ class BedroomHumidifier(hass.Hass):
         self._attempt_key = None
         self._sent_at = 0.0
         self._not_before = 0.0
+        self._stopped_at = 0.0
         self._off_reason = None
         self._water_next_push_at = 0.0
         self._water_waiting = False
@@ -292,6 +299,7 @@ class BedroomHumidifier(hass.Hass):
         self._observe(now, kind, humidity, source, edge)
         phase = self._phase()
         decision = self._decide(now, kind, mode, window, humidity, phase)
+        decision = self._guard_auto_dry(now, kind, decision)
         decision = self._guard_water(decision, level)
         self._act(now, decision, kind)
         self._water(now, level, level_since, phase)
@@ -548,6 +556,13 @@ class BedroomHumidifier(hass.Hass):
             self._reason = f"On by hand ({mode}), leaving it alone"
         return None
 
+    def _guard_auto_dry(self, now, kind, decision):
+        """A humidifier drying itself after the app's own stop is not turned off again."""
+        if decision is None or decision[0] != STOP or kind != "dry" or now - self._stopped_at >= AUTO_DRY_S:
+            return decision
+        self._reason = "The humidifier is drying its wick after the stop"
+        return None
+
     def _guard_water(self, decision, level):
         """PySwitchbot refuses set_mode when the tank is empty, so a command that needs it waits."""
         if decision is None or level != WATER_EMPTY or decision[0] not in (START, SET_MODE, DRY):
@@ -592,7 +607,7 @@ class BedroomHumidifier(hass.Hass):
 
     def _steps(self, key, kind):
         if key == START:
-            return [("humidifier/turn_on", {}), ("humidifier/set_mode", {"mode": self._want_mode})]
+            return [("humidifier/turn_on", {})]
         if key == SET_MODE:
             return [("humidifier/set_mode", {"mode": self._want_mode})]
         if key == DRY:
@@ -612,6 +627,8 @@ class BedroomHumidifier(hass.Hass):
                 if key in (STOP, DRY_STOP):
                     self._off_reason = None
                 return False
+        if key == STOP:
+            self._stopped_at = now
         if key == START and self._wick == WICK_DRY:
             self._wick = WICK_WET
         elif key == DRY:

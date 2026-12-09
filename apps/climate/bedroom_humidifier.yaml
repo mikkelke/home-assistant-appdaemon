@@ -52,6 +52,6 @@ BedroomHumidifier:
   preload_mode: medium
   drying_mode: drying_filter
   drying_hours: 2
-  on_below: 40
-  off_at: 42
+  on_below: 38
+  off_at: 45
   state_file: /conf/apps/climate/bedroom_humidifier_state.json
