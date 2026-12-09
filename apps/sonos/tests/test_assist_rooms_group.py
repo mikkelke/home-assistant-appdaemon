@@ -176,8 +176,14 @@ class RemoveDecisions(unittest.TestCase):
         self.assertEqual(ar.group_actions("remove", [KIT, LIV], [], states),
                          [unjoin(KIT), unjoin(LIV)])
 
-    def test_solo_or_unknown_room_does_nothing(self):
-        self.assertEqual(ar.group_actions("remove", [KIT, DIN], [], {KIT: snap(group=[KIT])}), [])
+    def test_leader_leaves_last_while_others_stay(self):
+        group = [BED, KIT, LIV]
+        states = {room: snap(group=group) for room in group}
+        self.assertEqual(ar.group_actions("remove", [BED, KIT], [], states),
+                         [unjoin(KIT), unjoin(BED)])
+
+    def test_solo_room_does_nothing(self):
+        self.assertEqual(ar.group_actions("remove", [KIT], [], {KIT: snap(group=[KIT])}), [])
 
 
 class UngroupDecisions(unittest.TestCase):

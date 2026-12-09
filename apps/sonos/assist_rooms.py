@@ -33,7 +33,8 @@ music in exactly the target rooms: the group of the first playing target, else o
 playing room, gains the missing targets and then loses its other rooms the way a move does;
 other groups keep playing. Ungroup unjoins every speaker that follows a leader, so the
 music keeps playing on the leaders. Remove unjoins the named source rooms from their groups,
-leaders last, and leaves the other rooms playing. Nothing playing means nothing happens. Only rooms listed in speakers take part, which keeps
+leaders last, and leaves the other rooms playing. Except for ungroup and remove, nothing
+playing means nothing happens. Only rooms listed in speakers take part, which keeps
 rooms that voice never groups out of it.
 """
 
@@ -183,7 +184,7 @@ def group_actions(mode, sources, targets, states):
         return [_unjoin(speaker) for speaker, state in states.items()
                 if _group_of(speaker, state)[0] != speaker]
     if mode == "remove":
-        leaving = [s for s in dict.fromkeys(sources) if len(_group_of(s, states.get(s))[1]) > 1]
+        leaving = [s for s in sources if len(_group_of(s, states[s])[1]) > 1]
         return [_unjoin(s) for s in sorted(leaving, key=lambda s: _group_of(s, states[s])[0] == s)]
     if mode not in ("join", "move"):
         return []
