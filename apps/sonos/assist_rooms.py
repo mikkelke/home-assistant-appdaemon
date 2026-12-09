@@ -45,12 +45,12 @@ from datetime import datetime, timezone
 
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 
+from assist_my_music import FAMILY_AREAS
+
 MOVE_POLL_S = 1
 MOVE_GIVE_UP_S = 15
 # The public key aiosonos and Home Assistant send to the speaker's local API.
 SONOS_LOCAL_KEY = "123e4567-e89b-12d3-a456-426655440000"
-# GroupManager counts the docked rooftop speaker as part of the family room.
-FAMILY_AREAS = ("living_room", "kitchen", "dining_room")
 QUIET_S = 2
 RADIO_JOIN_S = 2
 MUSIC_START_POLL_S = 1
@@ -237,7 +237,6 @@ class AssistRooms(hass.Hass):
         self.speakers = self.args.get("speakers", {})
         self.sonos = self.args.get("sonos", list(self.speakers.values()))
         self.duck_hosts = self.args.get("duck_hosts", {})
-        self.dock_sensor = self.args.get("dock_sensor", "binary_sensor.rooftop_charging")
         self.master_select = self.args.get("master_select", "input_select.sonos_master_speaker")
         self.sessions_sensor = self.args.get("sessions_sensor", "sensor.music_sessions")
         self.radio = self.args.get("radio", "dr_podcasts://radio/p3")
@@ -462,7 +461,7 @@ class AssistRooms(hass.Hass):
         family = [self.speakers.get(area) for area in FAMILY_AREAS]
         rooftop = self.speakers.get("rooftop")
         if (rooftop and rooftop not in sources and all(f in sources for f in family)
-                and self.get_state(self.dock_sensor) == "on"):
+                and self.get_state("binary_sensor.rooftop_charging") == "on"):
             return sources + [rooftop]
         return sources
 
