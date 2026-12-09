@@ -45,7 +45,8 @@ running is read from its state and action (its mode only when the action is miss
 drying below is sent regardless of the mode the device reports.
 
 WATER. The water level reads empty, low, medium or high (PySwitchbot's HumidifierWaterLevel). An
-empty tank pushes `notify_target` once while `person` is home, or on arrival when not; the push is
+empty tank pushes `notify_target` once while `person` is home, or on arrival when not; while the evening's
+window or the night is in charge the push waits until sleep mode turns off or the window ends. The push is
 re-armed when the level reads medium or high, so a level that flickers between empty and low does
 not push twice. PySwitchbot refuses set_mode with an empty tank, so nothing that needs it is sent
 meanwhile.
@@ -293,7 +294,7 @@ class BedroomHumidifier(hass.Hass):
         decision = self._decide(now, kind, mode, window, humidity, phase)
         decision = self._guard_water(decision, level)
         self._act(now, decision, kind)
-        self._water(now, level, level_since)
+        self._water(now, level, level_since, phase)
         self._publish(kind, mode, humidity, source, level, level_since, phase, force)
         self._persist()
 
@@ -634,9 +635,9 @@ class BedroomHumidifier(hass.Hass):
 
     # ---------- water ----------
 
-    def _water(self, now, level, since):
+    def _water(self, now, level, since, phase):
         if level == WATER_EMPTY:
-            if self._water_told or now < self._water_next_push_at:
+            if self._water_told or now < self._water_next_push_at or phase:
                 return
             if self.get_state(self.person_entity) != "home":
                 if not self._water_waiting:

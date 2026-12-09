@@ -11,7 +11,8 @@
 # unreadable. Morning: when sleep mode turns off after a night or an evening in which it ran (or
 # preload_until passes without sleep mode), drying_mode for drying_hours. Outside the evening's
 # window, sleep mode off and the humidifier on = manual use, left alone. Water: one push to
-# notify_target per empty spell, while `person` is home or on arrival.
+# notify_target per empty spell, while `person` is home or on arrival,
+# held until the evening's window or the night is over.
 #
 # Run log: one JSON line per run, appended to bedroom_humidifier_log.jsonl beside the module
 # (*_log.jsonl is gitignored); set log_file to move it. Restart state: state_file.

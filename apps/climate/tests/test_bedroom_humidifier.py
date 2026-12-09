@@ -864,6 +864,33 @@ class Water(Base):
         self.assertEqual(w.sensor()[0], "no_water")
         self.assertIn("empty", w.sensor()[1]["reason"])
 
+    def test_an_empty_tank_found_at_night_pushes_when_sleep_mode_ends(self):
+        w = self.world()
+        w.sleep(True)
+        w.tank("empty")
+        w.tick_for(4 * H)
+        w.notifier.notify.assert_not_awaited()
+        w.sleep(False)
+        w.notifier.notify.assert_awaited_once()
+
+    def test_a_tank_refilled_during_the_night_never_pushes(self):
+        w = self.world()
+        w.sleep(True)
+        w.tank("empty")
+        w.tank("high")
+        w.sleep(False)
+        w.notifier.notify.assert_not_awaited()
+
+    def test_a_tank_empty_at_night_while_the_owner_is_away_pushes_on_arrival(self):
+        w = self.world()
+        w.sleep(True)
+        w.tank("empty")
+        w.person("not_home")
+        w.sleep(False)
+        w.notifier.notify.assert_not_awaited()
+        w.person("home")
+        w.notifier.notify.assert_awaited_once()
+
     def test_the_push_states_a_fact_and_gives_no_instruction(self):
         w = self.world()
         w.tank("empty")
@@ -1486,6 +1513,23 @@ class BeforeBed(Base):
         w.tick_for(3 * H)
         self.assertEqual(len(w.calls), 2, "it runs on, nothing more is sent")
 
+    def test_an_empty_tank_in_the_window_pushes_when_sleep_mode_ends(self):
+        w = self.evening(at(22, 0))
+        w.tank("empty")
+        w.sleep(True)
+        w.tick_for(3 * H)
+        w.notifier.notify.assert_not_awaited()
+        w.sleep(False)
+        w.notifier.notify.assert_awaited_once()
+
+    def test_an_empty_tank_in_the_window_pushes_when_the_window_ends_without_sleep_mode(self):
+        w = self.evening(at(23, 0))
+        w.tank("empty")
+        w.tick_for(2 * H)
+        w.notifier.notify.assert_not_awaited()
+        w.tick_for(2 * H)
+        w.notifier.notify.assert_awaited_once()
+
     def test_the_window_is_scheduled_so_the_start_and_the_end_are_on_the_minute(self):
         w = self.evening(at(20, 0))
         self.assertEqual(w.daily, [("_tick", "21:00"), ("_tick", "02:00")])
@@ -1601,6 +1645,11 @@ class BeforeBed(Base):
                 self.assertEqual(w.device["state"], "on")
         w = self.evening(at(22, 0), **{PRIMARY: "unavailable"})
         self.assertEqual(w.calls, [])
+
+    def test_an_empty_tank_before_the_window_pushes_at_once(self):
+        w = self.evening(at(12, 0))
+        w.tank("empty")
+        w.notifier.notify.assert_awaited_once()
 
     def test_an_empty_tank_holds_back_the_start(self):
         w = self.evening(at(20, 0))
