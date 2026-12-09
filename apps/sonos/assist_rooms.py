@@ -22,7 +22,7 @@ assist_music_everywhere reuses playing music before it tries to start anything.
 Group requests use GroupManager's custom events. Unknown areas warn and do nothing;
 satellites without a configured room speaker are ignored.
 
-assist_music_group carries mode (join, move, only or ungroup), source_area and target_areas
+assist_music_group carries mode (join, move, only, ungroup or remove), source_area and target_areas
 (area ids as a list or a comma separated string; a multi-room phrase such as the family
 room is several ids). Join takes the first playing room among the named sources and then
 the targets as the music source, so "group A with B" works whichever of them plays, and
@@ -32,7 +32,8 @@ targets show in their group, which keeps the music going on the targets. Only le
 music in exactly the target rooms: the group of the first playing target, else of the first
 playing room, gains the missing targets and then loses its other rooms the way a move does;
 other groups keep playing. Ungroup unjoins every speaker that follows a leader, so the
-music keeps playing on the leaders. Nothing playing means nothing happens. Only rooms listed in speakers take part, which keeps
+music keeps playing on the leaders. Remove unjoins the named source rooms from their groups,
+leaders last, and leaves the other rooms playing. Nothing playing means nothing happens. Only rooms listed in speakers take part, which keeps
 rooms that voice never groups out of it.
 """
 
@@ -179,6 +180,9 @@ def group_actions(mode, sources, targets, states):
     if mode == "ungroup":
         return [_unjoin(speaker) for speaker, state in states.items()
                 if _group_of(speaker, state)[0] != speaker]
+    if mode == "remove":
+        leaving = [s for s in dict.fromkeys(sources) if len(_group_of(s, states.get(s))[1]) > 1]
+        return [_unjoin(s) for s in sorted(leaving, key=lambda s: _group_of(s, states[s])[0] == s)]
     if mode not in ("join", "move"):
         return []
     named = list(dict.fromkeys(sources if mode == "move" else sources + targets))
@@ -448,7 +452,7 @@ class AssistRooms(hass.Hass):
 
     def _on_group_intent(self, event_name, data, kwargs):
         mode = data.get("mode")
-        if mode not in ("join", "move", "only", "ungroup"):
+        if mode not in ("join", "move", "only", "ungroup", "remove"):
             self.log(f"{event_name}: unknown mode {mode!r}", level="WARNING")
             return
         sources = self._group_speakers(data.get("source_area"))

@@ -163,6 +163,23 @@ class MoveDecisions(unittest.TestCase):
         self.assertEqual(ar.move_leave_actions([BED], [KIT], {}), [])
 
 
+class RemoveDecisions(unittest.TestCase):
+    def test_named_rooms_leave_and_leader_goes_last(self):
+        group = [BED, KIT, LIV, DIN]
+        states = {room: snap(group=group) for room in group}
+        self.assertEqual(ar.group_actions("remove", [BED, KIT, LIV, DIN], [], states),
+                         [unjoin(KIT), unjoin(LIV), unjoin(DIN), unjoin(BED)])
+
+    def test_only_named_rooms_leave(self):
+        group = [BED, KIT, LIV]
+        states = {room: snap(group=group) for room in group}
+        self.assertEqual(ar.group_actions("remove", [KIT, LIV], [], states),
+                         [unjoin(KIT), unjoin(LIV)])
+
+    def test_solo_or_unknown_room_does_nothing(self):
+        self.assertEqual(ar.group_actions("remove", [KIT, DIN], [], {KIT: snap(group=[KIT])}), [])
+
+
 class UngroupDecisions(unittest.TestCase):
     def test_followers_leave_and_leaders_keep_playing(self):
         group = [BED, KIT, LIV]
