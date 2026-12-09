@@ -41,7 +41,7 @@ HomeDelivery:
     airmee: button.airmee_refresh
     postnord: button.postnord_refresh
     gls: button.gls_refresh
-    budbee: button.budbee_refresh
+    budbee: button.budbee_account_refresh
     posten_bring: button.posten_bring_refresh
     dao: button.dao_refresh
     dhl: button.dhl_refresh

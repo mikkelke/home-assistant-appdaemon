@@ -87,7 +87,6 @@ MARKETPLACE_STATUS = STATE / "marketplace.json"
 MARKETPLACE_BACKUPS = STATE / "marketplace-backups"
 MARKETPLACE_HOLDS = {
     "anova_local": "local override",
-    "budbee": "account-mode fork",
     "huawei_ah100": "local scale timing patch",
     "parcel_aggregator": "local Burd support",
     "wait_for_wolt": "local delivery patch",
