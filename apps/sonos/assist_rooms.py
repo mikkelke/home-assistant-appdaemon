@@ -49,6 +49,8 @@ MOVE_POLL_S = 1
 MOVE_GIVE_UP_S = 15
 # The public key aiosonos and Home Assistant send to the speaker's local API.
 SONOS_LOCAL_KEY = "123e4567-e89b-12d3-a456-426655440000"
+# GroupManager counts the docked rooftop speaker as part of the family room.
+FAMILY_AREAS = ("living_room", "kitchen", "dining_room")
 QUIET_S = 2
 RADIO_JOIN_S = 2
 MUSIC_START_POLL_S = 1
@@ -235,6 +237,7 @@ class AssistRooms(hass.Hass):
         self.speakers = self.args.get("speakers", {})
         self.sonos = self.args.get("sonos", list(self.speakers.values()))
         self.duck_hosts = self.args.get("duck_hosts", {})
+        self.dock_sensor = self.args.get("dock_sensor", "binary_sensor.rooftop_charging")
         self.master_select = self.args.get("master_select", "input_select.sonos_master_speaker")
         self.sessions_sensor = self.args.get("sessions_sensor", "sensor.music_sessions")
         self.radio = self.args.get("radio", "dr_podcasts://radio/p3")
@@ -453,6 +456,16 @@ class AssistRooms(hass.Hass):
                          level="WARNING")
         return list(dict.fromkeys(speakers))
 
+    def _with_docked_rooftop(self, sources):
+        """Removing the whole family room takes the docked rooftop speaker too, else
+        GroupManager's family-zone auto-group uses it as the anchor and pulls the room back."""
+        family = [self.speakers.get(area) for area in FAMILY_AREAS]
+        rooftop = self.speakers.get("rooftop")
+        if (rooftop and rooftop not in sources and all(f in sources for f in family)
+                and self.get_state(self.dock_sensor) == "on"):
+            return sources + [rooftop]
+        return sources
+
     def _on_group_intent(self, event_name, data, kwargs):
         mode = data.get("mode")
         if mode not in ("join", "move", "only", "ungroup", "remove"):
@@ -460,6 +473,8 @@ class AssistRooms(hass.Hass):
             return
         sources = self._group_speakers(data.get("source_area"))
         targets = self._group_speakers(data.get("target_areas"))
+        if mode == "remove":
+            sources = self._with_docked_rooftop(sources)
         involved = list(self.speakers.values()) if mode in ("only", "ungroup") else sources + targets
         states = {entity: self._read(entity) for entity in dict.fromkeys(involved)}
         if mode == "only":

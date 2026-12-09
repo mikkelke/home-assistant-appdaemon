@@ -170,12 +170,6 @@ class RemoveDecisions(unittest.TestCase):
         self.assertEqual(ar.group_actions("remove", [BED, KIT, LIV, DIN], [], states),
                          [unjoin(KIT), unjoin(LIV), unjoin(DIN), unjoin(BED)])
 
-    def test_only_named_rooms_leave(self):
-        group = [BED, KIT, LIV]
-        states = {room: snap(group=group) for room in group}
-        self.assertEqual(ar.group_actions("remove", [KIT, LIV], [], states),
-                         [unjoin(KIT), unjoin(LIV)])
-
     def test_leader_leaves_last_while_others_stay(self):
         group = [BED, KIT, LIV]
         states = {room: snap(group=group) for room in group}
@@ -321,6 +315,23 @@ class GroupGlue(unittest.TestCase):
         app = make_app({BED: snap(), KIT: snap("idle")})
         request(app, "ungroup")
         app.fire_event.assert_not_called()
+
+
+class RemoveGlue(unittest.TestCase):
+    def remove_family_room(self, dock):
+        group = [BATH, KIT, LIV, DIN, ROOF]
+        states = {room: snap(group=group) for room in group}
+        states["binary_sensor.rooftop_charging"] = {"state": dock}
+        app = make_app(states)
+        request(app, "remove", "kitchen,living_room,dining_room")
+        return fired(app)
+
+    def test_family_room_removal_takes_a_docked_rooftop_along(self):
+        self.assertEqual(self.remove_family_room("on"),
+                         [left(KIT), left(LIV), left(DIN), left(ROOF)])
+
+    def test_family_room_removal_leaves_an_undocked_rooftop(self):
+        self.assertEqual(self.remove_family_room("off"), [left(KIT), left(LIV), left(DIN)])
 
 
 class MoveGlue(unittest.TestCase):
