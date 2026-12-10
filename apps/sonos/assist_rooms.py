@@ -14,8 +14,7 @@ a request that fails is logged and owns nothing.
 
 Intent events carry area_id. assist_music_here joins the oldest playing music
 group. It can return a correlated result when given a request ID. assist_music_leave
-requests unjoin when grouped, otherwise pauses a playing speaker; a grouped zone room takes
-the whole zone out. assist_radio switches the first room's existing group to radio by starting it on the coordinator.
+requests unjoin when grouped, otherwise pauses a playing speaker. assist_radio switches the first room's existing group to radio by starting it on the coordinator.
 Its area_id may name several rooms (a list or a comma separated string). Any
 requested rooms outside the group join it RADIO_JOIN_S later.
 assist_music_everywhere reuses playing music before it tries to start anything.
@@ -385,13 +384,6 @@ class AssistRooms(hass.Hass):
                 )
                 self.fire_event("assist_music_here_result", request=request, status=status)
             return
-        if event_name == "assist_music_leave":
-            zone = self._family_zone()
-            if speaker in zone:
-                zone_states = {member: self._read(member) for member in zone}
-                if actions := group_actions("remove", zone, [], zone_states):
-                    self._run_actions(area, actions)
-                    return
         self._run_actions(area, intent_actions(event_name, speaker, self._read(speaker)))
 
     def _on_music_everywhere(self, event_name, data, kwargs):
@@ -469,17 +461,14 @@ class AssistRooms(hass.Hass):
         return list(dict.fromkeys(speakers))
 
     def _family_zone(self):
-        """The rooms that play as one: the family rooms plus the rooftop speaker while docked.
-        Empty while a family room plays TV audio, when single rooms may play alone."""
         if any(_plays_tv_audio(self._read(f)) for f in self.family):
             return []
-        docked = self.get_state("binary_sensor.rooftop_charging") == "on"
-        return self.family + ([self.speakers["rooftop"]] if docked else [])
+        rooftop = self.speakers.get("rooftop")
+        docked = rooftop and self.get_state("binary_sensor.rooftop_charging") == "on"
+        return self.family + ([rooftop] if docked else [])
 
     @staticmethod
     def _with_family_zone(rooms, zone):
-        """Naming any zone room means the whole zone, since GroupManager's auto-group would
-        pull a lone one back."""
         return list(dict.fromkeys(rooms + zone)) if any(r in zone for r in rooms) else rooms
 
     def _on_group_intent(self, event_name, data, kwargs):

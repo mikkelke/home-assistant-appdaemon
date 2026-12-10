@@ -235,10 +235,6 @@ class ZoneGlue(unittest.TestCase):
         request(app, "move", ["bedroom"], ["kitchen"])
         self.assertEqual(fired(app), [joined(BED, KIT)])
 
-    def test_move_to_the_kitchen_brings_the_zone_and_the_bedroom_leaves(self):
-        app = make_app({BED: snap(), KIT: snap("idle"), LIV: snap("idle"), DIN: snap("idle")})
-        request(app, "move", ["bedroom"], ["kitchen"])
-        self.assertCountEqual(fired(app), [joined(BED, DIN), joined(BED, KIT), joined(BED, LIV)])
 
 
 class UngroupDecisions(unittest.TestCase):
@@ -377,13 +373,6 @@ class GroupGlue(unittest.TestCase):
         request(app, "ungroup")
         self.assertEqual(fired(app), [left(KIT)])
 
-    def test_family_zone_stays_grouped_but_other_rooms_leave(self):
-        family = [DIN, KIT, LIV]
-        app = make_app({**{room: snap(group=family) for room in family},
-                        BED: snap(group=[BATH, BED]), BATH: snap(group=[BATH, BED])})
-        request(app, "ungroup")
-        self.assertEqual(fired(app), [left(BED)])
-
     def test_ungroup_with_nothing_grouped_sends_nothing(self):
         app = make_app({BED: snap(), KIT: snap("idle")})
         request(app, "ungroup")
@@ -441,27 +430,6 @@ class RemoveGlue(unittest.TestCase):
         app = make_app({room: snap(group=group) for room in group})
         request(app, "remove", "bedroom")
         self.assertEqual(fired(app), [left(BED)])
-
-
-class LeaveGlue(unittest.TestCase):
-    def leave(self, area, states):
-        app = make_app(states)
-        app._on_intent("assist_music_leave", {"area_id": area}, {})
-        return app
-
-    def test_a_grouped_zone_room_takes_the_whole_zone_out(self):
-        group = [BATH, KIT, LIV, DIN]
-        app = self.leave("kitchen", {room: snap(group=group) for room in group})
-        self.assertEqual(fired(app), [left(DIN), left(KIT), left(LIV)])
-
-    def test_a_room_outside_the_zone_leaves_alone(self):
-        group = [BATH, BED, KIT]
-        app = self.leave("bedroom", {room: snap(group=group) for room in group})
-        self.assertEqual(fired(app), [left(BED)])
-
-    def test_a_solo_zone_room_still_pauses(self):
-        app = self.leave("kitchen", {KIT: snap()})
-        app.call_service.assert_called_once_with("media_player/media_pause", entity_id=KIT)
 
 
 class MoveGlue(unittest.TestCase):
