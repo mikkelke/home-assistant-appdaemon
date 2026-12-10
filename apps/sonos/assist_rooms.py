@@ -241,6 +241,7 @@ def move_leave_actions(sources, targets, states):
 class AssistRooms(hass.Hass):
     def initialize(self):
         self.speakers = self.args.get("speakers", {})
+        self.family = [self.speakers[area] for area in FAMILY_AREAS if area in self.speakers]
         self.sonos = self.args.get("sonos", list(self.speakers.values()))
         self.duck_hosts = self.args.get("duck_hosts", {})
         self.master_select = self.args.get("master_select", "input_select.sonos_master_speaker")
@@ -461,28 +462,23 @@ class AssistRooms(hass.Hass):
                          level="WARNING")
         return list(dict.fromkeys(speakers))
 
-    def _family_zone(self):
-        """Speakers that auto-group keeps together: the family rooms plus the rooftop speaker
-        while docked. Empty while a family room plays TV audio."""
-        family = [self.speakers[area] for area in FAMILY_AREAS]
-        if any(_plays_tv_audio(self._read(f)) for f in family):
-            return []
-        return family + self._docked_rooftop()
-
     def _docked_rooftop(self):
         docked = self.get_state("binary_sensor.rooftop_charging") == "on"
-        return [self.speakers["rooftop"]] if docked else []
+        return [self.speakers["rooftop"]] if docked and "rooftop" in self.speakers else []
 
-    def _with_family_zone(self, rooms, zone):
-        """The family zone is one room: auto-group pulls a lone family room back, so naming a
-        family room, or the docked rooftop speaker, means the whole zone. Naming every family
-        room also takes the docked rooftop speaker, TV or not."""
-        family = [self.speakers[area] for area in FAMILY_AREAS]
-        docked = self._docked_rooftop()
-        if not any(room in rooms for room in family + docked):
+    def _family_zone(self, docked):
+        """The family zone, or nothing while a family room plays TV audio."""
+        if any(_plays_tv_audio(self._read(f)) for f in self.family):
+            return []
+        return self.family + docked
+
+    def _with_family_zone(self, rooms, zone, docked):
+        """Naming a family room, or the docked rooftop speaker, means the whole zone. Naming
+        every family room also takes the docked rooftop speaker, TV or not."""
+        if not any(room in rooms for room in self.family + docked):
             return rooms
         rooms = rooms + zone
-        if all(f in rooms for f in family):
+        if all(f in rooms for f in self.family):
             rooms = rooms + docked
         return list(dict.fromkeys(rooms))
 
@@ -493,9 +489,10 @@ class AssistRooms(hass.Hass):
             return
         sources = self._group_speakers(data.get("source_area"))
         targets = self._group_speakers(data.get("target_areas"))
-        zone = self._family_zone()
-        sources = self._with_family_zone(sources, zone)
-        targets = self._with_family_zone(targets, zone)
+        docked = self._docked_rooftop()
+        zone = self._family_zone(docked)
+        sources = self._with_family_zone(sources, zone, docked)
+        targets = self._with_family_zone(targets, zone, docked)
         involved = list(self.speakers.values()) if mode in ("only", "ungroup") else sources + targets
         states = {entity: self._read(entity) for entity in dict.fromkeys(involved)}
         if mode == "only":
