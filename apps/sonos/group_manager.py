@@ -630,7 +630,8 @@ class SonosGroupManager(hass.Hass):
         members = self.get_state(member, attribute="group_members") or []
         twin = f"{member}_2"
         native = (len(members) > 1 and members[0] == member
-                  and not self.get_state(member, attribute="active_queue") and self.entity_exists(twin))
+                  and not self.get_state(member, attribute="active_queue")
+                  and self.get_state(twin) not in (None, "unavailable", "unknown"))
         return twin if native else member
 
     def _call_speakers(self, data, *keys):
@@ -691,7 +692,8 @@ class SonosGroupManager(hass.Hass):
 
     def _family_detach_round(self, kwargs=None):
         """Unjoin the family speakers still grouped with a detached speaker. The coordinator goes
-        last: unjoining it makes Music Assistant re-form the group, which brings the next round."""
+        last: unjoining it re-forms the group around another member (Music Assistant, or Sonos for
+        a leader without a queue), which brings the next round."""
         self._family_detach_handle = None
         if self._reset_in_progress:
             return
@@ -913,7 +915,7 @@ class SonosGroupManager(hass.Hass):
     def _on_service_call(self, event_name, data, kwargs):
         # e.g. data={'domain':'media_player','service':'join', 'entity_id':'media_player.kitchen'}
         service = data["service"]
-        entity = self._base_entity(data.get("entity_id"))
+        entity = data.get("entity_id")
 
         if self._reset_in_progress and service in ("join", "unjoin"):
             self.log(
@@ -936,7 +938,7 @@ class SonosGroupManager(hass.Hass):
             
         # Special handling for unjoin (ungroup) on master speaker
         if service == "unjoin":
-            ungrouping_entity = entity # This is the speaker being told to unjoin
+            ungrouping_entity = data.get("entity_id") # This is the speaker being told to unjoin
 
             if ungrouping_entity and ungrouping_entity != "all" and ungrouping_entity in self.speakers:
                 self.log(f"Scenario: unjoin_service_for_entity -> {ungrouping_entity}. Will unmute and await solo state.", level="INFO")

@@ -99,7 +99,7 @@ class FamilyDetachTest(unittest.TestCase):
         app = make_detach_app()
         group(app, [KITCHEN, CLAUDIA_ROOM, LIVING, DINING, ROOFTOP])
         app._on_family_unjoin_call(call("unjoin", CLAUDIA_UID, entity_id=[KITCHEN]))
-        group(app, [DINING, CLAUDIA_ROOM, LIVING, ROOFTOP])  # MA re-formed around dining
+        group(app, [DINING, CLAUDIA_ROOM, LIVING, ROOFTOP])  # the group re-formed around dining
         app._family_detach_round()
         self.assertEqual(app.queued, [("unjoin", None, [LIVING, ROOFTOP])])
         group(app, [DINING, CLAUDIA_ROOM])

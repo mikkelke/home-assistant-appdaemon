@@ -13,7 +13,8 @@ from test_group_manager_family_detach import (  # noqa: E402
 
 def make_app(twins=(KITCHEN + "_2", LIVING + "_2")):
     app = make_detach_app()
-    app.entity_exists = lambda entity: entity in twins
+    for twin in twins:
+        app.states[twin] = {"state": "playing", "attributes": {}}
     app.calls = []
     app.call_service = lambda service, **data: app.calls.append((service, data["entity_id"]))
     return app
@@ -41,6 +42,12 @@ class UnjoinTargetTest(unittest.TestCase):
 
     def test_leader_without_a_twin_uses_the_base_entity(self):
         app = make_app(twins=())
+        group(app, [KITCHEN, LIVING])
+        self.assertEqual(unjoined(app, KITCHEN), [("media_player/unjoin", KITCHEN)])
+
+    def test_leader_with_an_unavailable_twin_uses_the_base_entity(self):
+        app = make_app()
+        app.states[KITCHEN + "_2"]["state"] = "unavailable"
         group(app, [KITCHEN, LIVING])
         self.assertEqual(unjoined(app, KITCHEN), [("media_player/unjoin", KITCHEN)])
 
