@@ -180,11 +180,13 @@ def group_actions(mode, sources, targets, states, zone=()):
     leader. Move: only a named source can be the music source and only the targets join
     (the source leaves later, see move_leave_actions). Ungroup: every speaker that
     follows a leader leaves, so the leaders keep playing; family-zone speakers keep their own
-    leader, as auto-group would regroup them. Remove: the named source rooms
+    leader, as auto-group would regroup them, except while a family speaker plays TV audio. Remove: the named source rooms
     that are in a group leave it, leaders last, so the other rooms keep playing. Nothing
     playing gives nothing for join and move.
     """
     if mode == "ungroup":
+        if any(_plays_tv_audio(states.get(speaker)) for speaker in zone):
+            zone = ()
         return [_unjoin(speaker) for speaker, state in states.items()
                 if _group_of(speaker, state)[0] != speaker
                 and not (speaker in zone and _group_of(speaker, state)[0] in zone)]
@@ -458,12 +460,6 @@ class AssistRooms(hass.Hass):
                          level="WARNING")
         return list(dict.fromkeys(speakers))
 
-    def _family_zone(self):
-        zone = [self.speakers[area] for area in FAMILY_AREAS]
-        if self.get_state("binary_sensor.rooftop_charging") == "on":
-            zone.append(self.speakers["rooftop"])
-        return zone
-
     def _with_family_zone(self, sources):
         """The family zone is one room: GroupManager's auto-group pulls a lone family room back,
         so a named family room means the whole zone, plus the rooftop speaker while docked;
@@ -495,7 +491,9 @@ class AssistRooms(hass.Hass):
             if mode is None:
                 self.log(f"{event_name} only: nothing is playing", level="INFO")
                 return
-        actions = group_actions(mode, sources, targets, states, zone=self._family_zone())
+        family = [self.speakers[area] for area in FAMILY_AREAS]
+        zone = self._with_family_zone(family) if mode == "ungroup" else ()
+        actions = group_actions(mode, sources, targets, states, zone=zone)
         if not actions and mode != "move":
             self.log(f"{event_name} {mode}: nothing to do", level="INFO")
         self._run_actions("group", actions)

@@ -335,6 +335,13 @@ class GroupGlue(unittest.TestCase):
         request(app, "join", ["bedroom"], ["kitchen"])
         self.assertEqual(fired(app), [joined(BED, KIT)])
 
+    def test_family_zone_separates_while_a_family_speaker_plays_tv(self):
+        family = [DIN, KIT, LIV]
+        tv = {"state": "playing", "attributes": {"group_members": family, "source": "TV"}}
+        app = make_app({DIN: snap(group=family), KIT: tv, LIV: snap(group=family)})
+        request(app, "ungroup")
+        self.assertEqual(fired(app), [left(KIT), left(LIV)])
+
     def test_ungroup_with_nothing_grouped_sends_nothing(self):
         app = make_app({BED: snap(), KIT: snap("idle")})
         request(app, "ungroup")
