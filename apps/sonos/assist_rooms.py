@@ -473,9 +473,10 @@ class AssistRooms(hass.Hass):
         return self.family + docked_rooftop
 
     def _with_family_zone(self, rooms, zone, docked_rooftop):
-        """Naming a family room means the whole zone. Naming every family room also takes the
-        docked rooftop speaker, TV or not."""
-        if not any(room in rooms for room in self.family):
+        """Naming a family room, or the docked rooftop speaker that GroupManager counts as one,
+        means the whole zone. Naming every family room also takes the docked rooftop speaker,
+        TV or not."""
+        if not any(room in rooms for room in self.family + docked_rooftop):
             return rooms
         rooms = rooms + zone
         if all(f in rooms for f in self.family):
