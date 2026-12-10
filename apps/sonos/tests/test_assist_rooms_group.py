@@ -162,7 +162,6 @@ class MoveDecisions(unittest.TestCase):
         self.assertEqual(ar.move_leave_actions([BED], [KIT], {BED: snap("paused", group)}), [])
         self.assertEqual(ar.move_leave_actions([BED], [KIT], {}), [])
 
-
     def test_a_source_that_is_also_a_target_does_not_leave(self):
         group = [KIT, LIV, BED]
         states = {room: snap(group=group) for room in group}
@@ -174,7 +173,8 @@ class RemoveDecisions(unittest.TestCase):
         group = [BED, KIT, LIV, DIN]
         states = {room: snap(group=group) for room in group}
         self.assertEqual(ar.group_actions("remove", [BED, KIT, LIV, DIN], [], states),
-                         [unjoin(KIT), unjoin(LIV), unjoin(DIN), unjoin(BED)])
+                         [unjoin(KIT), unjoin(LIV), unjoin(DIN),
+                          {"service": "media_player/media_pause", "data": {"entity_id": BED}}])
 
     def test_leader_leaves_last_while_others_stay(self):
         group = [BED, KIT, LIV]
@@ -224,7 +224,6 @@ class ZoneGlue(unittest.TestCase):
         request(app, "ungroup")
         self.assertEqual(fired(app), [left(ROOF)])
 
-
     def test_a_family_room_on_tv_audio_is_joined_and_moved_to_alone(self):
         tv = {"state": "playing", "attributes": {"group_members": [], "source": "TV"}}
         states = {BED: snap(), KIT: tv, LIV: snap("idle"), DIN: snap("idle")}
@@ -234,7 +233,6 @@ class ZoneGlue(unittest.TestCase):
         app = make_app(states)
         request(app, "move", ["bedroom"], ["kitchen"])
         self.assertEqual(fired(app), [joined(BED, KIT)])
-
 
 
 class UngroupDecisions(unittest.TestCase):
@@ -424,6 +422,13 @@ class RemoveGlue(unittest.TestCase):
         app = make_app(states)
         request(app, "remove", "kitchen")
         self.assertEqual(fired(app), [left(KIT)])
+
+    def test_a_group_of_only_named_rooms_pauses_its_leader(self):
+        group = [KIT, LIV, DIN]
+        app = make_app({room: snap(group=group) for room in group})
+        request(app, "remove", "kitchen")
+        self.assertEqual(fired(app), [left(DIN), left(LIV)])
+        app.call_service.assert_called_once_with("media_player/media_pause", entity_id=KIT)
 
     def test_removing_a_non_family_room_leaves_the_zone_playing(self):
         group = [BATH, BED, KIT]

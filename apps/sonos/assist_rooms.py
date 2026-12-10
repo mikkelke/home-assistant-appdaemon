@@ -14,7 +14,8 @@ a request that fails is logged and owns nothing.
 
 Intent events carry area_id. assist_music_here joins the oldest playing music
 group. It can return a correlated result when given a request ID. assist_music_leave
-requests unjoin when grouped, otherwise pauses a playing speaker. assist_radio switches the first room's existing group to radio by starting it on the coordinator.
+requests unjoin when grouped, otherwise pauses a playing speaker. assist_radio
+switches the first room's existing group to radio by starting it on the coordinator.
 Its area_id may name several rooms (a list or a comma separated string). Any
 requested rooms outside the group join it RADIO_JOIN_S later.
 assist_music_everywhere reuses playing music before it tries to start anything.
@@ -36,7 +37,8 @@ the first playing target, else of the first playing room, gains the missing targ
 loses its other rooms the way a move does; other groups keep playing. Ungroup unjoins every
 speaker that follows a leader, so the music keeps playing on the leaders; speakers grouped
 inside the zone stay together. Remove unjoins the named source rooms from their groups,
-leaders last, and leaves the other rooms playing. Except for ungroup and remove, nothing
+leaders last, and leaves the other rooms playing; a leader whose whole group is named is
+paused. Except for ungroup and remove, nothing
 playing means nothing happens. Only rooms listed in speakers take part, which keeps rooms
 that voice never groups out of it.
 """
@@ -183,7 +185,8 @@ def group_actions(mode, sources, targets, states, zone=()):
     (the source leaves later, see move_leave_actions). Ungroup: every speaker that
     follows a leader leaves, so the leaders keep playing, except zone members following a
     leader in the zone (auto-group would regroup them). Remove: the named source rooms
-    that are in a group leave it, leaders last, so the other rooms keep playing. Nothing
+    that are in a group leave it, leaders last, so the other rooms keep playing; a leader whose
+    whole group is named is paused instead, since left alone it would keep playing. Nothing
     playing gives nothing for join and move.
     """
     if mode == "ungroup":
@@ -191,7 +194,14 @@ def group_actions(mode, sources, targets, states, zone=()):
                 if _group_of(speaker, state)[0] not in (zone if speaker in zone else [speaker])]
     if mode == "remove":
         leaving = [s for s in sources if len(_group_of(s, states[s])[1]) > 1]
-        return [_unjoin(s) for s in sorted(leaving, key=lambda s: _group_of(s, states[s])[0] == s)]
+
+        def leave(speaker):
+            leader, members = _group_of(speaker, states[speaker])
+            if speaker == leader and all(m in sources for m in members):
+                return {"service": "media_player/media_pause", "data": {"entity_id": speaker}}
+            return _unjoin(speaker)
+
+        return [leave(s) for s in sorted(leaving, key=lambda s: _group_of(s, states[s])[0] == s)]
     if mode not in ("join", "move"):
         return []
     named = list(dict.fromkeys(sources if mode == "move" else sources + targets))
