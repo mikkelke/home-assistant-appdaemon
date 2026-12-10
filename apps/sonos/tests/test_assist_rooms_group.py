@@ -356,6 +356,15 @@ class RemoveGlue(unittest.TestCase):
         request(app, "remove", "kitchen")
         self.assertEqual(fired(app), [left(KIT)])
 
+    def test_naming_the_whole_family_room_on_tv_audio_still_takes_a_docked_rooftop(self):
+        group = [BATH, KIT, LIV, DIN, ROOF]
+        states = {room: snap(group=group) for room in group}
+        states[LIV] = {"state": "playing", "attributes": {"group_members": group, "source": "TV"}}
+        states["binary_sensor.rooftop_charging"] = {"state": "on"}
+        app = make_app(states)
+        request(app, "remove", "kitchen,living_room,dining_room")
+        self.assertEqual(fired(app), [left(KIT), left(LIV), left(DIN), left(ROOF)])
+
     def test_removing_a_non_family_room_leaves_the_zone_playing(self):
         group = [BATH, BED, KIT]
         app = make_app({room: snap(group=group) for room in group})

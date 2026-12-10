@@ -460,12 +460,14 @@ class AssistRooms(hass.Hass):
         """GroupManager's auto-group pulls a lone family room back, so remove takes the whole
         zone, plus the rooftop speaker while docked; not while a family room plays TV audio."""
         family = [self.speakers[area] for area in FAMILY_AREAS]
-        if not any(f in sources for f in family) or any(
-                _plays_tv_audio(self._read(f)) for f in family):
+        if not any(f in sources for f in family):
             return sources
-        if self.get_state("binary_sensor.rooftop_charging") == "on":
-            family.append(self.speakers["rooftop"])
-        return list(dict.fromkeys(sources + family))
+        if not any(_plays_tv_audio(self._read(f)) for f in family):
+            sources = sources + family
+        docked = self.get_state("binary_sensor.rooftop_charging") == "on"
+        if docked and all(f in sources for f in family):
+            sources = sources + [self.speakers["rooftop"]]
+        return list(dict.fromkeys(sources))
 
     def _on_group_intent(self, event_name, data, kwargs):
         mode = data.get("mode")
