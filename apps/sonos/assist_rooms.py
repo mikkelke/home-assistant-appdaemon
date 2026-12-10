@@ -188,9 +188,8 @@ def group_actions(mode, sources, targets, states, zone=()):
     playing gives nothing for join and move.
     """
     if mode == "ungroup":
-        leaders = {speaker: _group_of(speaker, state)[0] for speaker, state in states.items()}
-        return [_unjoin(speaker) for speaker, leader in leaders.items()
-                if leader != speaker and not (speaker in zone and leader in zone)]
+        return [_unjoin(speaker) for speaker, state in states.items()
+                if _group_of(speaker, state)[0] not in (zone if speaker in zone else [speaker])]
     if mode == "remove":
         leaving = [s for s in sources if len(_group_of(s, states[s])[1]) > 1]
         return [_unjoin(s) for s in sorted(leaving, key=lambda s: _group_of(s, states[s])[0] == s)]
@@ -467,7 +466,6 @@ class AssistRooms(hass.Hass):
         return [self.speakers["rooftop"]] if is_docked else []
 
     def _family_zone(self, docked_rooftop):
-        """The family zone, or nothing while a family room plays TV audio."""
         if any(_plays_tv_audio(self._read(f)) for f in self.family):
             return []
         return self.family + docked_rooftop

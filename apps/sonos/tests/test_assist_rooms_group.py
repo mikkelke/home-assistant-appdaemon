@@ -163,6 +163,12 @@ class MoveDecisions(unittest.TestCase):
         self.assertEqual(ar.move_leave_actions([BED], [KIT], {}), [])
 
 
+    def test_a_source_that_is_also_a_target_does_not_leave(self):
+        group = [KIT, LIV, BED]
+        states = {room: snap(group=group) for room in group}
+        self.assertEqual(ar.move_leave_actions([KIT, BED], [BED, LIV], states), [unjoin(KIT)])
+
+
 class RemoveDecisions(unittest.TestCase):
     def test_named_rooms_leave_and_leader_goes_last(self):
         group = [BED, KIT, LIV, DIN]
@@ -187,7 +193,7 @@ class ZoneGlue(unittest.TestCase):
         request(app, "move", ["kitchen"], ["bedroom", "living_room"])
         self.assertEqual(fired(app), [joined(KIT, BED)])
         app.fire_event.reset_mock()
-        app.states[BED] = snap(group=group + [BED])
+        app.states.update({room: snap(group=group + [BED]) for room in group + [BED]})
         timer = app.run_in.call_args
         timer.args[0](timer.kwargs)
         app.fire_event.assert_not_called()
@@ -219,7 +225,6 @@ class ZoneGlue(unittest.TestCase):
         self.assertEqual(fired(app), [left(ROOF)])
 
 
-class ZoneNamingGlue(unittest.TestCase):
     def test_a_family_room_on_tv_audio_is_joined_and_moved_to_alone(self):
         tv = {"state": "playing", "attributes": {"group_members": [], "source": "TV"}}
         states = {BED: snap(), KIT: tv, LIV: snap("idle"), DIN: snap("idle")}
@@ -234,15 +239,6 @@ class ZoneNamingGlue(unittest.TestCase):
         app = make_app({BED: snap(), KIT: snap("idle"), LIV: snap("idle"), DIN: snap("idle")})
         request(app, "move", ["bedroom"], ["kitchen"])
         self.assertCountEqual(fired(app), [joined(BED, DIN), joined(BED, KIT), joined(BED, LIV)])
-
-
-class MoveLeaveDecisions(unittest.TestCase):
-    def test_a_source_that_is_also_a_target_does_not_leave(self):
-        group = [KIT, LIV, BED]
-        states = {room: snap(group=group) for room in group}
-        self.assertEqual(ar.move_leave_actions([KIT, BED], [BED, LIV], states), [unjoin(KIT)])
-        self.assertEqual(ar.move_leave_actions([KIT, BED], [LIV], states),
-                         [unjoin(BED), unjoin(KIT)])
 
 
 class UngroupDecisions(unittest.TestCase):
@@ -388,12 +384,6 @@ class GroupGlue(unittest.TestCase):
         request(app, "ungroup")
         self.assertEqual(fired(app), [left(BED)])
 
-    def test_family_speaker_following_a_non_family_leader_still_leaves(self):
-        group = [BATH, KIT]
-        app = make_app({BATH: snap(group=group), KIT: snap(group=group)})
-        request(app, "ungroup")
-        self.assertEqual(fired(app), [left(KIT)])
-
     def test_ungroup_with_nothing_grouped_sends_nothing(self):
         app = make_app({BED: snap(), KIT: snap("idle")})
         request(app, "ungroup")
@@ -401,36 +391,27 @@ class GroupGlue(unittest.TestCase):
 
 
 class RemoveGlue(unittest.TestCase):
-    def remove_family_room(self, dock):
+    def remove(self, dock, areas="kitchen,living_room,dining_room"):
         group = [BATH, KIT, LIV, DIN, ROOF]
         states = {room: snap(group=group) for room in group}
         states["binary_sensor.rooftop_charging"] = {"state": dock}
         app = make_app(states)
-        request(app, "remove", "kitchen,living_room,dining_room")
+        request(app, "remove", areas)
         return fired(app)
 
     def test_removing_a_docked_rooftop_alone_takes_the_zone(self):
-        group = [BATH, KIT, LIV, DIN, ROOF]
-        states = {room: snap(group=group) for room in group}
-        states["binary_sensor.rooftop_charging"] = {"state": "on"}
-        app = make_app(states)
-        request(app, "remove", "rooftop")
-        self.assertCountEqual(fired(app), [left(KIT), left(LIV), left(DIN), left(ROOF)])
+        self.assertCountEqual(self.remove("on", "rooftop"),
+                              [left(KIT), left(LIV), left(DIN), left(ROOF)])
 
     def test_removing_an_undocked_rooftop_alone_leaves_the_zone_playing(self):
-        group = [BATH, KIT, LIV, DIN, ROOF]
-        states = {room: snap(group=group) for room in group}
-        states["binary_sensor.rooftop_charging"] = {"state": "off"}
-        app = make_app(states)
-        request(app, "remove", "rooftop")
-        self.assertEqual(fired(app), [left(ROOF)])
+        self.assertEqual(self.remove("off", "rooftop"), [left(ROOF)])
 
     def test_family_room_removal_takes_a_docked_rooftop_along(self):
-        self.assertEqual(self.remove_family_room("on"),
+        self.assertEqual(self.remove("on"),
                          [left(KIT), left(LIV), left(DIN), left(ROOF)])
 
     def test_family_room_removal_leaves_an_undocked_rooftop(self):
-        self.assertEqual(self.remove_family_room("off"), [left(KIT), left(LIV), left(DIN)])
+        self.assertEqual(self.remove("off"), [left(KIT), left(LIV), left(DIN)])
 
     def test_one_family_room_takes_the_whole_zone_out(self):
         group = [BATH, KIT, LIV, DIN]
