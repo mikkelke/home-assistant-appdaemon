@@ -220,17 +220,29 @@ class ZoneGlue(unittest.TestCase):
 
 
 class ZoneNamingGlue(unittest.TestCase):
-    def test_a_docked_rooftop_named_alone_means_the_whole_zone(self):
-        app = make_app({BED: snap(), ROOF: snap("idle"), KIT: snap("idle"), LIV: snap("idle"),
-                        DIN: snap("idle"), "binary_sensor.rooftop_charging": {"state": "on"}})
-        request(app, "join", ["bedroom"], ["rooftop"])
-        self.assertCountEqual(fired(app), [joined(BED, DIN), joined(BED, KIT), joined(BED, LIV),
-                                           joined(BED, ROOF)])
+    def test_a_family_room_on_tv_audio_is_joined_and_moved_to_alone(self):
+        tv = {"state": "playing", "attributes": {"group_members": [], "source": "TV"}}
+        states = {BED: snap(), KIT: tv, LIV: snap("idle"), DIN: snap("idle")}
+        app = make_app(states)
+        request(app, "join", ["bedroom"], ["kitchen"])
+        self.assertEqual(fired(app), [joined(BED, KIT)])
+        app = make_app(states)
+        request(app, "move", ["bedroom"], ["kitchen"])
+        self.assertEqual(fired(app), [joined(BED, KIT)])
 
     def test_move_to_the_kitchen_brings_the_zone_and_the_bedroom_leaves(self):
         app = make_app({BED: snap(), KIT: snap("idle"), LIV: snap("idle"), DIN: snap("idle")})
         request(app, "move", ["bedroom"], ["kitchen"])
         self.assertCountEqual(fired(app), [joined(BED, DIN), joined(BED, KIT), joined(BED, LIV)])
+
+
+class MoveLeaveDecisions(unittest.TestCase):
+    def test_a_source_that_is_also_a_target_does_not_leave(self):
+        group = [KIT, LIV, BED]
+        states = {room: snap(group=group) for room in group}
+        self.assertEqual(ar.move_leave_actions([KIT, BED], [BED, LIV], states), [unjoin(KIT)])
+        self.assertEqual(ar.move_leave_actions([KIT, BED], [LIV], states),
+                         [unjoin(BED), unjoin(KIT)])
 
 
 class UngroupDecisions(unittest.TestCase):
