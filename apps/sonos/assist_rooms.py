@@ -33,9 +33,10 @@ music in exactly the target rooms: the group of the first playing target, else o
 playing room, gains the missing targets and then loses its other rooms the way a move does;
 other groups keep playing. Ungroup unjoins every speaker that follows a leader, so the
 music keeps playing on the leaders. Remove unjoins the named source rooms from their groups,
-leaders last, and leaves the other rooms playing. Except for ungroup and remove, nothing
-playing means nothing happens. Only rooms listed in speakers take part, which keeps
-rooms that voice never groups out of it.
+leaders last, and leaves the other rooms playing; naming one family room takes the whole family
+zone out, plus the rooftop speaker while docked, unless a family room plays TV audio. Except for
+ungroup and remove, nothing playing means nothing happens. Only rooms listed in speakers take
+part, which keeps rooms that voice never groups out of it.
 """
 
 import json
@@ -455,15 +456,16 @@ class AssistRooms(hass.Hass):
                          level="WARNING")
         return list(dict.fromkeys(speakers))
 
-    def _with_docked_rooftop(self, sources):
-        """Removing the whole family room takes the docked rooftop speaker too, else
-        GroupManager's family-zone auto-group uses it as the anchor and pulls the room back."""
+    def _with_family_zone(self, sources):
+        """Removing a family room takes the whole zone out, plus the docked rooftop speaker,
+        or GroupManager's auto-group pulls it back. Not while a family room plays TV audio."""
         family = [self.speakers.get(area) for area in FAMILY_AREAS]
+        if not any(f in sources for f in family) or any(
+                _plays_tv_audio(self._read(f)) for f in family):
+            return sources
         rooftop = self.speakers.get("rooftop")
-        if (rooftop and rooftop not in sources and all(f in sources for f in family)
-                and self.get_state("binary_sensor.rooftop_charging") == "on"):
-            return sources + [rooftop]
-        return sources
+        docked = self.get_state("binary_sensor.rooftop_charging") == "on"
+        return list(dict.fromkeys(sources + family + ([rooftop] if rooftop and docked else [])))
 
     def _on_group_intent(self, event_name, data, kwargs):
         mode = data.get("mode")
@@ -473,7 +475,7 @@ class AssistRooms(hass.Hass):
         sources = self._group_speakers(data.get("source_area"))
         targets = self._group_speakers(data.get("target_areas"))
         if mode == "remove":
-            sources = self._with_docked_rooftop(sources)
+            sources = self._with_family_zone(sources)
         involved = list(self.speakers.values()) if mode in ("only", "ungroup") else sources + targets
         states = {entity: self._read(entity) for entity in dict.fromkeys(involved)}
         if mode == "only":

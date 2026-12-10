@@ -333,6 +333,35 @@ class RemoveGlue(unittest.TestCase):
     def test_family_room_removal_leaves_an_undocked_rooftop(self):
         self.assertEqual(self.remove_family_room("off"), [left(KIT), left(LIV), left(DIN)])
 
+    def test_one_family_room_takes_the_whole_zone_out(self):
+        group = [BATH, KIT, LIV, DIN]
+        states = {room: snap(group=group) for room in group}
+        app = make_app(states)
+        request(app, "remove", "kitchen")
+        self.assertEqual(fired(app), [left(KIT), left(DIN), left(LIV)])
+
+    def test_one_family_room_takes_a_docked_rooftop_along(self):
+        group = [BATH, KIT, LIV, DIN, ROOF]
+        states = {room: snap(group=group) for room in group}
+        states["binary_sensor.rooftop_charging"] = {"state": "on"}
+        app = make_app(states)
+        request(app, "remove", "kitchen")
+        self.assertEqual(fired(app), [left(KIT), left(DIN), left(LIV), left(ROOF)])
+
+    def test_a_family_room_on_tv_audio_keeps_removal_to_the_named_room(self):
+        group = [BATH, KIT, LIV, DIN]
+        states = {room: snap(group=group) for room in group}
+        states[LIV] = {"state": "playing", "attributes": {"group_members": group, "source": "TV"}}
+        app = make_app(states)
+        request(app, "remove", "kitchen")
+        self.assertEqual(fired(app), [left(KIT)])
+
+    def test_removing_a_non_family_room_leaves_the_zone_playing(self):
+        group = [BATH, BED, KIT]
+        app = make_app({room: snap(group=group) for room in group})
+        request(app, "remove", "bedroom")
+        self.assertEqual(fired(app), [left(BED)])
+
 
 class MoveGlue(unittest.TestCase):
     def test_source_leaves_only_after_the_targets_show_in_the_group(self):
