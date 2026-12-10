@@ -619,12 +619,27 @@ class SonosGroupManager(hass.Hass):
             return False
         return user_id not in house
 
+    def _base_entity(self, entity):
+        twin = isinstance(entity, str) and entity.endswith("_2") and entity[:-2] in self.speakers
+        return entity[:-2] if twin else entity
+
+    def _unjoin_target(self, member):
+        """A leader with followers and no Music Assistant queue leaves through its native Sonos
+        twin, so Sonos hands the stream to a remaining member instead of Music Assistant
+        dissolving the group."""
+        members = self.get_state(member, attribute="group_members") or []
+        twin = f"{member}_2"
+        native = (len(members) > 1 and members[0] == member
+                  and not self.get_state(member, attribute="active_queue") and self.entity_exists(twin))
+        return twin if native else member
+
     def _call_speakers(self, data, *keys):
         service_data = data.get("service_data") or {}
         found = []
         for key in keys:
             value = service_data.get(key)
             for entity in [value] if isinstance(value, str) else (value or []):
+                entity = self._base_entity(entity)
                 if entity in self.speakers and entity not in found:
                     found.append(entity)
         return found
@@ -798,7 +813,7 @@ class SonosGroupManager(hass.Hass):
             self.log(f"Executing unjoin: {members}", level="INFO")
             for member in members:
                 try:
-                    self.call_service("media_player/unjoin", entity_id=member)
+                    self.call_service("media_player/unjoin", entity_id=self._unjoin_target(member))
                 except Exception as e:
                     self.log(f"Failed to unjoin {member}: {e}", level="WARNING")
     
@@ -898,7 +913,7 @@ class SonosGroupManager(hass.Hass):
     def _on_service_call(self, event_name, data, kwargs):
         # e.g. data={'domain':'media_player','service':'join', 'entity_id':'media_player.kitchen'}
         service = data["service"]
-        entity = data.get("entity_id")
+        entity = self._base_entity(data.get("entity_id"))
 
         if self._reset_in_progress and service in ("join", "unjoin"):
             self.log(
@@ -921,7 +936,7 @@ class SonosGroupManager(hass.Hass):
             
         # Special handling for unjoin (ungroup) on master speaker
         if service == "unjoin":
-            ungrouping_entity = data.get("entity_id") # This is the speaker being told to unjoin
+            ungrouping_entity = entity # This is the speaker being told to unjoin
 
             if ungrouping_entity and ungrouping_entity != "all" and ungrouping_entity in self.speakers:
                 self.log(f"Scenario: unjoin_service_for_entity -> {ungrouping_entity}. Will unmute and await solo state.", level="INFO")
