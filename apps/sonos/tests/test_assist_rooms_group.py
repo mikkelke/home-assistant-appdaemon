@@ -219,19 +219,13 @@ class ZoneGlue(unittest.TestCase):
         self.assertEqual(fired(app), [left(ROOF)])
 
 
-class AutoGroupOffGlue(unittest.TestCase):
-    def test_family_rooms_act_alone_while_auto_group_is_off(self):
-        app = make_app({BED: snap(), KIT: snap("idle"), LIV: snap("idle"), DIN: snap("idle"),
-                        "input_boolean.family_zone_auto_group_music": {"state": "off"}})
-        request(app, "join", ["bedroom"], ["kitchen"])
-        self.assertEqual(fired(app), [joined(BED, KIT)])
-
-    def test_ungroup_separates_the_family_zone_while_auto_group_is_off(self):
-        group = [DIN, KIT, LIV]
-        app = make_app({**{room: snap(group=group) for room in group},
-                        "input_boolean.family_zone_auto_group_music": {"state": "off"}})
-        request(app, "ungroup")
-        self.assertEqual(fired(app), [left(KIT), left(LIV)])
+class ZoneNamingGlue(unittest.TestCase):
+    def test_a_docked_rooftop_named_alone_means_the_whole_zone(self):
+        app = make_app({BED: snap(), ROOF: snap("idle"), KIT: snap("idle"), LIV: snap("idle"),
+                        DIN: snap("idle"), "binary_sensor.rooftop_charging": {"state": "on"}})
+        request(app, "join", ["bedroom"], ["rooftop"])
+        self.assertCountEqual(fired(app), [joined(BED, DIN), joined(BED, KIT), joined(BED, LIV),
+                                           joined(BED, ROOF)])
 
     def test_move_to_the_kitchen_brings_the_zone_and_the_bedroom_leaves(self):
         app = make_app({BED: snap(), KIT: snap("idle"), LIV: snap("idle"), DIN: snap("idle")})

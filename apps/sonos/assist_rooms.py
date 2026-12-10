@@ -27,7 +27,7 @@ target_areas (area ids as a list or a comma separated string; a multi-room phras
 family room is several ids). The family zone (kitchen, dining room, living room, plus the
 rooftop speaker while docked) is one room: GroupManager's auto-group pulls a lone family room
 back, so naming one family room in any mode means the whole zone, except while a family
-speaker plays TV audio or auto-group is switched off. Join takes the first playing room among
+speaker plays TV audio. Join takes the first playing room among
 the named sources and then the targets as the music source, so "group A with B" works
 whichever of them plays, and every other named room joins the group that source plays in,
 through its leader. Move only accepts a named source: the targets join first, then the source
@@ -182,8 +182,8 @@ def group_actions(mode, sources, targets, states, zone=()):
     music source; every other named speaker not already in its group joins the group's
     leader. Move: only a named source can be the music source and only the targets join
     (the source leaves later, see move_leave_actions). Ungroup: every speaker that
-    follows a leader leaves, so the leaders keep playing, except followers whose leader is
-    in the zone (auto-group would regroup them). Remove: the named source rooms
+    follows a leader leaves, so the leaders keep playing, except zone members following a
+    leader in the zone (auto-group would regroup them). Remove: the named source rooms
     that are in a group leave it, leaders last, so the other rooms keep playing. Nothing
     playing gives nothing for join and move.
     """
@@ -463,10 +463,9 @@ class AssistRooms(hass.Hass):
 
     def _family_zone(self):
         """Speakers that auto-group keeps together: the family rooms plus the rooftop speaker
-        while docked. Empty while a family room plays TV audio or auto-group is switched off."""
+        while docked. Empty while a family room plays TV audio."""
         family = [self.speakers[area] for area in FAMILY_AREAS]
-        if (self.get_state("input_boolean.family_zone_auto_group_music") == "off"
-                or any(_plays_tv_audio(self._read(f)) for f in family)):
+        if any(_plays_tv_audio(self._read(f)) for f in family):
             return []
         return family + self._docked_rooftop()
 
@@ -474,16 +473,17 @@ class AssistRooms(hass.Hass):
         docked = self.get_state("binary_sensor.rooftop_charging") == "on"
         return [self.speakers["rooftop"]] if docked else []
 
-    def _with_family_zone(self, rooms):
-        """The family zone is one room: auto-group pulls a lone family room back, so a named
-        family room means the whole zone. Naming every family room also takes the docked
-        rooftop speaker, whatever auto-group or the TV is doing."""
+    def _with_family_zone(self, rooms, zone):
+        """The family zone is one room: auto-group pulls a lone family room back, so naming a
+        family room, or the docked rooftop speaker, means the whole zone. Naming every family
+        room also takes the docked rooftop speaker, TV or not."""
         family = [self.speakers[area] for area in FAMILY_AREAS]
-        if not any(f in rooms for f in family):
+        docked = self._docked_rooftop()
+        if not any(room in rooms for room in family + docked):
             return rooms
-        rooms = rooms + self._family_zone()
+        rooms = rooms + zone
         if all(f in rooms for f in family):
-            rooms = rooms + self._docked_rooftop()
+            rooms = rooms + docked
         return list(dict.fromkeys(rooms))
 
     def _on_group_intent(self, event_name, data, kwargs):
@@ -493,8 +493,9 @@ class AssistRooms(hass.Hass):
             return
         sources = self._group_speakers(data.get("source_area"))
         targets = self._group_speakers(data.get("target_areas"))
-        sources = self._with_family_zone(sources)
-        targets = self._with_family_zone(targets)
+        zone = self._family_zone()
+        sources = self._with_family_zone(sources, zone)
+        targets = self._with_family_zone(targets, zone)
         involved = list(self.speakers.values()) if mode in ("only", "ungroup") else sources + targets
         states = {entity: self._read(entity) for entity in dict.fromkeys(involved)}
         if mode == "only":
@@ -502,7 +503,6 @@ class AssistRooms(hass.Hass):
             if mode is None:
                 self.log(f"{event_name} only: nothing is playing", level="INFO")
                 return
-        zone = self._family_zone() if mode == "ungroup" else ()
         actions = group_actions(mode, sources, targets, states, zone=zone)
         if not actions and mode != "move":
             self.log(f"{event_name} {mode}: nothing to do", level="INFO")
