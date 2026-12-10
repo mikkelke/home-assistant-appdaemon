@@ -25,9 +25,9 @@ satellites without a configured room speaker are ignored.
 assist_music_group carries mode (join, move, only, ungroup or remove), source_area and
 target_areas (area ids as a list or a comma separated string; a multi-room phrase such as the
 family room is several ids). The family zone (kitchen, dining room, living room, plus the
-rooftop speaker while docked) is one room: GroupManager's auto-group pulls a lone family room
-back, so naming one family room in any mode means the whole zone, except while a family
-speaker plays TV audio. Join takes the first playing room among the named sources and then
+rooftop speaker while docked) is one room: GroupManager's auto-group pulls a lone zone room
+back, so naming one in any mode means the whole zone, except while a family speaker plays TV
+audio. Join takes the first playing room among the named sources and then
 the targets as the music source, so "group A with B" works whichever of them plays, and
 every other named room joins the group that source plays in, through its leader. Move only
 accepts a named source: the targets join first, then the source rooms that are not also
@@ -461,25 +461,19 @@ class AssistRooms(hass.Hass):
                          level="WARNING")
         return list(dict.fromkeys(speakers))
 
-    def _docked_rooftop(self):
-        is_docked = self.get_state("binary_sensor.rooftop_charging") == "on"
-        return [self.speakers["rooftop"]] if is_docked else []
-
-    def _family_zone(self, docked_rooftop):
+    def _family_zone(self):
+        """The rooms that play as one: the family rooms plus the rooftop speaker while docked.
+        Empty while a family room plays TV audio, when single rooms may play alone."""
         if any(_plays_tv_audio(self._read(f)) for f in self.family):
             return []
-        return self.family + docked_rooftop
+        docked = self.get_state("binary_sensor.rooftop_charging") == "on"
+        return self.family + ([self.speakers["rooftop"]] if docked else [])
 
-    def _with_family_zone(self, rooms, zone, docked_rooftop):
-        """Naming a family room, or the docked rooftop speaker that GroupManager counts as one,
-        means the whole zone. Naming every family room also takes the docked rooftop speaker,
-        TV or not."""
-        if not any(room in rooms for room in self.family + docked_rooftop):
-            return rooms
-        rooms = rooms + zone
-        if all(f in rooms for f in self.family):
-            rooms = rooms + docked_rooftop
-        return list(dict.fromkeys(rooms))
+    @staticmethod
+    def _with_family_zone(rooms, zone):
+        """Naming any zone room means the whole zone, since GroupManager's auto-group would
+        pull a lone one back."""
+        return list(dict.fromkeys(rooms + zone)) if any(r in zone for r in rooms) else rooms
 
     def _on_group_intent(self, event_name, data, kwargs):
         mode = data.get("mode")
@@ -488,10 +482,9 @@ class AssistRooms(hass.Hass):
             return
         sources = self._group_speakers(data.get("source_area"))
         targets = self._group_speakers(data.get("target_areas"))
-        docked_rooftop = self._docked_rooftop()
-        zone = self._family_zone(docked_rooftop)
-        sources = self._with_family_zone(sources, zone, docked_rooftop)
-        targets = self._with_family_zone(targets, zone, docked_rooftop)
+        zone = self._family_zone()
+        sources = self._with_family_zone(sources, zone)
+        targets = self._with_family_zone(targets, zone)
         involved = list(self.speakers.values()) if mode in ("only", "ungroup") else sources + targets
         states = {entity: self._read(entity) for entity in dict.fromkeys(involved)}
         if mode == "only":
