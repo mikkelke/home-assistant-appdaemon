@@ -38,7 +38,7 @@ loses its other rooms the way a move does; other groups keep playing. Ungroup un
 speaker that follows a leader, so the music keeps playing on the leaders; speakers grouped
 inside the zone stay together. Remove unjoins the named source rooms from their groups,
 leaders last, and leaves the other rooms playing; a leader whose whole group is named is
-paused. Except for ungroup and remove, nothing
+paused unless it plays TV audio. Except for ungroup and remove, nothing
 playing means nothing happens. Only rooms listed in speakers take part, which keeps rooms
 that voice never groups out of it.
 """
@@ -186,7 +186,8 @@ def group_actions(mode, sources, targets, states, zone=()):
     follows a leader leaves, so the leaders keep playing, except zone members following a
     leader in the zone (auto-group would regroup them). Remove: the named source rooms
     that are in a group leave it, leaders last, so the other rooms keep playing; a leader whose
-    whole group is named is paused instead, since left alone it would keep playing. Nothing
+    whole group is named is paused instead, since left alone it would keep playing, unless it
+    plays TV audio. Nothing
     playing gives nothing for join and move.
     """
     if mode == "ungroup":
