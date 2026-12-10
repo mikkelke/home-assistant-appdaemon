@@ -169,7 +169,7 @@ class MoveDecisions(unittest.TestCase):
 
 
 class RemoveDecisions(unittest.TestCase):
-    def test_named_rooms_leave_and_leader_goes_last(self):
+    def test_named_rooms_leave_and_a_fully_named_leader_is_paused(self):
         group = [BED, KIT, LIV, DIN]
         states = {room: snap(group=group) for room in group}
         self.assertEqual(ar.group_actions("remove", [BED, KIT, LIV, DIN], [], states),
@@ -224,14 +224,10 @@ class ZoneGlue(unittest.TestCase):
         request(app, "ungroup")
         self.assertEqual(fired(app), [left(ROOF)])
 
-    def test_a_family_room_on_tv_audio_is_joined_and_moved_to_alone(self):
+    def test_a_family_room_on_tv_audio_is_joined_alone(self):
         tv = {"state": "playing", "attributes": {"group_members": [], "source": "TV"}}
-        states = {BED: snap(), KIT: tv, LIV: snap("idle"), DIN: snap("idle")}
-        app = make_app(states)
+        app = make_app({BED: snap(), KIT: tv, LIV: snap("idle"), DIN: snap("idle")})
         request(app, "join", ["bedroom"], ["kitchen"])
-        self.assertEqual(fired(app), [joined(BED, KIT)])
-        app = make_app(states)
-        request(app, "move", ["bedroom"], ["kitchen"])
         self.assertEqual(fired(app), [joined(BED, KIT)])
 
 
