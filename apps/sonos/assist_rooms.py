@@ -24,7 +24,10 @@ satellites without a configured room speaker are ignored.
 
 assist_music_group carries mode (join, move, only, ungroup or remove), source_area and target_areas
 (area ids as a list or a comma separated string; a multi-room phrase such as the family
-room is several ids). Join takes the first playing room among the named sources and then
+room is several ids). The family zone (kitchen, dining room, living room, plus the rooftop
+speaker while docked) is one room: GroupManager's auto-group pulls a lone family room back,
+so naming one family room in any mode means the whole zone, except while a family speaker
+plays TV audio. Join takes the first playing room among the named sources and then
 the targets as the music source, so "group A with B" works whichever of them plays, and
 every other named room joins the group that source plays in, through its leader. Move
 only accepts a named source: the targets join first, then the source rooms leave once all
@@ -32,11 +35,10 @@ targets show in their group, which keeps the music going on the targets. Only le
 music in exactly the target rooms: the group of the first playing target, else of the first
 playing room, gains the missing targets and then loses its other rooms the way a move does;
 other groups keep playing. Ungroup unjoins every speaker that follows a leader, so the
-music keeps playing on the leaders, except within the family zone. Remove unjoins the named source rooms from their groups,
-leaders last, and leaves the other rooms playing; naming one family room takes the whole family
-zone out, plus the rooftop speaker while docked, unless a family room plays TV audio. Except for
-ungroup and remove, nothing playing means nothing happens. Only rooms listed in speakers take
-part, which keeps rooms that voice never groups out of it.
+music keeps playing on the leaders; speakers grouped inside the zone stay together. Remove
+unjoins the named source rooms from their groups, leaders last, and leaves the other rooms
+playing. Except for ungroup and remove, nothing playing means nothing happens. Only rooms
+listed in speakers take part, which keeps rooms that voice never groups out of it.
 """
 
 import json
@@ -179,14 +181,12 @@ def group_actions(mode, sources, targets, states, zone=()):
     music source; every other named speaker not already in its group joins the group's
     leader. Move: only a named source can be the music source and only the targets join
     (the source leaves later, see move_leave_actions). Ungroup: every speaker that
-    follows a leader leaves, so the leaders keep playing; family-zone speakers keep their own
-    leader, as auto-group would regroup them, except while a family speaker plays TV audio. Remove: the named source rooms
+    follows a leader leaves, so the leaders keep playing, except followers whose leader is
+    in the zone (auto-group would regroup them). Remove: the named source rooms
     that are in a group leave it, leaders last, so the other rooms keep playing. Nothing
     playing gives nothing for join and move.
     """
     if mode == "ungroup":
-        if any(_plays_tv_audio(states.get(speaker)) for speaker in zone):
-            zone = ()
         return [_unjoin(speaker) for speaker, state in states.items()
                 if _group_of(speaker, state)[0] != speaker
                 and not (speaker in zone and _group_of(speaker, state)[0] in zone)]
@@ -481,9 +481,11 @@ class AssistRooms(hass.Hass):
             return
         sources = self._group_speakers(data.get("source_area"))
         targets = self._group_speakers(data.get("target_areas"))
-        if mode != "ungroup":
-            sources = self._with_family_zone(sources)
-            targets = self._with_family_zone(targets)
+        sources = self._with_family_zone(sources)
+        targets = self._with_family_zone(targets)
+        if mode == "move":
+            leaving = [s for s in sources if s not in targets]
+            mode, sources = ("move", leaving) if leaving else ("join", sources)
         involved = list(self.speakers.values()) if mode in ("only", "ungroup") else sources + targets
         states = {entity: self._read(entity) for entity in dict.fromkeys(involved)}
         if mode == "only":
@@ -491,8 +493,7 @@ class AssistRooms(hass.Hass):
             if mode is None:
                 self.log(f"{event_name} only: nothing is playing", level="INFO")
                 return
-        family = [self.speakers[area] for area in FAMILY_AREAS]
-        zone = self._with_family_zone(family) if mode == "ungroup" else ()
+        zone = self._with_family_zone([self.speakers[FAMILY_AREAS[0]]]) if mode == "ungroup" else ()
         actions = group_actions(mode, sources, targets, states, zone=zone)
         if not actions and mode != "move":
             self.log(f"{event_name} {mode}: nothing to do", level="INFO")

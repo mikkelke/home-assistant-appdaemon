@@ -180,6 +180,41 @@ class RemoveDecisions(unittest.TestCase):
         self.assertEqual(ar.group_actions("remove", [KIT], [], {KIT: snap(group=[KIT])}), [])
 
 
+class ZoneGlue(unittest.TestCase):
+    def test_move_to_another_room_and_the_family_room_keeps_the_zone_playing(self):
+        group = [KIT, LIV, DIN]
+        app = make_app({room: snap(group=group) for room in group} | {BED: snap("idle")})
+        request(app, "move", ["kitchen"], ["bedroom", "living_room"])
+        self.assertEqual(fired(app), [joined(KIT, BED)])
+        app.run_in.assert_not_called()
+
+    def test_move_between_two_family_rooms_does_nothing(self):
+        group = [KIT, LIV, DIN]
+        app = make_app({room: snap(group=group) for room in group})
+        request(app, "move", ["kitchen"], ["living_room"])
+        app.fire_event.assert_not_called()
+
+    def test_only_a_family_room_keeps_the_whole_zone(self):
+        group = [BATH, KIT, LIV, DIN]
+        app = make_app({room: snap(group=group) for room in group})
+        request(app, "only", None, ["kitchen"])
+        self.assertEqual(fired(app), [left(BATH)])
+
+    def test_ungroup_keeps_a_docked_rooftop_with_its_family_leader(self):
+        group = [DIN, KIT, LIV, ROOF]
+        app = make_app({**{room: snap(group=group) for room in group},
+                        "binary_sensor.rooftop_charging": {"state": "on"}})
+        request(app, "ungroup")
+        app.fire_event.assert_not_called()
+
+    def test_ungroup_separates_an_undocked_rooftop(self):
+        group = [DIN, KIT, LIV, ROOF]
+        app = make_app({**{room: snap(group=group) for room in group},
+                        "binary_sensor.rooftop_charging": {"state": "off"}})
+        request(app, "ungroup")
+        self.assertEqual(fired(app), [left(ROOF)])
+
+
 class UngroupDecisions(unittest.TestCase):
     def test_followers_leave_and_leaders_keep_playing(self):
         group = [BED, KIT, LIV]
