@@ -812,12 +812,13 @@ class SonosGroupManager(hass.Hass):
                 group_members=members
             )
         elif op_type == "unjoin":
-            self.log(f"Executing unjoin: {members}", level="INFO")
             for member in members:
+                target = self._unjoin_target(member)
+                self.log(f"Executing unjoin: {target}", level="INFO")
                 try:
-                    self.call_service("media_player/unjoin", entity_id=self._unjoin_target(member))
+                    self.call_service("media_player/unjoin", entity_id=target)
                 except Exception as e:
-                    self.log(f"Failed to unjoin {member}: {e}", level="WARNING")
+                    self.log(f"Failed to unjoin {target}: {e}", level="WARNING")
     
     def _process_group_operation_queue(self, kwargs=None):
         """Process the next operation in the queue"""
