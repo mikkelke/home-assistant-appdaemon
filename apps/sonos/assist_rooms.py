@@ -32,7 +32,7 @@ targets show in their group, which keeps the music going on the targets. Only le
 music in exactly the target rooms: the group of the first playing target, else of the first
 playing room, gains the missing targets and then loses its other rooms the way a move does;
 other groups keep playing. Ungroup unjoins every speaker that follows a leader, so the
-music keeps playing on the leaders. Remove unjoins the named source rooms from their groups,
+music keeps playing on the leaders, except within the family zone. Remove unjoins the named source rooms from their groups,
 leaders last, and leaves the other rooms playing; naming one family room takes the whole family
 zone out, plus the rooftop speaker while docked, unless a family room plays TV audio. Except for
 ungroup and remove, nothing playing means nothing happens. Only rooms listed in speakers take
@@ -172,20 +172,22 @@ def _unjoin(speaker):
     return {"event": "request_sonos_group_unjoin", "data": {"entity_id": speaker}}
 
 
-def group_actions(mode, sources, targets, states):
+def group_actions(mode, sources, targets, states, zone=()):
     """Decide the group requests for one grouping voice request from player snapshots.
 
     Join: the first playing speaker among the named sources, then the targets, is the
     music source; every other named speaker not already in its group joins the group's
     leader. Move: only a named source can be the music source and only the targets join
     (the source leaves later, see move_leave_actions). Ungroup: every speaker that
-    follows a leader leaves, so the leaders keep playing. Remove: the named source rooms
+    follows a leader leaves, so the leaders keep playing; family-zone speakers keep their own
+    leader, as auto-group would regroup them. Remove: the named source rooms
     that are in a group leave it, leaders last, so the other rooms keep playing. Nothing
     playing gives nothing for join and move.
     """
     if mode == "ungroup":
         return [_unjoin(speaker) for speaker, state in states.items()
-                if _group_of(speaker, state)[0] != speaker]
+                if _group_of(speaker, state)[0] != speaker
+                and not (speaker in zone and _group_of(speaker, state)[0] in zone)]
     if mode == "remove":
         leaving = [s for s in sources if len(_group_of(s, states[s])[1]) > 1]
         return [_unjoin(s) for s in sorted(leaving, key=lambda s: _group_of(s, states[s])[0] == s)]
@@ -456,9 +458,16 @@ class AssistRooms(hass.Hass):
                          level="WARNING")
         return list(dict.fromkeys(speakers))
 
+    def _family_zone(self):
+        zone = [self.speakers[area] for area in FAMILY_AREAS]
+        if self.get_state("binary_sensor.rooftop_charging") == "on":
+            zone.append(self.speakers["rooftop"])
+        return zone
+
     def _with_family_zone(self, sources):
-        """GroupManager's auto-group pulls a lone family room back, so remove takes the whole
-        zone, plus the rooftop speaker while docked; not while a family room plays TV audio."""
+        """The family zone is one room: GroupManager's auto-group pulls a lone family room back,
+        so a named family room means the whole zone, plus the rooftop speaker while docked;
+        not while a family room plays TV audio."""
         family = [self.speakers[area] for area in FAMILY_AREAS]
         if not any(f in sources for f in family):
             return sources
@@ -476,8 +485,9 @@ class AssistRooms(hass.Hass):
             return
         sources = self._group_speakers(data.get("source_area"))
         targets = self._group_speakers(data.get("target_areas"))
-        if mode == "remove":
+        if mode != "ungroup":
             sources = self._with_family_zone(sources)
+            targets = self._with_family_zone(targets)
         involved = list(self.speakers.values()) if mode in ("only", "ungroup") else sources + targets
         states = {entity: self._read(entity) for entity in dict.fromkeys(involved)}
         if mode == "only":
@@ -485,7 +495,7 @@ class AssistRooms(hass.Hass):
             if mode is None:
                 self.log(f"{event_name} only: nothing is playing", level="INFO")
                 return
-        actions = group_actions(mode, sources, targets, states)
+        actions = group_actions(mode, sources, targets, states, zone=self._family_zone())
         if not actions and mode != "move":
             self.log(f"{event_name} {mode}: nothing to do", level="INFO")
         self._run_actions("group", actions)

@@ -245,16 +245,21 @@ class GroupGlue(unittest.TestCase):
         self.assertIn("assist_music_group", {call.args[1] for call in app.listen_event.call_args_list})
 
     def test_join_sends_one_request_per_target_with_the_leader_as_master(self):
-        app = make_app({BED: snap(), KIT: snap("idle"), LIV: snap("idle")})
-        request(app, "join", ["bedroom"], ["kitchen", "living_room"])
-        self.assertEqual(fired(app), [joined(BED, KIT), joined(BED, LIV)])
+        app = make_app({BED: snap(), BATH: snap("idle"), GUEST: snap("idle")})
+        request(app, "join", ["bedroom"], ["guest_bathroom", "bathroom"])
+        self.assertEqual(fired(app), [joined(BED, GUEST), joined(BED, BATH)])
         app.call_service.assert_not_called()
         app.run_in.assert_not_called()
 
     def test_areas_may_arrive_as_a_comma_separated_string(self):
-        app = make_app({KIT: snap(), LIV: snap("idle"), DIN: snap("idle")})
-        request(app, "join", "kitchen", "living_room, dining_room")
-        self.assertEqual(fired(app), [joined(KIT, LIV), joined(KIT, DIN)])
+        app = make_app({BATH: snap(), BED: snap("idle"), GUEST: snap("idle")})
+        request(app, "join", "bathroom", "bedroom, guest_bathroom")
+        self.assertEqual(fired(app), [joined(BATH, BED), joined(BATH, GUEST)])
+
+    def test_one_family_room_as_target_brings_the_whole_zone(self):
+        app = make_app({BED: snap(), KIT: snap("idle"), LIV: snap("idle"), DIN: snap("idle")})
+        request(app, "join", ["bedroom"], ["kitchen"])
+        self.assertCountEqual(fired(app), [joined(BED, DIN), joined(BED, KIT), joined(BED, LIV)])
 
     def test_family_room_as_source_pulls_every_family_speaker(self):
         app = make_app({LIV: snap("idle"), KIT: snap("idle"), DIN: snap(), BED: snap("idle")})
@@ -262,9 +267,9 @@ class GroupGlue(unittest.TestCase):
         self.assertEqual(fired(app), [joined(DIN, LIV), joined(DIN, KIT), joined(DIN, BED)])
 
     def test_rooms_without_a_speaker_are_dropped_with_a_warning(self):
-        app = make_app({BED: snap(), KIT: snap("idle")})
-        request(app, "join", ["bedroom"], ["hallway", "spare_room", "kitchen", ""])
-        self.assertEqual(fired(app), [joined(BED, KIT)])
+        app = make_app({BED: snap(), GUEST: snap("idle")})
+        request(app, "join", ["bedroom"], ["hallway", "spare_room", "guest_bathroom", ""])
+        self.assertEqual(fired(app), [joined(BED, GUEST)])
         warned = [call.args[0] for call in app.log.call_args_list
                   if call.kwargs.get("level") == "WARNING"]
         self.assertEqual(len(warned), 2)
@@ -310,6 +315,25 @@ class GroupGlue(unittest.TestCase):
                         outsider: snap(group=group)})
         request(app, "ungroup")
         self.assertEqual(fired(app), [left(KIT)])
+
+    def test_family_zone_stays_grouped_but_other_rooms_leave(self):
+        family = [DIN, KIT, LIV]
+        app = make_app({**{room: snap(group=family) for room in family},
+                        BED: snap(group=[BATH, BED]), BATH: snap(group=[BATH, BED])})
+        request(app, "ungroup")
+        self.assertEqual(fired(app), [left(BED)])
+
+    def test_family_speaker_following_a_non_family_leader_still_leaves(self):
+        group = [BATH, KIT]
+        app = make_app({BATH: snap(group=group), KIT: snap(group=group)})
+        request(app, "ungroup")
+        self.assertEqual(fired(app), [left(KIT)])
+
+    def test_family_room_on_tv_audio_is_named_alone(self):
+        tv = {"state": "playing", "attributes": {"group_members": [], "source": "TV"}}
+        app = make_app({BED: snap(), KIT: tv, LIV: snap("idle"), DIN: snap("idle")})
+        request(app, "join", ["bedroom"], ["kitchen"])
+        self.assertEqual(fired(app), [joined(BED, KIT)])
 
     def test_ungroup_with_nothing_grouped_sends_nothing(self):
         app = make_app({BED: snap(), KIT: snap("idle")})
@@ -374,24 +398,24 @@ class RemoveGlue(unittest.TestCase):
 
 class MoveGlue(unittest.TestCase):
     def test_source_leaves_only_after_the_targets_show_in_the_group(self):
-        app = make_app({BED: snap(), KIT: snap("idle")})
-        request(app, "move", ["bedroom"], ["kitchen"])
-        self.assertEqual(fired(app), [joined(BED, KIT)])
+        app = make_app({BED: snap(), GUEST: snap("idle")})
+        request(app, "move", ["bedroom"], ["guest_bathroom"])
+        self.assertEqual(fired(app), [joined(BED, GUEST)])
         timer = app.run_in.call_args
         self.assertEqual(timer.args[1], ar.MOVE_POLL_S)
         app.fire_event.reset_mock()
         timer.args[0](timer.kwargs)
         app.fire_event.assert_not_called()
         timer = app.run_in.call_args
-        app.states[BED] = snap(group=[BED, KIT])
+        app.states[BED] = snap(group=[BED, GUEST])
         timer.args[0](timer.kwargs)
         self.assertEqual(fired(app), [left(BED)])
         self.assertEqual(app.run_in.call_count, 2)
 
     def test_targets_already_in_the_group_let_the_source_leave_at_once(self):
-        group = [BED, KIT]
-        app = make_app({BED: snap(group=group), KIT: snap(group=group)})
-        request(app, "move", ["bedroom"], ["kitchen"])
+        group = [BED, GUEST]
+        app = make_app({BED: snap(group=group), GUEST: snap(group=group)})
+        request(app, "move", ["bedroom"], ["guest_bathroom"])
         self.assertEqual(fired(app), [left(BED)])
         app.run_in.assert_not_called()
 
