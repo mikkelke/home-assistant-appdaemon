@@ -29,9 +29,10 @@ rooftop speaker while docked) is one room: GroupManager's auto-group pulls a lon
 back, so naming one family room in any mode means the whole zone, except while a family
 speaker plays TV audio. Join takes the first playing room among the named sources and then
 the targets as the music source, so "group A with B" works whichever of them plays, and
-every other named room joins the group that source plays in, through its leader. Move only accepts a named source: the targets join first, then the source
-rooms that are not also targets leave once all targets show in their group, which keeps the
-music going on the targets. Only leaves the music in exactly the target rooms: the group of
+every other named room joins the group that source plays in, through its leader. Move only
+accepts a named source: the targets join first, then the source rooms that are not also
+targets leave once all targets show in their group, which keeps the music going on the
+targets. Only leaves the music in exactly the target rooms: the group of
 the first playing target, else of the first playing room, gains the missing targets and then
 loses its other rooms the way a move does; other groups keep playing. Ungroup unjoins every
 speaker that follows a leader, so the music keeps playing on the leaders; speakers grouped
