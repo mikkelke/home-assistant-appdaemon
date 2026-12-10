@@ -426,6 +426,15 @@ class RemoveGlue(unittest.TestCase):
         self.assertEqual(fired(app), [left(DIN), left(LIV)])
         app.call_service.assert_called_once_with("media_player/media_pause", entity_id=KIT)
 
+    def test_a_tv_leader_of_a_fully_named_group_is_not_paused(self):
+        group = [KIT, LIV, DIN]
+        states = {room: snap(group=group) for room in group}
+        states[KIT] = {"state": "playing", "attributes": {"group_members": group, "source": "TV"}}
+        app = make_app(states)
+        request(app, "remove", "kitchen,living_room,dining_room")
+        self.assertEqual(fired(app), [left(LIV), left(DIN), left(KIT)])
+        app.call_service.assert_not_called()
+
     def test_removing_a_non_family_room_leaves_the_zone_playing(self):
         group = [BATH, BED, KIT]
         app = make_app({room: snap(group=group) for room in group})

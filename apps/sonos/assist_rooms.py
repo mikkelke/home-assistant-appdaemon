@@ -197,7 +197,8 @@ def group_actions(mode, sources, targets, states, zone=()):
 
         def leave(speaker):
             leader, members = _group_of(speaker, states[speaker])
-            if speaker == leader and all(m in sources for m in members):
+            if (speaker == leader and all(m in sources for m in members)
+                    and not _plays_tv_audio(states[speaker])):
                 return {"service": "media_player/media_pause", "data": {"entity_id": speaker}}
             return _unjoin(speaker)
 
