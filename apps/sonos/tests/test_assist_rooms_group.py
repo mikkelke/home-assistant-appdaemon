@@ -186,7 +186,11 @@ class ZoneGlue(unittest.TestCase):
         app = make_app({room: snap(group=group) for room in group} | {BED: snap("idle")})
         request(app, "move", ["kitchen"], ["bedroom", "living_room"])
         self.assertEqual(fired(app), [joined(KIT, BED)])
-        app.run_in.assert_not_called()
+        app.fire_event.reset_mock()
+        app.states[BED] = snap(group=group + [BED])
+        timer = app.run_in.call_args
+        timer.args[0](timer.kwargs)
+        app.fire_event.assert_not_called()
 
     def test_move_between_two_family_rooms_does_nothing(self):
         group = [KIT, LIV, DIN]
@@ -213,6 +217,26 @@ class ZoneGlue(unittest.TestCase):
                         "binary_sensor.rooftop_charging": {"state": "off"}})
         request(app, "ungroup")
         self.assertEqual(fired(app), [left(ROOF)])
+
+
+class AutoGroupOffGlue(unittest.TestCase):
+    def test_family_rooms_act_alone_while_auto_group_is_off(self):
+        app = make_app({BED: snap(), KIT: snap("idle"), LIV: snap("idle"), DIN: snap("idle"),
+                        "input_boolean.family_zone_auto_group_music": {"state": "off"}})
+        request(app, "join", ["bedroom"], ["kitchen"])
+        self.assertEqual(fired(app), [joined(BED, KIT)])
+
+    def test_ungroup_separates_the_family_zone_while_auto_group_is_off(self):
+        group = [DIN, KIT, LIV]
+        app = make_app({**{room: snap(group=group) for room in group},
+                        "input_boolean.family_zone_auto_group_music": {"state": "off"}})
+        request(app, "ungroup")
+        self.assertEqual(fired(app), [left(KIT), left(LIV)])
+
+    def test_move_to_the_kitchen_brings_the_zone_and_the_bedroom_leaves(self):
+        app = make_app({BED: snap(), KIT: snap("idle"), LIV: snap("idle"), DIN: snap("idle")})
+        request(app, "move", ["bedroom"], ["kitchen"])
+        self.assertCountEqual(fired(app), [joined(BED, DIN), joined(BED, KIT), joined(BED, LIV)])
 
 
 class UngroupDecisions(unittest.TestCase):
@@ -363,19 +387,6 @@ class GroupGlue(unittest.TestCase):
         app = make_app({BATH: snap(group=group), KIT: snap(group=group)})
         request(app, "ungroup")
         self.assertEqual(fired(app), [left(KIT)])
-
-    def test_family_room_on_tv_audio_is_named_alone(self):
-        tv = {"state": "playing", "attributes": {"group_members": [], "source": "TV"}}
-        app = make_app({BED: snap(), KIT: tv, LIV: snap("idle"), DIN: snap("idle")})
-        request(app, "join", ["bedroom"], ["kitchen"])
-        self.assertEqual(fired(app), [joined(BED, KIT)])
-
-    def test_family_zone_separates_while_a_family_speaker_plays_tv(self):
-        family = [DIN, KIT, LIV]
-        tv = {"state": "playing", "attributes": {"group_members": family, "source": "TV"}}
-        app = make_app({DIN: snap(group=family), KIT: tv, LIV: snap(group=family)})
-        request(app, "ungroup")
-        self.assertEqual(fired(app), [left(KIT), left(LIV)])
 
     def test_ungroup_with_nothing_grouped_sends_nothing(self):
         app = make_app({BED: snap(), KIT: snap("idle")})

@@ -22,23 +22,24 @@ assist_music_everywhere reuses playing music before it tries to start anything.
 Group requests use GroupManager's custom events. Unknown areas warn and do nothing;
 satellites without a configured room speaker are ignored.
 
-assist_music_group carries mode (join, move, only, ungroup or remove), source_area and target_areas
-(area ids as a list or a comma separated string; a multi-room phrase such as the family
-room is several ids). The family zone (kitchen, dining room, living room, plus the rooftop
-speaker while docked) is one room: GroupManager's auto-group pulls a lone family room back,
-so naming one family room in any mode means the whole zone, except while a family speaker
-plays TV audio. Join takes the first playing room among the named sources and then
-the targets as the music source, so "group A with B" works whichever of them plays, and
-every other named room joins the group that source plays in, through its leader. Move
-only accepts a named source: the targets join first, then the source rooms leave once all
-targets show in their group, which keeps the music going on the targets. Only leaves the
-music in exactly the target rooms: the group of the first playing target, else of the first
-playing room, gains the missing targets and then loses its other rooms the way a move does;
-other groups keep playing. Ungroup unjoins every speaker that follows a leader, so the
-music keeps playing on the leaders; speakers grouped inside the zone stay together. Remove
-unjoins the named source rooms from their groups, leaders last, and leaves the other rooms
-playing. Except for ungroup and remove, nothing playing means nothing happens. Only rooms
-listed in speakers take part, which keeps rooms that voice never groups out of it.
+assist_music_group carries mode (join, move, only, ungroup or remove), source_area and
+target_areas (area ids as a list or a comma separated string; a multi-room phrase such as the
+family room is several ids). The family zone (kitchen, dining room, living room, plus the
+rooftop speaker while docked) is one room: GroupManager's auto-group pulls a lone family room
+back, so naming one family room in any mode means the whole zone, except while a family
+speaker plays TV audio or auto-group is switched off. Join takes the first playing room among
+the named sources and then the targets as the music source, so "group A with B" works
+whichever of them plays, and every other named room joins the group that source plays in,
+through its leader. Move only accepts a named source: the targets join first, then the source
+rooms that are not also targets leave once all targets show in their group, which keeps the
+music going on the targets. Only leaves the music in exactly the target rooms: the group of
+the first playing target, else of the first playing room, gains the missing targets and then
+loses its other rooms the way a move does; other groups keep playing. Ungroup unjoins every
+speaker that follows a leader, so the music keeps playing on the leaders; speakers grouped
+inside the zone stay together. Remove unjoins the named source rooms from their groups,
+leaders last, and leaves the other rooms playing. Except for ungroup and remove, nothing
+playing means nothing happens. Only rooms listed in speakers take part, which keeps rooms
+that voice never groups out of it.
 """
 
 import json
@@ -187,9 +188,9 @@ def group_actions(mode, sources, targets, states, zone=()):
     playing gives nothing for join and move.
     """
     if mode == "ungroup":
-        return [_unjoin(speaker) for speaker, state in states.items()
-                if _group_of(speaker, state)[0] != speaker
-                and not (speaker in zone and _group_of(speaker, state)[0] in zone)]
+        leaders = {speaker: _group_of(speaker, state)[0] for speaker, state in states.items()}
+        return [_unjoin(speaker) for speaker, leader in leaders.items()
+                if leader != speaker and not (speaker in zone and leader in zone)]
     if mode == "remove":
         leaving = [s for s in sources if len(_group_of(s, states[s])[1]) > 1]
         return [_unjoin(s) for s in sorted(leaving, key=lambda s: _group_of(s, states[s])[0] == s)]
@@ -233,7 +234,7 @@ def move_leave_actions(sources, targets, states):
     leader, members = _group_of(source, states[source])
     if any(t not in members for t in moved):
         return None
-    leavers = [s for s in dict.fromkeys(sources) if s in members]
+    leavers = [s for s in dict.fromkeys(sources) if s in members and s not in targets]
     return [_unjoin(s) for s in sorted(leavers, key=lambda s: s == leader)]
 
 
@@ -460,19 +461,30 @@ class AssistRooms(hass.Hass):
                          level="WARNING")
         return list(dict.fromkeys(speakers))
 
-    def _with_family_zone(self, sources):
-        """The family zone is one room: GroupManager's auto-group pulls a lone family room back,
-        so a named family room means the whole zone, plus the rooftop speaker while docked;
-        not while a family room plays TV audio."""
+    def _family_zone(self):
+        """Speakers that auto-group keeps together: the family rooms plus the rooftop speaker
+        while docked. Empty while a family room plays TV audio or auto-group is switched off."""
         family = [self.speakers[area] for area in FAMILY_AREAS]
-        if not any(f in sources for f in family):
-            return sources
-        if not any(_plays_tv_audio(self._read(f)) for f in family):
-            sources = sources + family
+        if (self.get_state("input_boolean.family_zone_auto_group_music") == "off"
+                or any(_plays_tv_audio(self._read(f)) for f in family)):
+            return []
+        return family + self._docked_rooftop()
+
+    def _docked_rooftop(self):
         docked = self.get_state("binary_sensor.rooftop_charging") == "on"
-        if docked and all(f in sources for f in family):
-            sources = sources + [self.speakers["rooftop"]]
-        return list(dict.fromkeys(sources))
+        return [self.speakers["rooftop"]] if docked else []
+
+    def _with_family_zone(self, rooms):
+        """The family zone is one room: auto-group pulls a lone family room back, so a named
+        family room means the whole zone. Naming every family room also takes the docked
+        rooftop speaker, whatever auto-group or the TV is doing."""
+        family = [self.speakers[area] for area in FAMILY_AREAS]
+        if not any(f in rooms for f in family):
+            return rooms
+        rooms = rooms + self._family_zone()
+        if all(f in rooms for f in family):
+            rooms = rooms + self._docked_rooftop()
+        return list(dict.fromkeys(rooms))
 
     def _on_group_intent(self, event_name, data, kwargs):
         mode = data.get("mode")
@@ -483,9 +495,6 @@ class AssistRooms(hass.Hass):
         targets = self._group_speakers(data.get("target_areas"))
         sources = self._with_family_zone(sources)
         targets = self._with_family_zone(targets)
-        if mode == "move":
-            leaving = [s for s in sources if s not in targets]
-            mode, sources = ("move", leaving) if leaving else ("join", sources)
         involved = list(self.speakers.values()) if mode in ("only", "ungroup") else sources + targets
         states = {entity: self._read(entity) for entity in dict.fromkeys(involved)}
         if mode == "only":
@@ -493,7 +502,7 @@ class AssistRooms(hass.Hass):
             if mode is None:
                 self.log(f"{event_name} only: nothing is playing", level="INFO")
                 return
-        zone = self._with_family_zone([self.speakers[FAMILY_AREAS[0]]]) if mode == "ungroup" else ()
+        zone = self._family_zone() if mode == "ungroup" else ()
         actions = group_actions(mode, sources, targets, states, zone=zone)
         if not actions and mode != "move":
             self.log(f"{event_name} {mode}: nothing to do", level="INFO")
