@@ -35,6 +35,8 @@ class ToastBlink(hass.Hass):
         self.min_gap_min = int(self.args.get("min_gap_min", 10))
         self.blinks = int(self.args.get("blinks", 10))
         self.step_s = float(self.args.get("step_s", 0.5))
+        self.message = self.args.get("message", "Cheers!")
+        self.notifier = self.get_app("SonosNotifier")
         self._running = False
 
         now = self.get_now()
@@ -51,7 +53,16 @@ class ToastBlink(hass.Hass):
             return
         self._running = True
         self.log("Toast blink start")
+        self._speak()
         self._step(0)
+
+    def _speak(self):
+        if not self.message or self.notifier is None:
+            return
+        try:
+            self.notifier.notify(self.message)
+        except Exception as exc:
+            self.log("Toast speech failed: %s" % exc, level="WARNING")
 
     def _step(self, i):
         total = self.blinks * 2

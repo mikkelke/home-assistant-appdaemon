@@ -5,6 +5,8 @@
 ToastBlink:
   module: toast_blink
   class: ToastBlink
+  dependencies: SonosNotifier
+  message: "Cheers!"
   switch: switch.christmas_tree_light
   date: "2026-12-11"
   start_hour: 13
