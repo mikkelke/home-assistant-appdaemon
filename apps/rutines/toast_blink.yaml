@@ -1,0 +1,15 @@
+# /conf/apps/rutines/toast_blink.yaml
+# The Christmas tree blinks ten times, twice per hour at random times, to signal a toast. Only runs on `date`.
+# Test now: fire the event toast_blink_test.
+
+ToastBlink:
+  module: toast_blink
+  class: ToastBlink
+  switch: switch.christmas_tree_light
+  date: "2026-12-11"
+  start_hour: 13
+  end_hour: 22
+  per_hour: 2
+  min_gap_min: 10
+  blinks: 10
+  step_s: 0.5
