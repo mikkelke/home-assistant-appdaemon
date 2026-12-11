@@ -13,5 +13,8 @@ ToastBlink:
   end_hour: 22
   per_hour: 2
   min_gap_min: 10
+  boost:
+    13: 4
+    14: 4
   blinks: 10
   step_s: 0.5

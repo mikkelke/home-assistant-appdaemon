@@ -6,14 +6,15 @@ from datetime import datetime, timedelta
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 
 
-def plan_times(now, date, start_hour, end_hour, per_hour, min_gap_min, rng=random):
+def plan_times(now, date, start_hour, end_hour, per_hour, min_gap_min, rng=random, boost=None):
     """Random toast times for the hours of `date` between start_hour and end_hour that are still ahead of `now`."""
     times = []
     for hour in range(start_hour, end_hour):
         base = datetime(date.year, date.month, date.day, hour, tzinfo=now.tzinfo)
         picked = []
+        target = (boost or {}).get(hour, per_hour)
         for _ in range(500):
-            if len(picked) == per_hour:
+            if len(picked) == target:
                 break
             minute = rng.randint(0, 59)
             if all(abs(minute - m) >= min_gap_min for m in picked):
@@ -33,6 +34,7 @@ class ToastBlink(hass.Hass):
         self.end_hour = int(self.args.get("end_hour", 22))
         self.per_hour = int(self.args.get("per_hour", 2))
         self.min_gap_min = int(self.args.get("min_gap_min", 10))
+        self.boost = {int(h): int(n) for h, n in (self.args.get("boost") or {}).items()}
         self.blinks = int(self.args.get("blinks", 10))
         self.step_s = float(self.args.get("step_s", 0.5))
         self.message = self.args.get("message", "Cheers!")
@@ -40,7 +42,7 @@ class ToastBlink(hass.Hass):
         self._running = False
 
         now = self.get_now()
-        for when in plan_times(now, self.date, self.start_hour, self.end_hour, self.per_hour, self.min_gap_min):
+        for when in plan_times(now, self.date, self.start_hour, self.end_hour, self.per_hour, self.min_gap_min, boost=self.boost):
             self.run_at(self._start, when)
             self.log("Toast planned %s" % when.strftime("%H:%M:%S"))
         self.listen_event(self._start, "toast_blink_test")

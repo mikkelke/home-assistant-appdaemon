@@ -42,3 +42,9 @@ class PlanTimes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_boost_hours_get_more_times(self):
+        now = datetime(2026, 12, 11, 12, 30, tzinfo=timezone.utc)
+        times = plan_times(now, D, 13, 22, 2, 10, random.Random(3), boost={13: 4, 14: 4})
+        counts = {h: sum(1 for t in times if t.hour == h) for h in range(13, 22)}
+        self.assertEqual((counts[13], counts[14], counts[15]), (4, 4, 2))
