@@ -138,7 +138,8 @@ FamilyRoomLights:
              , "light.kitchen_counter_lights"
              , "light.island_lights"
              , "light.hallway_lights"
-             , "light.family_room_plant_lights" ]
+             , "light.family_room_plant_lights"
+             , "switch.christmas_tree_light" ]
 
   # Sleep modes (if any of these are "on", on-trigger only island_lights).
   # house_night_mode is the load-bearing one (2026-08-12): it LATCHES for the whole night,
