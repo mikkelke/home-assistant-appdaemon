@@ -16,7 +16,7 @@ import upcoming_maint as maint  # noqa: E402
 import upcoming_runs as runs  # noqa: E402
 
 MIELE = ("dishwasher:hygiene", "dishwasher:filters", "dishwasher:check", "washer:drum", "washer:inlet", "dryer:plinth")
-XBLOOM = ("coffee:rinse", "coffee:burrs", "coffee:descale")
+XBLOOM = ("coffee:rinse", "coffee:burrs")
 
 
 class CoverageTests(unittest.TestCase):
@@ -61,8 +61,6 @@ class SafetyNoteTests(unittest.TestCase):
         self.assertIn("cool", self.warn("coffee:rinse"))
         self.assertIn("unplug", self.warn("coffee:burrs"))
         self.assertIn("water on the burrs", self.warn("coffee:burrs"))
-        self.assertIn("vinegar", self.warn("coffee:descale"))
-        self.assertIn("hot", self.warn("coffee:descale"))
 
     def test_the_stick_filters_dry_before_refitting_without_detergent_or_a_dishwasher(self):
         for word in ("damp", "detergent", "dishwasher"):
@@ -141,11 +139,6 @@ class StepContentTests(unittest.TestCase):
     def test_the_dryer_covers_the_plinth_filter_and_the_air_path(self):
         text = self.steps("dryer:plinth")
         for word in ("plinth flap", "plinth filter", "lint filters", "long nozzle", "filter lamp"):
-            self.assertIn(word, text)
-
-    def test_the_descale_runs_twice_once_with_the_descaler_and_once_to_rinse(self):
-        text = self.steps("coffee:descale")
-        for word in ("descaling powder", "descaling program", "clean water", "again"):
             self.assertIn(word, text)
 
     def test_the_burrs_are_brushed_with_the_machine_unplugged(self):

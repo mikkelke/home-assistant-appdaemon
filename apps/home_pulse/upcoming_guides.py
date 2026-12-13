@@ -134,16 +134,6 @@ GUIDES = {
         ),
         warn="Unplug the machine before you reach into the grinder. Never put water on the burrs.",
     ),
-    "coffee:descale": Guide(
-        steps=(
-            "Dissolve the xBloom descaling powder in a full tank of water, as its pack says.",
-            "Put a large jug under the brew head and run the descaling program from the xBloom app.",
-            "Empty the jug, rinse the tank and fill it with clean water.",
-            "Run the program again with the clean water to rinse the machine through.",
-            "Rinse the dripper and the cover over the scale.",
-        ),
-        warn="Use a coffee machine descaler only, never vinegar. The water comes out hot.",
-    ),
     "stick:filters": Guide(
         steps=(
             "Switch the stick vacuum off and empty the bin.",

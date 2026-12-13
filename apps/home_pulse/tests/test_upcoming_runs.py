@@ -88,13 +88,12 @@ class TaskTests(unittest.TestCase):
             "dryer:plinth": ("dryer", None, True),
             "coffee:rinse": ("coffee", 10, True),
             "coffee:burrs": ("coffee", 40, True),
-            "coffee:descale": ("coffee", 60, True),
             "stick:filters": ("stick", 4, True),
         })
 
     def test_the_coffee_tasks_count_brews_and_the_others_runs(self):
         self.assertEqual({task.key for task in runs.TASKS if task.unit == "brew"},
-                         {"coffee:rinse", "coffee:burrs", "coffee:descale"})
+                         {"coffee:rinse", "coffee:burrs"})
         self.assertEqual({task.unit for task in runs.TASKS if task.appliance not in ("coffee", "stick")}, {"run"})
         self.assertEqual(next(task.unit for task in runs.TASKS if task.appliance == "stick"), "visit")
 
@@ -612,7 +611,7 @@ class CoffeeTests(unittest.TestCase):
     def test_seeded_at_first_sight_with_brews_wording(self):
         led = self.ledgers([brew(NOW - DAY - 2 * DAY * i) for i in range(45)])
         anchors = runs.seed({}, led, NOW)
-        self.assertEqual(set(anchors), {"coffee:rinse", "coffee:burrs", "coffee:descale"})
+        self.assertEqual(set(anchors), {"coffee:rinse", "coffee:burrs"})
         found = rows_of(led, anchors)
         row, key = found["maint:coffee:rinse"]
         self.assertEqual((row["title"], row["area"], row["icon"], row["audience"], row["done"]),
@@ -621,7 +620,6 @@ class CoffeeTests(unittest.TestCase):
         self.assertEqual(row["info"], ["Every 10 brews (~3 weeks)", "Counting from 15.10",
                                        "Provisional interval: check the xBloom manual"])
         self.assertIsNone(key)
-        self.assertEqual(found["maint:coffee:descale"][0]["detail"], "descaler, 2 rounds, 60 brews left, ~11.02.27")
         for row, _ in found.values():
             self.assertTrue(core.is_valid_row(row), row)
             self.assertNotIn("run", " ".join([row.get("detail", "")] + row.get("info", [])))

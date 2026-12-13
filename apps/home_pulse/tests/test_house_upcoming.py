@@ -1025,10 +1025,10 @@ class CoffeeRowTests(unittest.TestCase):
     def test_no_ledger_no_coffee_rows(self):
         self.assertFalse([key for key in rows(make_app()) if key.startswith("maint:coffee:")])
 
-    def test_three_admin_kitchen_rows_in_brews_seeded_at_first_sight(self):
+    def test_two_admin_kitchen_rows_in_brews_seeded_at_first_sight(self):
         app = make_app(ledgers={"coffee": coffee_brews(40)})
         shown = {key: row for key, row in rows(app).items() if key.startswith("maint:coffee:")}
-        self.assertEqual(set(shown), {"maint:coffee:rinse", "maint:coffee:burrs", "maint:coffee:descale"})
+        self.assertEqual(set(shown), {"maint:coffee:rinse", "maint:coffee:burrs"})
         for key, row in shown.items():
             self.assertEqual((row["audience"], row["area"], row["done"], row["icon"]),
                              ("admin", "kitchen", "tap", "mdi:coffee-maker"), key)
@@ -1040,8 +1040,8 @@ class CoffeeRowTests(unittest.TestCase):
 
     def test_an_empty_ledger_seeds_them_too(self):
         app = make_app(ledgers={"coffee": []})
-        self.assertIn("maint:coffee:descale", rows(app))
-        self.assertTrue(rows(app)["maint:coffee:descale"]["detail"].startswith("descaler, 2 rounds, 60 brews left"))
+        self.assertIn("maint:coffee:rinse", rows(app))
+        self.assertTrue(rows(app)["maint:coffee:rinse"]["detail"].startswith("shower screen + scale plate, 10 brews left"))
 
     def test_done_on_a_coffee_row(self):
         app = make_app(ledgers={"coffee": coffee_brews(10)})
