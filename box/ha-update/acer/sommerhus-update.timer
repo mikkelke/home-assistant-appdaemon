@@ -1,0 +1,9 @@
+[Unit]
+Description=Summer house update window check, every 15 minutes between 01:00 and 04:45
+
+[Timer]
+OnCalendar=*-*-* 01,02,03,04:00/15:00 Europe/Copenhagen
+Persistent=false
+
+[Install]
+WantedBy=timers.target

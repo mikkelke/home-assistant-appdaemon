@@ -171,3 +171,27 @@ adb -s 127.0.0.1:15557 shell 'content read --uri content://me.jxl.kiosk_satellit
 Check for `ready` from the last command and deploy AppDaemon using the repository
 deploy script. Check `update.kitchen_tablet_update` after the next update window to
 verify the installed release.
+
+## Summer house nightly update
+
+`acer/sommerhus_update.py` runs on the Acer (systemd user timer, every 15 minutes between 01:00 and 04:45 Copenhagen time) and updates the summer-house Home Assistant over its API. The token is read from `~/.config/sommerhus-update/token` (0600) and is never logged.
+
+Gates, all must hold: window 01-05, at most one run per calendar day, `input_select.sommerhus_varme` was `Tom` for the whole last 2 h (history API), the fridge door did not open and the comfort temperature did not change in that time, and the pre-check is green. `sidste_aktivitet` is not used: the pump itself pushes whole-house power above 2500 W during frost heating, which would block cold winter nights.
+
+Selection: `update.*` entities that are on, from hassio add-ons and HACS. Never OS, Supervisor, mqtt device firmware, prereleases, skipped versions or major jumps. Core only when the target patch number is at least 1, last, one per night. Mosquitto goes before Zigbee2MQTT, at most one of cloudflared/openziti per night. Skips and reasons go to the state file.
+
+Flow: full backup `sommerhus-auto-*` (must exist with size > 0, last 5 kept), add-ons one at a time, HACS items then `check_config` and one restart, Core last, then a post-check for up to 15 min (API, Zigbee2MQTT bridge, the four room sensors, both heating automations, `climate.varmepumpe`). Any failure sends one Signal push with versions and backup id; nothing is rolled back.
+
+HACS installs fail until the Marketplace warning is accepted once in the summer-house UI. Such items are skipped with a reason, reported in the push, and not retried for 7 days.
+
+State: `/srv/agent-spool/rooftop/.state/sommerhus-update.json`. The agent-watch job `ha_update_restart_watch.py` alerts if `checked_at` is older than 26 h.
+
+Flags: `--dry` (plan only, writes nothing), `--ignore-window`, `--now` (skip the time gates, still requires `Tom`), `--test-notify`.
+
+```
+install -D -m 0755 acer/sommerhus_update.py ~/.local/lib/sommerhus-update/sommerhus_update.py
+install -D -m 0644 acer/sommerhus-update.service ~/.config/systemd/user/sommerhus-update.service
+install -D -m 0644 acer/sommerhus-update.timer ~/.config/systemd/user/sommerhus-update.timer
+systemctl --user daemon-reload
+systemctl --user enable --now sommerhus-update.timer
+```

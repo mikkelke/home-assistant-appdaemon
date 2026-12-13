@@ -1,0 +1,7 @@
+[Unit]
+Description=Summer house Home Assistant nightly update
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/lib/sommerhus-update/venv/bin/python %h/.local/lib/sommerhus-update/sommerhus_update.py
+TimeoutStartSec=4h
