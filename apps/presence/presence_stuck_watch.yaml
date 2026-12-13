@@ -16,4 +16,4 @@ PresenceStuckWatch:
   motion: sensor.bathroom_presence_motion_state   # states none/small/large; small|large = PIR motion
   room: Bathroom
 
-  no_motion_min: 30
+  no_motion_min: 60
