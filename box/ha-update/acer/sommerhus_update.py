@@ -404,10 +404,6 @@ def run(ha, opts, now, sleep=time.sleep, notify=send_signal, state_path=STATE_FI
         return finish("gated: " + reason)
     problems, _ = check_health(states, False)
     if problems:
-        today = now.astimezone(CPH).date().isoformat()
-        if state.get("gate_pushed_date") != today and not dry:
-            state["gate_pushed_date"] = today
-            safe_notify("Sommerhus-opdatering udsat: " + "; ".join(problems) + ". Intet aendret paa sommerhuset.")
         return finish("gated: pre-check " + "; ".join(problems))
     if any(s["attributes"].get("in_progress") for e, s in states.items() if e.startswith("update.")):
         return finish("gated: an update is in progress")
@@ -489,13 +485,6 @@ def run(ha, opts, now, sleep=time.sleep, notify=send_signal, state_path=STATE_FI
                + ", ".join(f"{k.removeprefix('update.')} {v}" for k, v in current.items())
                + f". Backup: {slug}. Intet rullet tilbage.")
         return "failed"
-    if done:
-        safe_notify("Sommerhus opdateret: " + ", ".join(f"{d['entity'].removeprefix('update.')} {d['from']} til {d['to']}"
-                                                for d in done) + f". Backup: {slug}."
-             + "".join(f" Sprunget over: {x['entity'].removeprefix('update.')} ({x['why']})."
-                       for x in skipped if "Marketplace" in x["why"])
-                 + (f" Sensorer endnu ukendte efter genstart: {len(state['sensors_pending'])}."
-                    if state.get("sensors_pending") else ""))
     finish("ok", last_run=True)
     return "ok"
 

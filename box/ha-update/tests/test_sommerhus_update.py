@@ -229,8 +229,7 @@ class SommerhusUpdateTests(unittest.TestCase):
         self.assertEqual(st["result"], "ok")
         self.assertEqual(len(st["updated"]), 4)
         self.assertTrue(st["backup"]["id"])
-        self.assertEqual(len(self.sent), 1)
-        self.assertIn("Sommerhus opdateret", self.sent[0])
+        self.assertEqual(self.sent, [])
 
     def test_hacs_only_restarts_once(self):
         h = self.ha
@@ -310,7 +309,7 @@ class SommerhusUpdateTests(unittest.TestCase):
         self.assertEqual(self.go(), "ok")
         self.assertIn(("install", su.CORE, True), h.calls)
         self.assertIn("Marketplace", self.state()["skipped"][0]["why"])
-        self.assertIn("Sprunget over", self.sent[0])
+        self.assertEqual(self.sent, [])
 
     def test_hacs_block_is_remembered_for_a_week(self):
         h = self.ha
