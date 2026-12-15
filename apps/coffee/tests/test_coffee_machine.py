@@ -568,6 +568,33 @@ class CupTests(unittest.TestCase):
         fake.advance(awake, 30)
         self.assertEqual(calls(awake, "xbloom/back_to_home"), [])
 
+    def test_repeated_connects_keep_one_chain_of_nudges(self):
+        app = fake.make_app(cup=False)
+        fake.set_entity(app, "sensor.pour_over_plug_power", "0.8")
+        fake.op(app, "connect")
+        fake.fire(app, "xbloom_connect_ready", {"summary": {}})
+        for _ in range(10):
+            fake.advance(app, 1)
+            fake.op(app, "connect")
+            fake.fire(app, "xbloom_connect_ready", {"summary": {}})
+        self.assertEqual(len(calls(app, "xbloom/back_to_home")), 3)
+        fake.advance(app, cm.WAKE_NUDGES * cm.WAKE_CHECK_S + 60)
+        self.assertEqual(len(calls(app, "xbloom/back_to_home")), cm.WAKE_NUDGES)
+
+    def test_no_nudge_follows_a_start_that_went_out(self):
+        app = fake.make_app(cup=False)
+        self.scale(app, "-270.6")
+        fake.advance(app, 2)
+        fake.set_entity(app, "sensor.pour_over_plug_power", "0.8")
+        fake.op(app, "start", {"variant": "usual"})
+        fake.fire(app, "xbloom_connect_ready", {"summary": {}})
+        self.scale(app, "270.8")
+        fake.advance(app, 2)
+        self.assertEqual(len(calls(app, "xbloom/start_brew")), 1)
+        before = len(calls(app, "xbloom/back_to_home"))
+        fake.advance(app, 60)
+        self.assertEqual(len(calls(app, "xbloom/back_to_home")), before)
+
     def test_waking_zeroes_the_scale_and_ends_the_nudges(self):
         app = fake.make_app(cup=False)
         self.scale(app, "-270.6")

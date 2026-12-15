@@ -1113,25 +1113,28 @@ class CoffeeMachine(hass.Hass):
         """Takes the link; a sleeping machine is nudged awake over it, up to WAKE_NUDGES times WAKE_CHECK_S apart (it can take minutes to respond).
         Connecting usually wakes it, and back_to_home does when the connect alone did not."""
         self._connect_trigger("op_connect", now)
-        if self._machine(now) == "asleep":
-            self._waking = {"left": WAKE_NUDGES}
+        if self._machine(now) == "asleep" and self._waking is None:
+            self._waking = {"left": WAKE_NUDGES, "timed": False}
             if self._switch_on() and self._link_ready:
                 self._nudge(now)
 
-    def _nudge(self, now):
+    def _nudge(self, now, timed=False):
+        """One chain of nudges at a time; it ends once a start has gone out, since back_to_home can quit the brewer."""
         waking = self._waking
-        if waking is None:
+        if waking is None or (waking["timed"] and not timed):
             return
-        if self._machine(now) != "asleep" or waking["left"] <= 0 or not (self._switch_on() and self._link_ready):
+        started = self._pending_start is not None and self._pending_start["sent"]
+        if self._machine(now) != "asleep" or waking["left"] <= 0 or started or not (self._switch_on() and self._link_ready):
             self._waking = None
             return
         waking["left"] -= 1
+        waking["timed"] = True
         self._info("Nudging the machine awake")
         self._service("xbloom/back_to_home")
         self.run_in(self._on_wake_check, WAKE_CHECK_S)
 
     def _on_wake_check(self, kwargs):
-        self._nudge(self._now())
+        self._nudge(self._now(), timed=True)
 
     def _set_connect(self, on):
         now = self._now()
