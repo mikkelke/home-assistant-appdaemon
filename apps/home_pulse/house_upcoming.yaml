@@ -100,9 +100,10 @@ HouseUpcoming:
   ice_push_from: "07:00:00"
   ice_push_until: "22:00:00"
 
-  # When empty, the "Refill the humidifier" row includes the tank rinse.
-  # BedroomHumidifier handles the empty-tank push.
+  # "Refill the humidifier" shows when the tank reads empty or humidifier_state has water_low true,
+  # and includes the tank rinse. BedroomHumidifier handles the empty-tank push.
   humidifier_water: sensor.evaporative_humidifier_271a_water_level
+  humidifier_state: sensor.bedroom_humidifier
   humidifier_area: bedroom
   # Monthly cleaning counts from installation until the first Done.
   humidifier_maintenance_from: "2026-11-24"

@@ -12,8 +12,9 @@
 # preload_until passes without sleep mode), drying_mode for drying_hours. Outside the evening's
 # window, sleep mode off and the humidifier on = manual use, left alone. Water: one push to
 # notify_target per empty spell, while `person` is home or on arrival, held until the evening's
-# window or the night is over; and, when sleep mode turns off in the morning, one push per tank if
-# fewer than night_hours of humidifying are left of tank_hours since the level last read high.
+# window or the night is over. When sleep mode turns off in the morning and fewer than night_hours
+# of humidifying are left of tank_hours since the level last read high, water_low marks the tank
+# low until the refill, and HouseUpcoming shows the refill task.
 #
 # Run log: one JSON line per run, appended to bedroom_humidifier_log.jsonl beside the module
 # (*_log.jsonl is gitignored); set log_file to move it. Restart state: state_file.

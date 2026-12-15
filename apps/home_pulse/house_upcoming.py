@@ -26,8 +26,8 @@ tapped ones are closed by the house_upcoming_done event the dashboard fires for 
 appended to house_upcoming_done_log.jsonl, which keeps every Done
 for working out the real interval of a task (the dryer's plinth filter is a log until it is known).
 The houseplants without a moisture sensor, the humidifier's monthly clean and one-off tasks are tapped
-calendar tasks, with their anchors in the same state. The humidifier's empty-tank row includes a rinse
-before refilling. BedroomHumidifier handles the empty-tank push.
+calendar tasks, with their anchors in the same state. The humidifier's refill row (tank empty, or marked
+low by BedroomHumidifier) includes a rinse before refilling. BedroomHumidifier handles the empty-tank push.
 The toothbrush task keeps replacement dates in toothbrush_head_state.json. Only its linked HA
 account sees it on the dashboard and can mark it done or undo; its history stays on its own row.
 
@@ -240,6 +240,8 @@ class HouseUpcoming(hass.Hass):
             sources.append(self.toothbrush_cfg["person"])
         if self.humid_cfg:
             sources.append(self.humid_cfg["entity"])
+            if self.humid_cfg["state"]:
+                sources.append(self.humid_cfg["state"])
         if self.yale_operators:
             sources += [self.yale_lock, self.yale_operator]
             sources += [item["person"] for item in self.yale_operators.values()]
@@ -529,7 +531,9 @@ class HouseUpcoming(hass.Hass):
         rows.extend(self._rain_rows(now))
         rows.extend(ice.rows(self._ice, self.ice_cfg, now))
         if self.humid_cfg:
-            rows.extend(humid.rows(self.humid_cfg, self._state_of(self.humid_cfg["entity"])))
+            state = self.humid_cfg["state"]
+            rows.extend(humid.rows(self.humid_cfg, self._state_of(self.humid_cfg["entity"]),
+                                   self._attributes(state) if state else None))
         if self.humid_maintenance:
             self._anchors = humid.seed(self._anchors, self.humid_maintenance, now)
             rows.append(humid.cleaning_row(self.humid_maintenance, self._anchors.get(humid.MONTHLY), now))

@@ -59,8 +59,8 @@ a tank and drops from medium straight to empty. So the app counts the hours the 
 humidifying since the tank was last full, a tank lasting about `tank_hours`. A refill is the level
 reading high after low, medium or empty; a rise to medium is not one, and neither is high after
 unavailable. When sleep mode turns off in the morning and fewer than `night_hours` are left, the app
-pushes `notify_target` once per tank (on arrival when `person` is not home), so the tank can be filled
-during the day. A tank whose fill the app never saw gives no estimate.
+marks the tank low (attribute `water_low`) until the next refill, and HouseUpcoming shows the refill
+task until then. A tank whose fill the app never saw gives no estimate.
 
 COMMANDS. They go over Bluetooth through a proxy and can fail or be slow. A command that has not got
 the humidifier where it should be is sent once more RETRY_S later; after two tries in a row the app
@@ -254,8 +254,6 @@ class BedroomHumidifier(hass.Hass):
         self._water_low = saved["water_low"]
         self._tank_kind = None
         self._tank_mark = 0.0
-        self._low_next_push_at = 0.0
-        self._low_waiting = False
         self._dry_confirmed = self._wick == WICK_DRYING
         self._want_mode = self.run_mode
         self._attempts = 0
@@ -331,7 +329,7 @@ class BedroomHumidifier(hass.Hass):
         decision = self._guard_water(decision, level)
         self._act(now, decision, kind)
         self._water(now, level, level_since, phase)
-        self._water_low_check(now, edge, level)
+        self._water_low_check(edge, level)
         self._publish(kind, mode, humidity, source, level, level_since, phase, force)
         self._persist()
 
@@ -723,54 +721,22 @@ class BedroomHumidifier(hass.Hass):
             return
         if previous in WATER_LEVELS and previous != WATER_FULL:
             self._tank_since, self._tank_used = since or now, 0.0
-            self._water_low = None
-            self._low_waiting = False
+            self._water_low = False
             self.log(f"BedroomHumidifier: tank full at {_day_clock(self._tank_since)}, hour count reset", level="INFO")
         elif self._tank_since is None:
             self._tank_since, self._tank_used = since or now, 0.0
             self.log(f"BedroomHumidifier: tank reads full, counting from {_day_clock(self._tank_since)}", level="INFO")
 
-    def _water_low_check(self, now, edge, level):
+    def _water_low_check(self, edge, level):
         if level == WATER_EMPTY:
-            self._water_low = None
-            self._low_waiting = False
+            self._water_low = False
             return
         left = self._tank_left_s()
-        if edge == "off" and self._water_low is None and left is not None:
+        if edge == "off" and not self._water_low and left is not None:
             self.log(f"BedroomHumidifier: morning water check, {left / 3600:.1f} h left ({self._tank_text()})", level="INFO")
             if left < self.night_s:
-                self._water_low = "due"
-        if self._water_low != "due" or now < self._low_next_push_at:
-            return
-        if self.get_state(self.person_entity) != "home":
-            if not self._low_waiting:
-                self._low_waiting = True
-                self.log(f"BedroomHumidifier: water low and {self.notify_target} is not home, telling on arrival", level="INFO")
-            return
-        self._water_low = "told"
-        self._low_waiting = False
-        self._low_next_push_at = now + PUSH_RETRY_S
-        self.log("BedroomHumidifier: water low, pushing", level="WARNING")
-        self.create_task(self._push_water_low(max(0.0, left), self._tank_since))
-
-    async def _push_water_low(self, left, full_at):
-        message = (
-            f"About {left / 3600:.0f} h of humidifying left in the tank; a night uses up to "
-            f"{self.night_s / 3600:g} h. The tank was full on {_day_clock(full_at)}."
-        )
-        try:
-            sent = await self._notifier.notify(
-                title="Bedroom humidifier water is low",
-                message=message,
-                target=self.notify_target,
-                data={"tag": WATER_TAG},
-            )
-        except Exception as e:
-            self.log(f"BedroomHumidifier: notify failed: {e}", level="WARNING")
-            sent = 0
-        if not sent and self._water_low == "told":
-            self.log("BedroomHumidifier: water-low push reached no one, will retry", level="WARNING")
-            self._water_low = "due"
+                self._water_low = True
+                self.log("BedroomHumidifier: water low, refill task shown", level="INFO")
 
     async def _push_water(self, since):
         message = f"The tank has read empty since {_clock(since)}." if since else "The tank reads empty."
@@ -815,7 +781,9 @@ class BedroomHumidifier(hass.Hass):
         left = self._tank_left_s()
         if left is not None:
             attrs["water_hours_left"] = round(max(0.0, left) / 3600, 1)
-        key = (state, reason, humidity, source, level, attrs.get("mode"), phase, attrs.get("water_hours_left"))
+            attrs["water_low"] = self._water_low
+        key = (state, reason, humidity, source, level, attrs.get("mode"), phase, attrs.get("water_hours_left"),
+               attrs.get("water_low"))
         if key == self._published_key and not force:
             return
         try:
@@ -865,7 +833,7 @@ class BedroomHumidifier(hass.Hass):
             "tank_since": tank_since,
             "tank_used_s": max(0.0, tank_used or 0.0) if tank_since is not None else 0.0,
             "tank_level": raw.get("tank_level") if raw.get("tank_level") in WATER_LEVELS else None,
-            "water_low": raw.get("water_low") if raw.get("water_low") in ("due", "told") else None,
+            "water_low": raw.get("water_low") is True,
         }
 
     def _persist(self):

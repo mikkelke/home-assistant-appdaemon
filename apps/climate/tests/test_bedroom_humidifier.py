@@ -1080,10 +1080,13 @@ class Water(Base):
 
 
 class WaterHours(Base):
-    """The hours humidified since the tank last read high, and the morning push when a night may not fit."""
+    """The hours humidified since the tank last read high, and the morning low flag when a night may not fit."""
 
     def used_h(self, w):
         return w.saved()["tank_used_s"] / H
+
+    def low(self, w):
+        return w.sensor()[1].get("water_low")
 
     def test_only_humidifying_time_counts(self):
         w = self.world()
@@ -1094,37 +1097,38 @@ class WaterHours(Base):
         w.tick_for(2 * H)
         self.assertAlmostEqual(self.used_h(w), 2, delta=0.1)
 
-    def test_a_short_tank_is_told_in_the_morning_once(self):
+    def test_a_short_tank_is_flagged_in_the_morning_without_a_push(self):
         w = self.night()
         w.tick_for(9 * H)
-        w.notifier.notify.assert_not_awaited()
+        self.assertIs(self.low(w), False)
         w.sleep(False)
-        w.notifier.notify.assert_awaited_once()
-        kwargs = w.notifier.notify.await_args.kwargs
-        self.assertEqual(kwargs["title"], "Bedroom humidifier water is low")
-        self.assertIn("About 9 h of humidifying left", kwargs["message"])
-        self.assertEqual(kwargs["target"], "mikkel")
+        self.assertIs(self.low(w), True)
+        self.assertEqual(len(w.lines("INFO", "water low, refill task shown")), 1)
         w.tick_for(10 * H)
         w.sleep(True)
         w.tick_for(H)
         w.sleep(False)
-        self.assertEqual(w.notifier.notify.await_count, 1)
+        self.assertIs(self.low(w), True)
+        self.assertEqual(len(w.lines("INFO", "water low, refill task shown")), 1)
+        w.notifier.notify.assert_not_awaited()
 
-    def test_enough_water_for_a_night_is_not_told(self):
+    def test_enough_water_for_a_night_is_not_flagged(self):
         w = self.night()
         w.tick_for(5 * H)
         w.sleep(False)
-        w.notifier.notify.assert_not_awaited()
+        self.assertIs(self.low(w), False)
         self.assertEqual(len(w.lines("INFO", "morning water check, 13.0 h left")), 1)
 
-    def test_the_push_states_a_fact_and_gives_no_instruction(self):
+    def test_the_evening_is_never_assessed(self):
         w = self.night()
         w.tick_for(9 * H)
         w.sleep(False)
-        kwargs = w.notifier.notify.await_args.kwargs
-        text = f"{kwargs['title']} {kwargs['message']}".lower()
-        for word in ("please", "refill", "fill", "should", "need to"):
-            self.assertNotIn(word, text)
+        w.tank("medium")
+        w.tank("high")
+        w.tick_for(H)
+        w.humidity(35)
+        w.sleep(True)
+        self.assertIs(self.low(w), False)
 
     def test_high_after_medium_is_a_refill(self):
         w = self.night()
@@ -1133,18 +1137,19 @@ class WaterHours(Base):
         w.tank("high")
         self.assertEqual(self.used_h(w), 0)
         w.sleep(False)
-        w.notifier.notify.assert_not_awaited()
+        self.assertIs(self.low(w), False)
 
-    def test_a_refill_after_the_push_arms_the_next_tank(self):
+    def test_a_refill_clears_the_flag_and_arms_the_next_tank(self):
         w = self.night()
         w.tick_for(9 * H)
         w.sleep(False)
         w.tank("medium")
         w.tank("high")
+        self.assertIs(self.low(w), False)
         w.sleep(True)
         w.tick_for(9 * H)
         w.sleep(False)
-        self.assertEqual(w.notifier.notify.await_count, 2)
+        self.assertIs(self.low(w), True)
 
     def test_high_after_unavailable_and_a_rise_to_medium_are_not_refills(self):
         w = self.night()
@@ -1155,37 +1160,26 @@ class WaterHours(Base):
         w.tank("medium")
         self.assertAlmostEqual(self.used_h(w), 4, delta=0.1)
 
-    def test_an_away_owner_is_told_on_arrival(self):
+    def test_an_empty_tank_drops_the_flag_and_keeps_its_push(self):
         w = self.night()
         w.tick_for(9 * H)
-        w.person("not_home")
-        w.sleep(False)
-        w.notifier.notify.assert_not_awaited()
-        w.tick_for(2 * H)
-        self.assertEqual(len(w.lines("INFO", "water low and mikkel is not home")), 1)
-        w.person("home")
-        w.notifier.notify.assert_awaited_once()
-
-    def test_an_empty_tank_replaces_the_low_push(self):
-        w = self.night()
-        w.tick_for(9 * H)
-        w.person("not_home")
         w.sleep(False)
         w.tank("empty")
-        w.person("home")
+        self.assertIs(self.low(w), False)
         w.notifier.notify.assert_awaited_once()
         self.assertEqual(w.notifier.notify.await_args.kwargs["title"], "Bedroom humidifier is out of water")
 
-    def test_the_count_and_the_push_survive_a_restart(self):
+    def test_the_count_and_the_flag_survive_a_restart(self):
         w = self.night()
         w.tick_for(9 * H)
         w.sleep(False)
         w.start()
         self.assertAlmostEqual(self.used_h(w), 9, delta=0.1)
+        self.assertIs(self.low(w), True)
         w.sleep(True)
         w.tick_for(H)
         w.sleep(False)
-        self.assertEqual(w.notifier.notify.await_count, 1)
+        self.assertEqual(len(w.lines("INFO", "water low, refill task shown")), 1)
 
     def test_the_sensor_shows_the_hours_left(self):
         w = self.night()
@@ -1202,8 +1196,8 @@ class WaterHours(Base):
         w.sleep(True)
         w.tick_for(10 * H)
         w.sleep(False)
-        w.notifier.notify.assert_not_awaited()
         self.assertNotIn("water_hours_left", w.sensor()[1])
+        self.assertNotIn("water_low", w.sensor()[1])
 
 
 class CommandFailures(Base):

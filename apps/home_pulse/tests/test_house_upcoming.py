@@ -805,6 +805,11 @@ class HumidifierCleaningTests(unittest.TestCase):
         fire(app, CONFIG["humidifier_water"], full("medium"))
         self.assertNotIn(self.WATER, rows(app))
 
+        fire(app, CONFIG["humidifier_state"], full("off", {"water_low": True, "water_hours_left": 6.2}))
+        self.assertEqual(rows(app)[self.WATER]["detail"], "About 6 h of humidifying left.")
+        fire(app, CONFIG["humidifier_state"], full("off", {"water_low": False, "water_hours_left": 18}))
+        self.assertNotIn(self.WATER, rows(app))
+
     def test_monthly_clean_dates_from_installation_or_done_and_is_quiet(self):
         app = make_app(now=self.DECEMBER)
         item = rows(app)[self.MONTHLY]

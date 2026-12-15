@@ -1,6 +1,7 @@
 """The bedroom humidifier's refill and cleaning rows for sensor.house_upcoming. Pure.
 
-BedroomHumidifier handles the empty tank push. Cleaning stays in the timeline.
+The refill row shows when the tank reads empty, or when BedroomHumidifier's sensor marks it low
+(`water_low`). BedroomHumidifier handles the empty tank push. Cleaning stays in the timeline.
 """
 
 from calendar import monthrange
@@ -18,7 +19,7 @@ MONTHLY_TITLE = "Clean the humidifier"
 
 
 def parse(args):
-    """The humidifier_* keys of the app's arguments: {"entity", "area"}, or None when humidifier_water is unset."""
+    """The humidifier_* keys of the app's arguments: {"entity", "area", "state"}, or None when humidifier_water is unset."""
     cfg = args if isinstance(args, dict) else {}
     entity = cfg.get("humidifier_water")
     if not entity:
@@ -26,15 +27,27 @@ def parse(args):
     area = cfg.get("humidifier_area")
     if not str(entity).startswith("sensor.") or not isinstance(area, str) or not area:
         raise ValueError("humidifier: humidifier_water must be a sensor and humidifier_area an area id")
-    return {"entity": str(entity), "area": area}
+    state = cfg.get("humidifier_state")
+    if state is not None and not str(state).startswith("sensor."):
+        raise ValueError("humidifier: humidifier_state must be a sensor")
+    return {"entity": str(entity), "area": area, "state": str(state) if state else None}
 
 
-def rows(cfg, level):
+def rows(cfg, level, attrs=None):
     """The SwitchBot app can still report normal water at the BLE low level."""
-    if cfg is None or level != "empty":
+    if cfg is None:
+        return []
+    attrs = attrs if isinstance(attrs, dict) else {}
+    if level == "empty":
+        detail = "Tank empty. Rinse before refilling."
+    elif attrs.get("water_low") is True:
+        left = attrs.get("water_hours_left")
+        shown = f"About {left:.0f} h" if isinstance(left, (int, float)) else "Less than a night"
+        detail = f"{shown} of humidifying left."
+    else:
         return []
     guide = GUIDES[WATER]
-    return [make_row(ROW_ID, "maint", "Refill the humidifier", "Tank empty. Rinse before refilling.",
+    return [make_row(ROW_ID, "maint", "Refill the humidifier", detail,
                      icon="mdi:water", area=cfg["area"], audience="admin", steps=guide.steps, warn=guide.warn)]
 
 
