@@ -551,7 +551,7 @@ class CupTests(unittest.TestCase):
         self.assertEqual(coffee_state(again)[1]["cup"], "present")
         self.assertEqual(calls(again, "xbloom/start_brew"), [])
 
-    def test_a_sleeping_machine_is_nudged_awake_at_most_twice(self):
+    def test_a_sleeping_machine_is_nudged_awake_for_a_bounded_while(self):
         app = fake.make_app(cup=False)
         fake.set_entity(app, "sensor.pour_over_plug_power", "0.8")
         fake.op(app, "connect")
@@ -560,8 +560,8 @@ class CupTests(unittest.TestCase):
         self.assertEqual(len(calls(app, "xbloom/back_to_home")), 1)
         fake.advance(app, 5)
         self.assertEqual(len(calls(app, "xbloom/back_to_home")), 2)
-        fake.advance(app, 60)
-        self.assertEqual(len(calls(app, "xbloom/back_to_home")), 2)
+        fake.advance(app, cm.WAKE_NUDGES * cm.WAKE_CHECK_S + 60)
+        self.assertEqual(len(calls(app, "xbloom/back_to_home")), cm.WAKE_NUDGES)
         awake = fake.make_app(cup=False)
         fake.op(awake, "connect")
         fake.fire(awake, "xbloom_connect_ready", {"summary": {}})

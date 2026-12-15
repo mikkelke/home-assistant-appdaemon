@@ -58,7 +58,7 @@ PENDING_NOTIFY_S = 1800
 TABLET_IDLE_S = 120
 FRAME_AGE_S = 60
 WAKE_CHECK_S = 5
-WAKE_NUDGES = 2
+WAKE_NUDGES = 36
 RESTORED = (None, "unavailable", "unknown")
 VARIANTS = ("usual", "base", "tweak", "other")
 PEOPLE = cw.PEOPLE
@@ -1110,7 +1110,7 @@ class CoffeeMachine(hass.Hass):
             self._set_connect(True)
 
     def _wake_machine(self, now):
-        """Takes the link; a sleeping machine is nudged awake over it, up to WAKE_NUDGES times WAKE_CHECK_S apart.
+        """Takes the link; a sleeping machine is nudged awake over it, up to WAKE_NUDGES times WAKE_CHECK_S apart (it can take minutes to respond).
         Connecting usually wakes it, and back_to_home does when the connect alone did not."""
         self._connect_trigger("op_connect", now)
         if self._machine(now) == "asleep":
