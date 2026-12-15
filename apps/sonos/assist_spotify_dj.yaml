@@ -1,0 +1,24 @@
+# AssistSpotifyDJ - "play Spotify DJ" by voice. The intent lives in the box's intent_script.yaml and
+# waits for this app's assist_spotify_dj_result event. The DJ itself is started by the bridge on the
+# Acer, which drives the Spotify app on the OnePlus Nord 3 (scripts/spotify_dj_bridge).
+AssistSpotifyDJ:
+  module: assist_spotify_dj
+  class: AssistSpotifyDJ
+  log: sonos_log
+  bridge_url: "http://10.99.0.2:10240"
+
+  # Satellite entity -> HA area id; a turn without a satellite area plays in the family room.
+  satellites:
+    assist_satellite.bathroom_bathroom_display_assist_satellite: bathroom
+    assist_satellite.kitchen_tablet_assist_satellite: kitchen
+
+  # HA area id -> {name in Spotify's Connect sheet, Sonos entity that shows the result}.
+  # The family zone groups kitchen, dining and living room, so all three start on Kitchen.
+  rooms:
+    kitchen: {connect: Kitchen, speaker: media_player.kitchen_2, label: the family room}
+    dining_room: {connect: Kitchen, speaker: media_player.kitchen_2, label: the family room}
+    living_room: {connect: Kitchen, speaker: media_player.kitchen_2, label: the family room}
+    bathroom: {connect: Bathroom, speaker: media_player.bathroom_2, label: the bathroom}
+    bedroom: {connect: Bedroom, speaker: media_player.bedroom_2, label: the bedroom}
+    guest_bathroom: {connect: Guest bathroom, speaker: media_player.guest_bathroom_2, label: the guest bathroom}
+  default_room: kitchen

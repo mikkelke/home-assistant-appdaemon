@@ -1,0 +1,13 @@
+[Unit]
+Description=Spotify DJ bridge over the Acer mesh (Spotify app on the OnePlus Nord 3 picks the Sonos)
+After=network-online.target oneplus-nord-3-link.service
+StartLimitIntervalSec=0
+
+[Service]
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/usr/bin/python3 -I %h/services/spotify-dj-bridge/spotify_dj_bridge.py --host 10.99.0.2 --port 10240 --serial 127.0.0.1:15559
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
