@@ -54,6 +54,14 @@ re-armed when the level reads medium or high, so a level that flickers between e
 not push twice. PySwitchbot refuses set_mode with an empty tank, so nothing that needs it is sent
 meanwhile.
 
+The level sensor cannot tell a full tank from one about to run dry: it reads medium or low for most of
+a tank and drops from medium straight to empty. So the app counts the hours the humidifier has been
+humidifying since the tank was last full, a tank lasting about `tank_hours`. A refill is the level
+reading high after low, medium or empty; a rise to medium is not one, and neither is high after
+unavailable. When sleep mode turns off in the morning and fewer than `night_hours` are left, the app
+pushes `notify_target` once per tank (on arrival when `person` is not home), so the tank can be filled
+during the day. A tank whose fill the app never saw gives no estimate.
+
 COMMANDS. They go over Bluetooth through a proxy and can fail or be slow. A command that has not got
 the humidifier where it should be is sent once more RETRY_S later; after two tries in a row the app
 sends nothing for COOLDOWN_S and logs an error. Every evaluation compares the humidifier's real state
@@ -75,7 +83,7 @@ humidity_source_stop, stop_reason}. A run that carries on from before bed into t
 lines. `night` is the date of the evening the night began.
 
 The state that must outlive a restart (the last sleep-mode reading, the wick, the drying deadline,
-the open run, the water push, the evening whose window has opened and whether it is still open)
+the open run, the water pushes, the tank's hours, the evening whose window has opened and whether it is still open)
 lives in `state_file`. All timestamps are epoch seconds.
 """
 
@@ -111,6 +119,8 @@ PHASE_PRELOAD, PHASE_NIGHT = "preload", "night"
 WATER_EMPTY = "empty"
 WATER_BACK = ("medium", "high")
 WATER_TAG = "bedroom_humidifier_water"
+WATER_LEVELS = ("empty", "low", "medium", "high")
+WATER_FULL = "high"
 
 ICONS = {
     "off": "mdi:air-humidifier-off",
@@ -149,6 +159,10 @@ def _iso(ts):
 
 def _clock(ts):
     return datetime.fromtimestamp(ts, HOUSE_TZ).strftime("%H:%M")
+
+
+def _day_clock(ts):
+    return datetime.fromtimestamp(ts, HOUSE_TZ).strftime("%d.%m %H:%M")
 
 
 def night_of(ts):
@@ -203,6 +217,8 @@ class BedroomHumidifier(hass.Hass):
         self.on_below = float(a.get("on_below", 38))
         self.off_at = float(a.get("off_at", 45))
         self.drying_s = float(a.get("drying_hours", 2)) * 3600
+        self.tank_s = float(a.get("tank_hours", 18)) * 3600
+        self.night_s = float(a.get("night_hours", 10)) * 3600
         here = Path(__file__).resolve().parent
         self.state_file = Path(a.get("state_file") or here / "bedroom_humidifier_state.json")
         self.log_file = Path(a.get("log_file") or here / "bedroom_humidifier_log.jsonl")
@@ -210,6 +226,8 @@ class BedroomHumidifier(hass.Hass):
             raise ValueError("BedroomHumidifier: on_below must be below off_at")
         if self.drying_s <= 0:
             raise ValueError("BedroomHumidifier: drying_hours must be positive")
+        if self.tank_s <= 0 or self.night_s <= 0:
+            raise ValueError("BedroomHumidifier: tank_hours and night_hours must be positive")
         if not (
             isinstance(self.humidity_sources, list)
             and self.humidity_sources
@@ -230,6 +248,14 @@ class BedroomHumidifier(hass.Hass):
         self._water_told = saved["water_told"]
         self._pre_evening = saved["preload_evening"]
         self._pre_open = saved["preload_open"]
+        self._tank_since = saved["tank_since"]
+        self._tank_used = saved["tank_used_s"]
+        self._tank_level = saved["tank_level"]
+        self._water_low = saved["water_low"]
+        self._tank_kind = None
+        self._tank_mark = 0.0
+        self._low_next_push_at = 0.0
+        self._low_waiting = False
         self._dry_confirmed = self._wick == WICK_DRYING
         self._want_mode = self.run_mode
         self._attempts = 0
@@ -272,7 +298,8 @@ class BedroomHumidifier(hass.Hass):
         self.log(
             f"BedroomHumidifier {self.health_entity} initialized: {self.humidifier}, "
             f"humidity from {', '.join(self.humidity_sources)} (at most {self.humidity_max_age_s / 60:g} min old), "
-            f"on below {self.on_below:g} %, off at {self.off_at:g} %, {before}, sleep mode {self._asleep}, wick {self._wick}",
+            f"on below {self.on_below:g} %, off at {self.off_at:g} %, {before}, sleep mode {self._asleep}, wick {self._wick}, "
+            f"tank {self._tank_text()}",
             level="INFO",
         )
 
@@ -295,6 +322,7 @@ class BedroomHumidifier(hass.Hass):
 
         self._note_unreadable(sleep, window, humidity, kind)
         edge = self._sleep_edge(sleep)
+        self._tank(now, kind, level, level_since)
         self._before_bed(now)
         self._observe(now, kind, humidity, source, edge)
         phase = self._phase()
@@ -303,6 +331,7 @@ class BedroomHumidifier(hass.Hass):
         decision = self._guard_water(decision, level)
         self._act(now, decision, kind)
         self._water(now, level, level_since, phase)
+        self._water_low_check(now, edge, level)
         self._publish(kind, mode, humidity, source, level, level_since, phase, force)
         self._persist()
 
@@ -673,6 +702,76 @@ class BedroomHumidifier(hass.Hass):
             self._water_waiting = False
             self._water_next_push_at = 0.0
 
+    def _tank_left_s(self):
+        return None if self._tank_since is None else self.tank_s - self._tank_used
+
+    def _tank_text(self):
+        if self._tank_since is None:
+            return "unknown"
+        return f"full {_day_clock(self._tank_since)}, {self._tank_used / 3600:.1f} h used"
+
+    def _tank(self, now, kind, level, since):
+        """Count humidifying time since the tank was last full; a gap longer than two checks counts
+        as two checks, so a missed evaluation cannot add hours."""
+        if self._tank_kind == "humidify" and self._tank_since is not None:
+            self._tank_used += max(0.0, min(now - self._tank_mark, 2 * CHECK_S))
+        self._tank_kind, self._tank_mark = kind, now
+        if level not in WATER_LEVELS:
+            return
+        previous, self._tank_level = self._tank_level, level
+        if level != WATER_FULL:
+            return
+        if previous in WATER_LEVELS and previous != WATER_FULL:
+            self._tank_since, self._tank_used = since or now, 0.0
+            self._water_low = None
+            self._low_waiting = False
+            self.log(f"BedroomHumidifier: tank full at {_day_clock(self._tank_since)}, hour count reset", level="INFO")
+        elif self._tank_since is None:
+            self._tank_since, self._tank_used = since or now, 0.0
+            self.log(f"BedroomHumidifier: tank reads full, counting from {_day_clock(self._tank_since)}", level="INFO")
+
+    def _water_low_check(self, now, edge, level):
+        if level == WATER_EMPTY:
+            self._water_low = None
+            self._low_waiting = False
+            return
+        left = self._tank_left_s()
+        if edge == "off" and self._water_low is None and left is not None:
+            self.log(f"BedroomHumidifier: morning water check, {left / 3600:.1f} h left ({self._tank_text()})", level="INFO")
+            if left < self.night_s:
+                self._water_low = "due"
+        if self._water_low != "due" or now < self._low_next_push_at:
+            return
+        if self.get_state(self.person_entity) != "home":
+            if not self._low_waiting:
+                self._low_waiting = True
+                self.log(f"BedroomHumidifier: water low and {self.notify_target} is not home, telling on arrival", level="INFO")
+            return
+        self._water_low = "told"
+        self._low_waiting = False
+        self._low_next_push_at = now + PUSH_RETRY_S
+        self.log("BedroomHumidifier: water low, pushing", level="WARNING")
+        self.create_task(self._push_water_low(max(0.0, left), self._tank_since))
+
+    async def _push_water_low(self, left, full_at):
+        message = (
+            f"About {left / 3600:.0f} h of humidifying left in the tank; a night uses up to "
+            f"{self.night_s / 3600:g} h. The tank was full on {_day_clock(full_at)}."
+        )
+        try:
+            sent = await self._notifier.notify(
+                title="Bedroom humidifier water is low",
+                message=message,
+                target=self.notify_target,
+                data={"tag": WATER_TAG},
+            )
+        except Exception as e:
+            self.log(f"BedroomHumidifier: notify failed: {e}", level="WARNING")
+            sent = 0
+        if not sent and self._water_low == "told":
+            self.log("BedroomHumidifier: water-low push reached no one, will retry", level="WARNING")
+            self._water_low = "due"
+
     async def _push_water(self, since):
         message = f"The tank has read empty since {_clock(since)}." if since else "The tank reads empty."
         try:
@@ -713,7 +812,10 @@ class BedroomHumidifier(hass.Hass):
             attrs["water_level"] = level
         if kind in ("humidify", "dry") and mode:
             attrs["mode"] = mode
-        key = (state, reason, humidity, source, level, attrs.get("mode"), phase)
+        left = self._tank_left_s()
+        if left is not None:
+            attrs["water_hours_left"] = round(max(0.0, left) / 3600, 1)
+        key = (state, reason, humidity, source, level, attrs.get("mode"), phase, attrs.get("water_hours_left"))
         if key == self._published_key and not force:
             return
         try:
@@ -750,6 +852,8 @@ class BedroomHumidifier(hass.Hass):
             run = None
         evening = raw.get("preload_evening")
         evening = evening if isinstance(evening, str) else None
+        tank_since = _number(raw.get("tank_since"))
+        tank_used = _number(raw.get("tank_used_s"))
         return {
             "asleep": asleep if isinstance(asleep, bool) else None,
             "wick": wick,
@@ -758,6 +862,10 @@ class BedroomHumidifier(hass.Hass):
             "water_told": raw.get("water_told") is True,
             "preload_evening": evening,
             "preload_open": evening is not None and raw.get("preload_open") is True,
+            "tank_since": tank_since,
+            "tank_used_s": max(0.0, tank_used or 0.0) if tank_since is not None else 0.0,
+            "tank_level": raw.get("tank_level") if raw.get("tank_level") in WATER_LEVELS else None,
+            "water_low": raw.get("water_low") if raw.get("water_low") in ("due", "told") else None,
         }
 
     def _persist(self):
@@ -769,6 +877,10 @@ class BedroomHumidifier(hass.Hass):
             "water_told": self._water_told,
             "preload_evening": self._pre_evening,
             "preload_open": self._pre_open,
+            "tank_since": self._tank_since,
+            "tank_used_s": round(self._tank_used),
+            "tank_level": self._tank_level,
+            "water_low": self._water_low,
         })
         if text == self._saved_text:
             return
