@@ -15,10 +15,10 @@ AssistSpotifyDJ:
   # HA area id -> {name in Spotify's Connect sheet, Sonos entity that shows the result}.
   # The family zone groups kitchen, dining and living room, so all three start on Kitchen.
   rooms:
-    kitchen: {connect: Kitchen, speaker: media_player.kitchen_2, label: the family room}
-    dining_room: {connect: Kitchen, speaker: media_player.kitchen_2, label: the family room}
-    living_room: {connect: Kitchen, speaker: media_player.kitchen_2, label: the family room}
-    bathroom: {connect: Bathroom, speaker: media_player.bathroom_2, label: the bathroom}
-    bedroom: {connect: Bedroom, speaker: media_player.bedroom_2, label: the bedroom}
-    guest_bathroom: {connect: Guest bathroom, speaker: media_player.guest_bathroom_2, label: the guest bathroom}
+    kitchen: {connect: Kitchen, speaker: media_player.kitchen_2, label: the family room, label_da: familierummet}
+    dining_room: {connect: Kitchen, speaker: media_player.kitchen_2, label: the family room, label_da: familierummet}
+    living_room: {connect: Kitchen, speaker: media_player.kitchen_2, label: the family room, label_da: familierummet}
+    bathroom: {connect: Bathroom, speaker: media_player.bathroom_2, label: the bathroom, label_da: badeværelset}
+    bedroom: {connect: Bedroom, speaker: media_player.bedroom_2, label: the bedroom, label_da: soveværelset}
+    guest_bathroom: {connect: Guest bathroom, speaker: media_player.guest_bathroom_2, label: the guest bathroom, label_da: gæstebadeværelset}
   default_room: kitchen

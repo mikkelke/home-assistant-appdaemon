@@ -8,7 +8,6 @@ GET /status gives the last run. One run at a time.
 
 import argparse
 import json
-import re
 import subprocess
 import threading
 import time
@@ -16,57 +15,71 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DJ_URI = "spotify:playlist:37i9dQZF1EYkqdzj48dyYq"
 SPOTIFY = "com.spotify.music"
-CONNECT_ID = "connect_entry_point"
-NODE = re.compile(r"<node [^>]*>")
-BOUNDS = re.compile(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')
+CONNECT_LABEL = "connect to a device"
+PHONEDRIVER = "/home/mke/.local/bin/phonedriver"
 
 
-def parse_nodes(xml):
-    """[(text, desc, resource_id, x, y)] for every on-screen node of a uiautomator dump."""
+def parse_snapshot(snapshot):
+    """[(label, value or hint, resource_id, x, y)] in points for the on-screen elements of a phonedriver snapshot."""
+    screen = (((snapshot.get("header") or {}).get("device") or {}).get("screen")) or {}
+    width, height = screen.get("w", 1e9), screen.get("h", 1e9)
     out = []
-    for raw in NODE.findall(xml):
-        b = BOUNDS.search(raw)
-        if not b:
+    for e in snapshot.get("elements") or []:
+        b = e.get("bounds") or {}
+        if not b.get("w") or not b.get("h"):
             continue
-        x1, y1, x2, y2 = map(int, b.groups())
-        if x2 <= x1 or y2 <= y1:
+        x, y = round(b["x"] + b["w"] / 2), round(b["y"] + b["h"] / 2)
+        if not (0 <= x < width and 0 <= y < height):
             continue
-
-        def attr(name):
-            m = re.search(rf' {name}="([^"]*)"', raw)
-            return m.group(1) if m else ""
-
-        out.append((attr("text"), attr("content-desc"), attr("resource-id"), (x1 + x2) // 2, (y1 + y2) // 2))
+        out.append((e.get("label") or "", e.get("value") or e.get("hint") or "", e.get("id") or "", x, y))
     return out
 
 
-def find(nodes, text=None, rid=None):
-    for t, d, r, x, y in nodes:
-        if text is not None and text.lower() in (t.lower(), d.lower()):
+def find(nodes, text=None, rid=None, prefix=None):
+    for label, value, r, x, y in nodes:
+        if text is not None and text.lower() in (label.lower(), value.lower()):
+            return x, y
+        if prefix is not None and label.lower().startswith(prefix):
             return x, y
         if rid is not None and r.endswith("/" + rid):
             return x, y
     return None
 
 
+def connect_target(nodes):
+    """Device the player's Connect button names, e.g. 'Kitchen + 3 • Lossless'; '' when none shows."""
+    for label, value, _r, _x, _y in nodes:
+        if label.lower().startswith(CONNECT_LABEL):
+            return value.split(" • ")[0].strip()
+    return ""
+
+
+def is_device(label, device):
+    label, name = label.lower(), device.lower()
+    return label == name or label.startswith(name + " + ")
+
+
 def find_device(nodes, device):
     """Connect sheet row for a device; the playing device heads the sheet as '<name> + <n>' when grouped."""
-    name = device.lower()
-    for t, _d, _r, x, y in nodes:
-        label = t.lower()
-        if label == name or label.startswith(name + " + "):
+    for label, _v, _r, x, y in nodes:
+        if is_device(label, device):
             return x, y
     return None
 
 
 def play_button(nodes):
-    for _t, d, r, x, y in nodes:
+    for label, _v, r, x, y in nodes:
         if r.endswith("/play_pause_button"):
-            return d, (x, y)
+            return label, (x, y)
     return None
 
 
 class Phone:
+    """adb for intents and keys, phonedriver's on-device agent for reading and tapping the screen.
+
+    uiautomator dump needs an idle screen and takes 11-12 s on Spotify's animated player.
+    """
+
     def __init__(self, serial):
         self.serial = serial
 
@@ -76,67 +89,88 @@ class Phone:
             raise RuntimeError(f"adb {' '.join(args)}: {res.stderr.strip() or res.returncode}")
         return res.stdout
 
+    def driver(self, *args, timeout=10):
+        cmd = [PHONEDRIVER, "--device", self.serial, "--session", "spotify-dj-bridge", "--share", "--json", "--no-settle", *args]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        if res.returncode != 0:
+            raise RuntimeError(f"phonedriver {' '.join(args)}: {(res.stderr or res.stdout).strip() or res.returncode}")
+        return res.stdout
+
     def nodes(self):
-        self.shell("uiautomator", "dump", "/sdcard/dj_ui.xml", timeout=20)
-        return parse_nodes(self.shell("cat", "/sdcard/dj_ui.xml"))
+        return parse_snapshot(json.loads(self.driver("snapshot")))
 
     def tap(self, xy):
-        self.shell("input", "tap", str(xy[0]), str(xy[1]))
+        self.driver("tap", f"{xy[0]},{xy[1]}")
 
     def wait_for(self, timeout, **query):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
-            xy = find(self.nodes(), **query)
-            if xy:
-                return xy
-            time.sleep(0.5)
+            nodes = self.nodes()
+            if find(nodes, **query):
+                return nodes
+            time.sleep(0.15)
         return None
 
 
-def start_dj(phone, device):
+def start_dj(phone, device, steps=None):
+    steps = steps if steps is not None else []
+    t0 = time.monotonic()
+
+    def mark(name):
+        steps.append((name, round(time.monotonic() - t0, 2)))
+
     phone.shell("input", "keyevent", "KEYCODE_WAKEUP")
     phone.shell("wm", "dismiss-keyguard")
     phone.shell("am", "start", "-a", "android.intent.action.VIEW", "-d", DJ_URI, SPOTIFY)
-    entry = phone.wait_for(20, rid=CONNECT_ID)
-    if not entry:
+    mark("intent")
+    nodes = phone.wait_for(20, prefix=CONNECT_LABEL)
+    if not nodes:
         raise RuntimeError("Spotify player did not open")
+    mark("player")
+    if not is_device(connect_target(nodes), device):
+        pick_device(phone, find(nodes, prefix=CONNECT_LABEL), device)
+        mark("picked")
+    ensure_playing(phone)
+    mark("playing")
+    return steps
+
+
+def pick_device(phone, entry, device):
     phone.tap(entry)
-    if not phone.wait_for(10, text="This phone"):
+    nodes = phone.wait_for(10, text="This phone")
+    if not nodes:
         raise RuntimeError("Connect sheet did not open")
     for _ in range(4):
-        nodes = phone.nodes()
         row = find_device(nodes, device)
         this_phone = find(nodes, text="This phone")
         if row and this_phone and row[1] < this_phone[1]:
-            break
+            return
         if row:
             phone.tap(row)
-            time.sleep(2)
-            break
+            return
         phone.shell("input", "swipe", "620", "2300", "620", "1500", "400")
-        time.sleep(0.6)
-    else:
-        phone.shell("input", "keyevent", "KEYCODE_BACK")
-        raise RuntimeError(f"{device} is not in Spotify's device list")
-    ensure_playing(phone)
+        time.sleep(0.4)
+        nodes = phone.nodes()
+    phone.shell("input", "keyevent", "KEYCODE_BACK")
+    raise RuntimeError(f"{device} is not in Spotify's device list")
 
 
 def ensure_playing(phone):
-    """The active device heads the Connect sheet; DJ then loads paused and the sheet is still open."""
+    """After a pick the Connect sheet may still be open and DJ loads paused."""
     end = time.monotonic() + 10
     while time.monotonic() < end:
         nodes = phone.nodes()
         if find(nodes, rid="bottom_sheet_grapple"):
             phone.shell("input", "keyevent", "KEYCODE_BACK")
-            time.sleep(0.8)
+            time.sleep(0.3)
             continue
         button = play_button(nodes)
         if button:
-            desc, xy = button
-            if desc.lower() == "play":
+            label, xy = button
+            if label.lower() == "play":
                 phone.tap(xy)
             return
-        time.sleep(0.5)
+        time.sleep(0.15)
     raise RuntimeError("Spotify player did not come back after picking the device")
 
 
@@ -156,8 +190,9 @@ class Bridge:
     def _run(self, device):
         started = self.last["started"]
         try:
-            start_dj(self.phone, device)
-            self.last = {"state": "done", "device": device, "started": started, "seconds": round(time.time() - started, 1)}
+            steps = start_dj(self.phone, device)
+            self.last = {"state": "done", "device": device, "started": started,
+                         "seconds": round(time.time() - started, 1), "steps": steps}
         except Exception as err:  # noqa: BLE001 - every failure is reported through /status and the log
             self.last = {"state": "failed", "device": device, "started": started, "error": str(err)}
         finally:

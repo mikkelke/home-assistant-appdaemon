@@ -1,70 +1,96 @@
-"""Spotify DJ bridge: Connect-sheet parsing and the device-picking rules."""
-
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest import mock
 
 import spotify_dj_bridge as b
 
 
-def node(text="", desc="", rid="", bounds=(0, 0, 100, 100)):
-    x1, y1, x2, y2 = bounds
-    return f'<node index="0" text="{text}" resource-id="{rid}" content-desc="{desc}" bounds="[{x1},{y1}][{x2},{y2}]" />'
+def el(label="", hint=None, rid=None, x=0, y=0, w=100, h=40):
+    return {"label": label, "value": None, "hint": hint, "id": rid, "bounds": {"x": x, "y": y, "w": w, "h": h}}
 
 
-def sheet(active=None, rows=("Bathroom", "Bedroom")):
-    parts = [node(rid="com.spotify.music:id/bottom_sheet_grapple", bounds=(500, 1000, 700, 1020))]
+def snap(*elements):
+    return b.parse_snapshot({"header": {"device": {"screen": {"w": 354.3, "h": 792.0}}}, "elements": list(elements)})
+
+
+PLAYER_ON_KITCHEN = snap(el("Connect to a device. Opens the devices menu", "Kitchen + 3 • Lossless", x=10, y=672),
+                         el("Pause", rid="com.spotify.music:id/play_pause_button", x=150, y=580))
+PLAYER_ON_PHONE = snap(el("Connect to a device. Opens the devices menu", None, x=10, y=672),
+                       el("Play", rid="com.spotify.music:id/play_pause_button", x=150, y=580))
+
+
+def sheet(active, rows):
+    els = [el("Close", rid="com.spotify.music:id/bottom_sheet_grapple", y=247)]
+    y = 300
     if active:
-        parts.append(node(text=active, bounds=(100, 1140, 900, 1180)))
-    parts.append(node(text="This phone", bounds=(100, 1810, 900, 1860)))
-    for i, name in enumerate(rows):
-        parts.append(node(text=name, bounds=(100, 1900 + i * 100, 900, 1960 + i * 100)))
-    parts.append(node(text="Offscreen", bounds=(0, 0, 0, 0)))
-    return "<hierarchy>" + "".join(parts) + "</hierarchy>"
+        els.append(el(active, y=y))
+        y += 140
+    els.append(el("This phone", y=y))
+    for name in rows:
+        y += 56
+        els.append(el(name, y=y))
+    return snap(*els)
 
 
 class Parse(unittest.TestCase):
-    def test_offscreen_nodes_dropped(self):
-        texts = [n[0] for n in b.parse_nodes(sheet())]
-        self.assertIn("Bathroom", texts)
-        self.assertNotIn("Offscreen", texts)
+    def test_zero_size_and_offscreen_elements_dropped(self):
+        self.assertEqual(snap(el("Hidden", w=0), el("Below", y=900), el("Shown", x=0, y=0)), [("Shown", "", "", 50, 20)])
 
     def test_find_device_matches_group_label(self):
-        nodes = b.parse_nodes(sheet(active="Kitchen + 3"))
-        self.assertEqual(b.find_device(nodes, "Kitchen"), (500, 1160))
+        nodes = sheet("Kitchen + 3", ["Bathroom"])
+        self.assertIsNotNone(b.find_device(nodes, "kitchen"))
         self.assertIsNone(b.find_device(nodes, "Kitch"))
-        self.assertEqual(b.find_device(nodes, "bathroom"), (500, 1930))
+
+    def test_connect_target(self):
+        self.assertEqual(b.connect_target(PLAYER_ON_KITCHEN), "Kitchen + 3")
+        self.assertEqual(b.connect_target(PLAYER_ON_PHONE), "")
 
 
 class StartDJ(unittest.TestCase):
-    def phone(self, dumps):
-        phone = MagicMock()
-        phone.nodes.side_effect = [b.parse_nodes(d) for d in dumps]
-        phone.wait_for.return_value = (263, 2415)
-        return phone
+    def setUp(self):
+        self.phone = mock.MagicMock()
+        patch = mock.patch.object(b, "ensure_playing")
+        self.ensure = patch.start()
+        self.addCleanup(patch.stop)
+        sleep = mock.patch.object(b.time, "sleep")
+        sleep.start()
+        self.addCleanup(sleep.stop)
 
-    @patch.object(b, "ensure_playing")
-    @patch.object(b.time, "sleep")
-    def test_active_device_header_is_not_tapped(self, _sleep, ensure):
-        phone = self.phone([sheet(active="Kitchen + 3")])
-        b.start_dj(phone, "Kitchen")
-        tapped = [c.args[0] for c in phone.tap.call_args_list]
-        self.assertNotIn((500, 1160), tapped)
-        ensure.assert_called_once()
+    def test_already_on_device_skips_sheet(self):
+        self.phone.wait_for.return_value = PLAYER_ON_KITCHEN
+        steps = b.start_dj(self.phone, "Kitchen")
+        self.phone.tap.assert_not_called()
+        self.ensure.assert_called_once()
+        self.assertEqual([s[0] for s in steps], ["intent", "player", "playing"])
 
-    @patch.object(b, "ensure_playing")
-    @patch.object(b.time, "sleep")
-    def test_listed_device_is_tapped(self, _sleep, ensure):
-        phone = self.phone([sheet(active="Kitchen + 3")])
-        b.start_dj(phone, "Bathroom")
-        self.assertIn((500, 1930), [c.args[0] for c in phone.tap.call_args_list])
+    def test_active_device_header_is_not_tapped(self):
+        self.phone.wait_for.side_effect = [PLAYER_ON_PHONE, sheet("Bathroom + 1", ["Bedroom"])]
+        b.start_dj(self.phone, "Bathroom")
+        self.assertEqual(self.phone.tap.call_count, 1)  # the Connect entry only
 
-    @patch.object(b, "ensure_playing")
-    @patch.object(b.time, "sleep")
-    def test_missing_device_raises(self, _sleep, ensure):
-        phone = self.phone([sheet()] * 4)
-        with self.assertRaises(RuntimeError):
-            b.start_dj(phone, "Garage")
-        ensure.assert_not_called()
+    def test_listed_device_is_tapped(self):
+        nodes = sheet(None, ["Bathroom", "Bedroom"])
+        self.phone.wait_for.side_effect = [PLAYER_ON_PHONE, nodes]
+        b.start_dj(self.phone, "Bedroom")
+        self.assertEqual(self.phone.tap.call_args_list[-1], mock.call(b.find_device(nodes, "Bedroom")))
+        self.ensure.assert_called_once()
+
+    def test_missing_device_raises(self):
+        nodes = sheet(None, ["Bathroom"])
+        self.phone.wait_for.side_effect = [PLAYER_ON_PHONE, nodes]
+        self.phone.nodes.return_value = nodes
+        with self.assertRaisesRegex(RuntimeError, "Kitchen is not in"):
+            b.start_dj(self.phone, "Kitchen")
+        self.phone.shell.assert_any_call("input", "keyevent", "KEYCODE_BACK")
+
+
+class EnsurePlaying(unittest.TestCase):
+    def test_taps_play_after_closing_sheet(self):
+        phone = mock.MagicMock()
+        phone.nodes.side_effect = [sheet(None, []), PLAYER_ON_PHONE]
+        with mock.patch.object(b.time, "sleep"):
+            b.ensure_playing(phone)
+        phone.shell.assert_called_once_with("input", "keyevent", "KEYCODE_BACK")
+        phone.tap.assert_called_once_with((200, 600))
 
 
 if __name__ == "__main__":

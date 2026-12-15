@@ -3,7 +3,7 @@
 The intent fires `assist_spotify_dj` with the satellite's area id and the rooms asked for (a
 music_rooms value, "living_room,kitchen,dining_room" for the family room). The app picks one room,
 asks the bridge on the Acer to start the DJ there, and answers at once with `assist_spotify_dj_result`
-{speech}. The bridge needs ~15-25 s, so the result is checked afterwards on the room's Sonos and only
+{speech}, in Danish when the event carries language da. The bridge needs a few seconds, so the result is checked afterwards on the room's Sonos and only
 logged. Spotify's Web API lists no Sonos and cannot start the DJ, hence the phone bridge.
 """
 
@@ -58,14 +58,19 @@ def get_status(url, timeout=4):
         return 0, str(err)
 
 
-def reply_text(status, label):
-    if status == 202:
-        return f"Starting Spotify DJ in {label}."
-    if status == 409:
-        return "Spotify DJ is already starting."
-    if status == 0:
-        return "The Spotify phone cannot be reached."
-    return "Spotify DJ could not start."
+REPLIES = {
+    "en": {202: "Starting Spotify DJ in {label}.", 409: "Spotify DJ is already starting.",
+           0: "The Spotify phone cannot be reached.", None: "Spotify DJ could not start.",
+           "unknown": "Spotify DJ can play in the family room, bathroom, bedroom or guest bathroom."},
+    "da": {202: "Jeg starter Spotify DJ i {label}.", 409: "Spotify DJ er allerede ved at starte.",
+           0: "Spotify-telefonen kan ikke nås.", None: "Spotify DJ kunne ikke starte.",
+           "unknown": "Spotify DJ kan spille i familierummet, badeværelset, soveværelset eller gæstebadeværelset."},
+}
+
+
+def reply_text(status, label, lang="en"):
+    texts = REPLIES.get(lang, REPLIES["en"])
+    return texts.get(status, texts[None]).format(label=label)
 
 
 def dj_playing(state):
@@ -83,14 +88,16 @@ class AssistSpotifyDJ(hass.Hass):
         self.listen_event(self._on_dj, "assist_spotify_dj")
 
     def _on_dj(self, event, data, kwargs):
+        lang = "da" if data.get("language") == "da" else "en"
         room = pick_room(data.get("rooms"), data.get("area_id"), self.rooms, self.default_room)
         if room is None:
-            self.fire_event(RESULT_EVENT, speech="Spotify DJ can play in the family room, bathroom, bedroom or guest bathroom.")
+            self.fire_event(RESULT_EVENT, speech=REPLIES[lang]["unknown"])
             return
         spec = self.rooms[room]
         status, body = post_dj(self.url, spec["connect"])
         self.log(f"DJ in {room} via {spec['connect']}: bridge {status} {body[:200]}")
-        self.fire_event(RESULT_EVENT, speech=reply_text(status, spec["label"]))
+        label = spec["label_da"] if lang == "da" else spec["label"]
+        self.fire_event(RESULT_EVENT, speech=reply_text(status, label, lang))
         if status == 202:
             self.run_in(self._check, CHECK_EVERY_S, room=room, left=CHECK_FOR_S)
 

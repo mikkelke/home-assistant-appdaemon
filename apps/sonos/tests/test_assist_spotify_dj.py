@@ -49,6 +49,8 @@ class Replies(unittest.TestCase):
         self.assertIn("already", dj.reply_text(409, "x"))
         self.assertIn("cannot be reached", dj.reply_text(0, "x"))
         self.assertIn("could not", dj.reply_text(500, "x"))
+        self.assertEqual(dj.reply_text(202, "familierummet", "da"), "Jeg starter Spotify DJ i familierummet.")
+        self.assertIn("kunne ikke", dj.reply_text(500, "x", "da"))
 
     def test_unreachable_bridge_is_status_0(self):
         status, _ = dj.post_dj("http://127.0.0.1:9", "Kitchen", timeout=1)
