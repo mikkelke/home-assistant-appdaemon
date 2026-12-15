@@ -107,6 +107,20 @@ class WiringTests(unittest.TestCase):
 
 
 class RowTests(unittest.TestCase):
+    def test_tick_skips_evaluation_when_reload_cancels_get_now(self):
+        app = start(air="-2.0")
+        reading(app, "0.1")
+        before = app._ice.copy()
+        published = len(app.published)
+        app.now = None
+        app._on_tick({})
+        self.assertEqual(app._ice, before)
+        self.assertEqual(len(app.published), published)
+
+        app.now = at(1)
+        app._on_tick({})
+        self.assertEqual(app._ice["fdh"], 2.0)
+
     def test_the_row_comes_two_hours_into_the_cold_as_thin_ice_and_follows_the_reading(self):
         app = start()
         reading(app, "0.3")

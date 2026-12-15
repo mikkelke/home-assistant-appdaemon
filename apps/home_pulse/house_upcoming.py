@@ -483,6 +483,8 @@ class HouseUpcoming(hass.Hass):
 
     def _evaluate(self, publish=False):
         now = self.get_now()
+        if now is None:
+            return
         self._ice = ice.accrue(self._ice, maint.reading(self._state_of(self.ice_cfg["air"])), now)
         rows, conditions = [], []
 
