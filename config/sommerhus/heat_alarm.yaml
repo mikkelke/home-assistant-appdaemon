@@ -1,0 +1,42 @@
+# Replace description, triggers and conditions on sommerhus_varme_alarm.
+# Copy message to each existing action's data.message, preserving local recipients.
+description: >-
+  Alarm ved kulde, manglende forbindelse eller hvis varmepumpen har været
+  slukket i mindst en time og ikke starter ved varmebehov.
+triggers:
+  - id: kold
+    trigger: template
+    value_template: >-
+      {{ [states('sensor.stue_temperature'), states('sensor.sovevaerelse_ost_temperature'),
+          states('sensor.badevaerelse_temperature')] | map('float', 99) | min < 12
+         or states('sensor.kokken_under_vask_temperature') | float(99) < 2 }}
+    for:
+      minutes: 15
+  - id: offline
+    trigger: state
+    entity_id: climate.varmepumpe
+    to: unavailable
+    for:
+      hours: 2
+  - id: slukket
+    trigger: template
+    value_template: >-
+      {{ is_state('climate.varmepumpe', 'off')
+         and (now() - states.climate.varmepumpe.last_changed).total_seconds() >= 3600
+         and ([states('sensor.stue_temperature'), states('sensor.sovevaerelse_ost_temperature'),
+               states('sensor.badevaerelse_temperature')] | map('float', 99) | min < 14
+              or states('sensor.kokken_under_vask_temperature') | float(99) < 8) }}
+    # Allow the two-minute heating control loop to start the pump.
+    for:
+      minutes: 3
+conditions: []
+message: >-
+  {% if trigger.id == 'offline' %}
+    Varmepumpen har været offline i 2 timer.
+  {% else %}
+    {% set rooms = [states('sensor.stue_temperature'), states('sensor.sovevaerelse_ost_temperature'),
+                    states('sensor.badevaerelse_temperature')] | select('is_number') | map('float') | list %}
+    {% if trigger.id == 'slukket' %}Varmepumpen har været slukket i over en time. {% endif %}
+    Koldeste rum {{ (rooms | min ~ ' °C') if rooms else 'ukendt' }}.
+    Under vasken {{ states('sensor.kokken_under_vask_temperature', with_unit=true) }}.
+  {% endif %}
