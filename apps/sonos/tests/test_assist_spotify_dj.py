@@ -20,7 +20,7 @@ import assist_spotify_dj as dj  # noqa: E402
 ROOMS = {
     "kitchen": {"connect": "Kitchen", "speaker": "media_player.kitchen_2", "label": "the family room"},
     "living_room": {"connect": "Kitchen", "speaker": "media_player.kitchen_2", "label": "the family room"},
-    "bathroom": {"connect": "Bathroom", "speaker": "media_player.bathroom_2", "label": "the bathroom"},
+    "bathroom": {"connect": "Bathroom", "speaker": "media_player.bathroom_2", "label": "the bathroom", "label_da": "badeværelset"},
 }
 
 
@@ -70,6 +70,8 @@ class OnDJ(unittest.TestCase):
     def make(self):
         app = dj.AssistSpotifyDJ.__new__(dj.AssistSpotifyDJ)
         app.url, app.rooms, app.default_room = "http://bridge", ROOMS, "kitchen"
+        app.owner, app.owner_state = "person.mikkel", "home"
+        app.get_state = lambda entity: app.owner_state if entity == "person.mikkel" else None
         app.events, app.runs = [], []
         app.log = lambda *a, **k: None
         app.fire_event = lambda ev, **kw: app.events.append((ev, kw))
@@ -97,6 +99,22 @@ class OnDJ(unittest.TestCase):
             app._on_dj("assist_spotify_dj", {"rooms": "rooftop"}, {})
         post.assert_not_called()
         self.assertEqual(len(app.events), 1)
+
+    def test_owner_away_refuses_in_asked_language(self):
+        for lang, state, text in (("da", "not_home", "Spotify DJ virker kun, når Mikkel er hjemme."),
+                                  ("en", "unknown", "Spotify DJ only works when Mikkel is home.")):
+            app = self.make()
+            app.owner_state = state
+            with patch.object(dj, "post_dj") as post:
+                app._on_dj("assist_spotify_dj", {"rooms": "bathroom", "language": lang}, {})
+            post.assert_not_called()
+            self.assertEqual(app.events, [(dj.RESULT_EVENT, {"speech": text})])
+
+    def test_danish_request_answers_in_danish(self):
+        app = self.make()
+        with patch.object(dj, "post_dj", return_value=(202, "{}")):
+            app._on_dj("assist_spotify_dj", {"rooms": "bathroom", "language": "da"}, {})
+        self.assertEqual(app.events[0][1]["speech"], "Jeg starter Spotify DJ i badeværelset.")
 
 
 if __name__ == "__main__":

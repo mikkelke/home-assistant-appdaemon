@@ -61,10 +61,12 @@ def get_status(url, timeout=4):
 REPLIES = {
     "en": {202: "Starting Spotify DJ in {label}.", 409: "Spotify DJ is already starting.",
            0: "The Spotify phone cannot be reached.", None: "Spotify DJ could not start.",
-           "unknown": "Spotify DJ can play in the family room, bathroom, bedroom or guest bathroom."},
+           "unknown": "Spotify DJ can play in the family room, bathroom, bedroom or guest bathroom.",
+           "away": "Spotify DJ only works when Mikkel is home."},
     "da": {202: "Jeg starter Spotify DJ i {label}.", 409: "Spotify DJ er allerede ved at starte.",
            0: "Spotify-telefonen kan ikke nås.", None: "Spotify DJ kunne ikke starte.",
-           "unknown": "Spotify DJ kan spille i familierummet, badeværelset, soveværelset eller gæstebadeværelset."},
+           "unknown": "Spotify DJ kan spille i familierummet, badeværelset, soveværelset eller gæstebadeværelset.",
+           "away": "Spotify DJ virker kun, når Mikkel er hjemme."},
 }
 
 
@@ -85,10 +87,15 @@ class AssistSpotifyDJ(hass.Hass):
         self.satellites = self.args.get("satellites", {})
         self.rooms = self.args["rooms"]
         self.default_room = self.args.get("default_room", "kitchen")
+        self.owner = self.args["owner_entity"]
         self.listen_event(self._on_dj, "assist_spotify_dj")
 
     def _on_dj(self, event, data, kwargs):
         lang = "da" if data.get("language") == "da" else "en"
+        if self.get_state(self.owner) != "home":
+            self.log(f"DJ refused: {self.owner} is not home")
+            self.fire_event(RESULT_EVENT, speech=REPLIES[lang]["away"])
+            return
         room = pick_room(data.get("rooms"), data.get("area_id"), self.rooms, self.default_room)
         if room is None:
             self.fire_event(RESULT_EVENT, speech=REPLIES[lang]["unknown"])

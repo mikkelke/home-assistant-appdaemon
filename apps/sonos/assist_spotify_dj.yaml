@@ -6,6 +6,8 @@ AssistSpotifyDJ:
   class: AssistSpotifyDJ
   log: sonos_log
   bridge_url: "http://10.99.0.2:10240"
+  # The DJ is Mikkel's own Spotify account, so it only starts while he is home.
+  owner_entity: person.mikkel
 
   # Satellite entity -> HA area id; a turn without a satellite area plays in the family room.
   satellites:
