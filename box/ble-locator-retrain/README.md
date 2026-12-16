@@ -2,19 +2,17 @@
 
 `scripts/ble_locator_retrain.py` retrains the BleLocator room model every Sunday night and puts the new
 model live only if it is no worse than the live one. Its docstring has the rules. It runs on Acer as a user
-timer: the fit and the replays run there, and everything on the rooftop box goes over `ssh rooftop` as root
-through `sudo -n`: the reads, two small scripts that pick the recorder rows and the readings log's tail, the swap
-of the model file. When it keeps the live model, or cannot run, Mikkel gets one line of facts on Signal through
-Acer's notifier (`~/offload/jobs/agent-watch`); a pass sends nothing. A pass writes the model file and its backup on the box and waits for
-AppDaemon to log `model of <date> loaded`.
+timer and reaches the rooftop box over `ssh rooftop` as root through `sudo -n`. When it keeps the live model, or
+cannot run, Mikkel gets one line of facts on Signal through Acer's notifier (`~/offload/jobs/agent-watch`); a
+pass sends nothing.
 
-The job is light (about two minutes), so it runs straight from the timer like the
-other user timers on Acer rather than through `~/offload/bin/job.py`.
+The job is light (a real run on Acer on 2026-12-16 took 77 s), so it runs straight from the timer rather than
+through `~/offload/bin/job.py`.
 
 ## Install
 
 From the repo root, on Acer. Needs key-based `ssh rooftop` to a user with passwordless `sudo` (the box is
-reached the same way by `rooftop-maintenance-review`), and Python 3 with PyYAML on Acer and on the box.
+reached the same way by `rooftop-maintenance-review`), and Python 3 with PyYAML on Acer (the box runs only stdlib scripts).
 
 ```
 install -D -m 0644 -t ~/.local/lib/ble-locator scripts/ble_locator_retrain.py scripts/ble_locator_train.py
@@ -35,9 +33,3 @@ journalctl --user -u ble-locator-retrain.service -n 30
 ```
 
 A dry run prints the per-subject table and what a real run would do, and changes and sends nothing.
-
-## Tests
-
-```
-uv run --no-project --with pytest --with pyyaml --with numpy python -m pytest -q apps/presence/tests
-```

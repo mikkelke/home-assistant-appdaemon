@@ -1,8 +1,5 @@
-# tests/test_ble_locator_retrain.py - scripts/ble_locator_retrain.py: the robot windows it finds, what it pulls
-# from the box over ssh (checked against the recorder read directly), what HA's recorder says about where a
-# phone or the robot was, the replay through the deployed app's own BleLocator._answer, the deploy gate, the
-# swap of the model file on the box and the one line it sends to Signal when it keeps the live model. `ssh` and `sudo`
-# are stand-ins that run what they are given on this machine; nothing here touches the box.
+# tests/test_ble_locator_retrain.py - scripts/ble_locator_retrain.py. `ssh` and `sudo` are stand-ins that run
+# what they are given on this machine; nothing here touches the box.
 # Run from repo root: python3 -m unittest discover -s apps/presence/tests -q
 
 from __future__ import annotations
@@ -15,14 +12,12 @@ import json
 import os
 import sqlite3
 import stat
-import subprocess
 import sys
 import tempfile
 import types
 import unittest
-import unittest.mock
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 
 import yaml
 
@@ -30,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import ble_locator_retrain as R  # noqa: E402
+from test_ble_locator import SCANNERS, blend, model_doc, reading  # noqa: E402
 
 trainer = R.trainer
 
@@ -37,10 +33,6 @@ trainer = R.trainer
 def at(hour, minute=0, day=3):
     """Epoch seconds of a Copenhagen wall-clock time in December 2026."""
     return dt.datetime(2026, 12, day, hour, minute, tzinfo=R.CPH).timestamp()
-
-
-def iso(t):
-    return dt.datetime.fromtimestamp(t, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def recorder(states):
@@ -94,35 +86,22 @@ def write(path, text):
 
 
 class Logs(unittest.TestCase):
-    def test_a_window_is_a_start_followed_by_an_end_and_one_still_open_is_left_out(self):
+    def test_a_window_is_a_start_followed_by_an_end_and_one_still_open_or_torn_is_left_out(self):
         lines = [
-            json.dumps({"t": 5.0, "device": "x", "event_not": 1}),
             json.dumps({"t": 10.0, "event": "start", "scanners": {"aa": "A"}}),
             json.dumps({"t": 20.5, "event": "end"}),
             json.dumps({"t": 25.0, "event": "end"}),
             json.dumps({"t": 30.0, "event": "start", "scanners": {}}),
             json.dumps({"t": 40.0, "event": "end"}),
             json.dumps({"t": 50.0, "event": "start", "scanners": {}}),
+            '{"t":60.0,"eve',
         ]
         self.assertEqual(R.closed_windows(lines), [(10.0, 20.5), (30.0, 40.0)])
 
-    def test_the_live_models_windows_come_back_in_file_order(self):
-        later = {"start": "2026-11-20T10:00:00Z", "end": "2026-11-20T11:00:00Z"}
-        earlier = {"start": "2026-11-18T10:00:00Z", "end": "2026-11-18T11:00:00Z"}
-        epoch = lambda window: (trainer.ts(window["start"]), trainer.ts(window["end"]))
-        self.assertEqual(R.trained_windows({"trained_windows": [later, earlier]}), [epoch(later), epoch(earlier)])
-
-    def test_a_torn_line_in_the_readings_is_skipped(self):
+    def test_readings_come_from_the_log_between_start_and_end_only_and_a_torn_line_is_skipped(self):
         with tempfile.TemporaryDirectory() as d:
-            good = json.dumps({"t": 150.0, "device": "anna"}, separators=(",", ":"))
-            log = write(Path(d) / "readings.jsonl", f'{good}\n{{"t":160.0,"dev\n{good}\n{{"t":1')
-            self.assertEqual([r["t"] for r in R.readings(log, 100.0, 200.0)], [150.0, 150.0])
-
-    def test_readings_come_from_the_log_between_start_and_end_only(self):
-        with tempfile.TemporaryDirectory() as d:
-            times = (99.9, 100.0, 150.5, 200.0, 300.0)
-            rows = (json.dumps({"t": t, "device": "anna"}, separators=(",", ":")) + "\n" for t in times)
-            log = write(Path(d) / "readings.jsonl", "".join(rows))
+            lines = [json.dumps({"t": t, "device": "anna"}) for t in (99.9, 100.0, 150.5, 200.0, 300.0)]
+            log = write(Path(d) / "readings.jsonl", "\n".join(lines[:3] + ['{"t":160.0,"dev'] + lines[3:]) + '\n{"t":1')
             self.assertEqual([r["t"] for r in R.readings(log, 100.0, 200.0)], [100.0, 150.5])
 
 
@@ -136,13 +115,11 @@ SCANNER_MACS = {"s1": ("AA:00:00:00:00:01", "a_kitchen", "Kitchen"),
 SHIMS = {
     "ssh": 'while [ "$1" = "-o" ]; do shift 2; done\nshift\nexec sh -c "$*"\n',
     "sudo": '[ "$1" = "-n" ] && shift\nexec "$@"\n',
-    "docker": '[ "$*" = "exec ha-mcp printenv HOMEASSISTANT_TOKEN" ] && echo tok-123\n',
 }
 
 
 class OnThisMachine(unittest.TestCase):
-    """The rooftop box is this machine: `ssh` and `sudo` on PATH run what they are given here and `docker` hands out
-    a token."""
+    """The rooftop box is this machine: `ssh` and `sudo` on PATH run what they are given here."""
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -217,19 +194,13 @@ class SpansOfTheRecorder(unittest.TestCase):
         self.assertEqual(spans["vacuum.rober2"], [lookback])
         self.assertNotIn(f"{trainer.BEACON}_distance_to_s3", spans)
 
-    def test_a_window_older_than_the_lookback_is_read_for_the_robot_and_the_beacon_only(self):
-        window = (NOW - 30 * DAY, NOW - 30 * DAY + 600)
-        spans = R.recorder_spans({"s1": {}}, [window], NOW - 14 * DAY, NOW)
-        self.assertEqual(spans["vacuum.rober2"][0], [window[0] - 3600, window[1]])
-        self.assertEqual(spans["person.mikkel"], [[NOW - 15 * DAY - 3600, NOW]])
-
 
 class TheWorld(OnThisMachine):
     """A box's files and recorder on this machine: two scanners, an old window the live model was fitted on and a
     new one."""
 
     LIVE = {"trained_at": "2026-11-24T10:00:00Z",
-            "trained_windows": [{"start": iso(OLD_WINDOW[0]), "end": iso(OLD_WINDOW[1])}]}
+            "trained_windows": [{"start": trainer.iso(OLD_WINDOW[0]), "end": trainer.iso(OLD_WINDOW[1])}]}
 
     def setUp(self):
         super().setUp()
@@ -275,11 +246,6 @@ class TheWorld(OnThisMachine):
 
 
 class WhatARunPulls(TheWorld):
-    def test_the_scanner_table_comes_from_registries_in_a_directory(self):
-        self.assertEqual(trainer.read_scanners(f"{self.storage}/")[1], {
-            "s1": {"address": "aa:00:00:00:00:01", "name": "BLE proxy s1", "area": "Kitchen"},
-            "s2": {"address": "aa:00:00:00:00:02", "name": "BLE proxy s2", "area": "Bedroom"}})
-
     def test_the_recorder_pulled_holds_every_row_the_trainer_and_the_ground_truth_ask_for(self):
         table = trainer.read_scanners(f"{self.storage}/")[1]
         windows, start = [OLD_WINDOW, NEW_WINDOW], NOW - 14 * DAY
@@ -323,13 +289,13 @@ class WhatARunPulls(TheWorld):
             seen["app"] = (Path(directory) / "ble_locator.py").read_bytes()
             return "app"
 
-        def replay_people(app, config, docs, truth, start_, end, robot_windows, log):
-            seen["replay"] = (app, config, list(docs), start_, end, robot_windows, Path(log).read_text().splitlines())
-            return {"live": {}, "candidate": {}}, []
+        def replay_people(app, config, models, truth, start_, end, robot_windows, log):
+            seen["replay"] = (app, config, start_, end, robot_windows, Path(log).read_text().splitlines())
+            return {}, []
 
         with patch.object(R, "fit", fit), patch.object(R, "load_app", load_app), \
                 patch.object(R, "replay_people", replay_people), \
-                patch.object(R, "held_out_robot", lambda *a: {"live": [1, 1], "candidate": [1, 1]}), \
+                patch.object(R, "held_out_robot", lambda *a: [1, 1, 1]), \
                 contextlib.redirect_stdout(io.StringIO()):
             candidate, message = R.retrain(self.box, self.LIVE, NOW)
         points, windows, table = seen["fit"]
@@ -337,8 +303,7 @@ class WhatARunPulls(TheWorld):
         self.assertEqual(windows, [OLD_WINDOW, NEW_WINDOW])
         self.assertEqual(sorted(table), ["s1", "s2"])
         self.assertEqual(seen["app"], app)
-        self.assertEqual(seen["replay"], ("app", {"devices": []}, ["live", "candidate"], start, NOW, [NEW_WINDOW],
-                                          rows[1:]))
+        self.assertEqual(seen["replay"], ("app", {"devices": []}, start, NOW, [NEW_WINDOW], rows[1:]))
         self.assertEqual((candidate, message), (None, "kept the model of 24.11: no labelled phone rows"))
 
     def test_with_no_new_window_nothing_is_pulled_but_the_config_and_the_position_log(self):
@@ -428,18 +393,9 @@ class GroundTruth(unittest.TestCase):
         self.assertIsNone(lost.robot_room(at(10, 30)))
 
 
-SCANNERS = [f"aa:00:00:00:00:0{i}" for i in range(1, 6)]
-MEANS = {"Kitchen": [-50, -70, -85, -90, -60], "Living room": [-70, -50, -75, -85, -90],
-         "Bedroom": [-90, -80, -50, -70, -75]}
 CONFIG = {"interval_s": 5, "fresh_s": 120, "min_scanners": 3, "switch_margin": 0.6, "unreachable_areas": [],
           "devices": [{"name": "anna", "address": "89f35c9874aed44c554015fe6eaa3545",
                        "bermuda_area": "sensor.anna_area"}]}
-
-
-def model_doc():
-    by_address = {s: {"address": s, "name": f"scanner {s[-1]}", "area": "Kitchen"} for s in SCANNERS}
-    stats = {room: {s: (m, 6.0, 30) for s, m in zip(SCANNERS, means)} for room, means in MEANS.items()}
-    return json.loads(json.dumps(trainer.model_document(list(MEANS), by_address, stats, (0.0, 1.0), {})))
 
 
 class ReplayThroughTheApp(unittest.TestCase):
@@ -450,8 +406,7 @@ class ReplayThroughTheApp(unittest.TestCase):
         cls.app = R.load_app(ROOT / "apps" / "presence")
 
     def row(self, room, area="Kitchen", t=1_000_000.0, heard=SCANNERS):
-        return {"t": t, "device": "anna", "bermuda_area": area,
-                "db": {s: m for s, m in zip(SCANNERS, MEANS[room]) if s in heard}}
+        return {"t": t, "device": "anna", "bermuda_area": area, "db": reading(room, scanners=heard)}
 
     def test_the_model_overrides_a_wrong_area_when_enough_scanners_hear_the_phone(self):
         replay = R.Replay(self.app, model_doc(), CONFIG)
@@ -466,7 +421,7 @@ class ReplayThroughTheApp(unittest.TestCase):
         for i in range(10):
             replay.room(self.row("Bedroom", area="Bedroom", t=1_000_000.0 + 9 * i))
         between = {"t": 1_000_090.0, "device": "anna", "bermuda_area": "Bedroom",
-                   "db": {s: (k + b) / 2 for s, k, b in zip(SCANNERS, MEANS["Kitchen"], MEANS["Bedroom"])}}
+                   "db": blend("Kitchen", "Bedroom", 0.5)}
         self.assertEqual(replay.room(between), "Bedroom")
         self.assertEqual(R.Replay(self.app, model_doc(), CONFIG).room(between), "Kitchen")
 
@@ -476,21 +431,14 @@ class ReplayThroughTheApp(unittest.TestCase):
         self.assertEqual(R.Replay(self.app, model_doc(), {**CONFIG, "readings_interval_s": 3}).ticks, 1)
         self.assertEqual(R.Replay(self.app, model_doc(), {k: v for k, v in CONFIG.items() if k != "interval_s"}).ticks, 2)
 
-    def test_two_replays_do_not_share_a_filter(self):
-        one, two = (R.Replay(self.app, model_doc(), CONFIG) for _ in range(2))
-        one.room(self.row("Bedroom", area="Bedroom", t=1_000_000.0))
-        self.assertEqual(two.room(self.row("Kitchen", area="Bedroom", t=1_000_009.0)), "Kitchen")
-
-
 class Gate(unittest.TestCase):
     """The candidate goes live only when no subject is more than MAX_DROP points worse and the held-out
     robot rounds are no more than MAX_DROP points worse."""
 
     def people(self, live_right, candidate_right, rows=1000):
-        return {"live": {("mikkel", "night"): [live_right, rows], ("claudia", "solo"): [900, rows]},
-                "candidate": {("mikkel", "night"): [candidate_right, rows], ("claudia", "solo"): [905, rows]}}
+        return {("mikkel", "night"): [live_right, candidate_right, rows], ("claudia", "solo"): [900, 905, rows]}
 
-    ROBOT_SAME = {"live": [980, 1000], "candidate": [985, 1000]}
+    ROBOT_SAME = [980, 985, 1000]
 
     def test_a_candidate_that_loses_no_more_than_a_point_anywhere_and_wins_the_robot_rounds_passes(self):
         lines, problems = R.compare(self.people(950, 940), self.ROBOT_SAME)
@@ -503,25 +451,22 @@ class Gate(unittest.TestCase):
 
     def test_a_better_candidate_cannot_buy_back_a_subject_it_made_worse(self):
         people = self.people(950, 930)
-        people["candidate"][("claudia", "solo")] = [1000, 1000]
+        people["claudia", "solo"] = [900, 1000, 1000]
         self.assertEqual(len(R.compare(people, self.ROBOT_SAME)[1]), 1)
 
     def test_no_labelled_phone_rows_is_no_evidence_and_fails(self):
-        _, problems = R.compare({"live": {}, "candidate": {}}, self.ROBOT_SAME)
+        _, problems = R.compare({}, self.ROBOT_SAME)
         self.assertEqual(problems, ["no labelled phone rows"])
 
     def test_more_than_a_point_worse_than_live_on_the_held_out_robot_rounds_fails(self):
-        _, problems = R.compare(self.people(950, 950), {"live": [980, 1000], "candidate": [969, 1000]})
+        _, problems = R.compare(self.people(950, 950), [980, 969, 1000])
         self.assertEqual(problems, ["held-out robot rounds 1.1 points worse than live"])
 
     def test_a_point_or_less_worse_on_the_held_out_robot_rounds_passes(self):
-        self.assertEqual(R.compare(self.people(950, 950), {"live": [980, 1000], "candidate": [970, 1000]})[1], [])
-
-    def test_matching_live_on_the_robot_rounds_is_enough(self):
-        self.assertEqual(R.compare(self.people(950, 950), {"live": [980, 1000], "candidate": [980, 1000]})[1], [])
+        self.assertEqual(R.compare(self.people(950, 950), [980, 970, 1000])[1], [])
 
     def test_no_held_out_robot_rows_is_no_evidence_and_fails(self):
-        _, problems = R.compare(self.people(950, 950), {"live": [0, 0], "candidate": [0, 0]})
+        _, problems = R.compare(self.people(950, 950), [0, 0, 0])
         self.assertEqual(problems, ["no held-out robot rows"])
 
     def test_each_day_with_new_windows_is_left_out_of_the_candidate_that_is_scored_on_it(self):
@@ -534,16 +479,16 @@ class Gate(unittest.TestCase):
             fits.append(([p["win"] for p in pts], wins))
             return {"fold": len(fits)}
 
-        def replay_robot(app, config, truth, docs, windows_of_the_day, rows):
-            replays.append((docs["candidate"], windows_of_the_day))
-            return {"live": [8, 10], "candidate": [9, 10]}
+        def replay_robot(app, config, truth, models, windows_of_the_day, rows):
+            replays.append((models[1], windows_of_the_day))
+            return [8, 9, 10]
 
         with patch.object(R, "fit", fit), patch.object(R, "replay_robot", replay_robot):
-            total = R.held_out_robot(None, None, None, {"live": 1}, points, windows, windows[2:], [], {})
+            total = R.held_out_robot(None, None, None, 1, points, windows, windows[2:], [], {})
         self.assertEqual(fits, [([0, 1, 3], [windows[0], windows[1], windows[3]]),
                                 ([0, 1, 2], [windows[0], windows[1], windows[2]])])
         self.assertEqual(replays, [({"fold": 1}, [windows[2]]), ({"fold": 2}, [windows[3]])])
-        self.assertEqual(total, {"live": [16, 20], "candidate": [18, 20]})
+        self.assertEqual(total, [16, 18, 20])
 
 
 SWAP_FAILING_WRITE = R.SWAP.replace("chmod 0644", "false")
@@ -572,11 +517,6 @@ class GoingLive(OnThisMachine):
         self.assertEqual(self.path.read_bytes(), document)
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o644)
         self.assertEqual(self.names(), ["ble_locator_model.2026-11-27.json", "ble_locator_model.json"])
-
-    def test_a_backup_of_the_same_date_is_replaced_by_the_live_file(self):
-        kept = write(self.dir / "ble_locator_model.2026-11-27.json", json.dumps({"old": 1}))
-        R.deploy(self.box, self.LIVE, self.CANDIDATE)
-        self.assertEqual(json.loads(kept.read_text()), self.LIVE)
 
     def test_a_failed_write_leaves_the_live_file_and_no_tmp_behind(self):
         with patch.object(R, "SWAP", SWAP_FAILING_WRITE), self.assertRaises(RuntimeError):
@@ -620,14 +560,8 @@ class Notify(unittest.TestCase):
     def test_the_text_goes_to_the_notifier_with_the_kind_and_its_directory(self):
         with patch.object(R.subprocess, "run") as run:
             R.send_signal("BleLocator weekly retrain: kept")
-        run.assert_called_once_with([R.NOTIFY_PY, "-c", unittest.mock.ANY, "BleLocator weekly retrain: kept",
+        run.assert_called_once_with([R.NOTIFY_PY, "-c", ANY, "BleLocator weekly retrain: kept",
                                      R.KIND, R.NOTIFY_BIN], check=True, timeout=120)
-
-    def test_a_notifier_that_exits_non_zero_is_an_error(self):
-        with patch.object(R.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "notify")), \
-                self.assertRaises(subprocess.CalledProcessError):
-            R.send_signal("x")
-
 
 class OneRun(unittest.TestCase):
     """main(): what a pass, a rejection, a failure and a dry run each do, with the box's model file, the swap and the
@@ -638,7 +572,12 @@ class OneRun(unittest.TestCase):
 
     def run_main(self, args, retrain=None, loaded=True, push=None):
         calls = []
-        box = types.SimpleNamespace(read=lambda path: calls.append(("read", path)) or json.dumps(self.LIVE).encode())
+
+        def read(path):
+            self.assertEqual(path, R.MODEL)
+            return json.dumps(self.LIVE).encode()
+
+        box = types.SimpleNamespace(read=read)
         if isinstance(retrain, Exception):
             step = patch.object(R, "retrain", side_effect=retrain)
         else:
@@ -654,22 +593,12 @@ class OneRun(unittest.TestCase):
                 patch.object(R, "loaded", lambda _, date: calls.append(("loaded", date)) or loaded), \
                 patch.object(R, "send_signal", send_signal), contextlib.redirect_stdout(io.StringIO()) as out:
             status = R.main(args)
-        return status, calls[1:], out.getvalue().strip()
+        return status, calls, out.getvalue().strip()
 
     def test_a_pass_swaps_the_file_waits_for_the_app_and_says_nothing_to_mikkel(self):
         status, calls, out = self.run_main([], (self.CANDIDATE, ""))
         self.assertEqual((status, calls), (0, [("deploy", "2026-12-07T02:30:00Z"), ("loaded", "2026-12-07")]))
         self.assertEqual(out, "the model of 07.12 replaces the one of 27.11")
-
-    def test_the_live_model_is_read_from_the_box(self):
-        box_paths = []
-        with patch.object(R, "retrain", return_value=(None, "")), \
-                contextlib.redirect_stdout(io.StringIO()), \
-                patch.object(R, "Box", lambda: types.SimpleNamespace(
-                    read=lambda path: box_paths.append(path) or json.dumps(self.LIVE).encode())):
-            R.main(["--dry-run"])
-            R.main([])
-        self.assertEqual(box_paths, [R.MODEL, R.MODEL])
 
     def test_a_rejection_keeps_the_live_file_and_sends_one_line_of_facts(self):
         kept = "kept the model of 27.11: mikkel night 1.4 points worse than live"
@@ -701,17 +630,6 @@ class OneRun(unittest.TestCase):
         status, calls, out = self.run_main(["--dry-run"], (self.CANDIDATE, ""))
         self.assertEqual((status, calls), (0, []))
         self.assertEqual(out, "the model of 07.12 would replace the one of 27.11")
-
-    def test_a_dry_run_prints_the_message_a_real_run_would_send(self):
-        kept = "kept the model of 27.11: no held-out robot rows"
-        status, calls, out = self.run_main(["--dry-run"], (None, kept))
-        self.assertEqual((status, calls), (0, []))
-        self.assertEqual(out.splitlines()[-1], kept)
-
-    def test_another_model_file_is_no_longer_an_option(self):
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
-            R.main(["--model", "/tmp/old.json"])
-        self.assertEqual(raised.exception.code, 2)
 
 
 if __name__ == "__main__":

@@ -1,35 +1,17 @@
-"""Retrains the BleLocator room model every week and puts it live only if it is no worse than the live one.
-It runs on Acer as a user timer. Everything on the rooftop box goes over ssh, as root through `sudo -n`: the reads
-of the live model, the app, the position log and HA's registries; the recorder rows and the readings log the run
-needs (small scripts that run there pick them out); the write of the model file; the check of the AppDaemon log.
-The fit, the replays and the message to Mikkel (Acer's notifier) run on Acer. `--dry-run` prints the comparison
-and changes nothing on the box and sends nothing.
+"""Retrains the BleLocator room model weekly and puts it live only if it is no worse than the live one.
+Runs on Acer as a user timer; everything on the rooftop box goes over ssh and `sudo -n`. `--dry-run` changes and
+sends nothing.
 
-WINDOWS. The live model file lists the robot windows it was fitted on (trained_windows). New windows are those
-the position log (beacon_position_log.jsonl) opened and closed after the last of them. The candidate is
-scripts/ble_locator_train.py's fit on the live model's windows and the new ones. With no new window there is
-nothing to learn and the live model stays; Mikkel hears it only when the model expires within 8 days, before the
-next weekly run could replace it.
-
-REPLAY. Both models answer every row of the readings log from the last LOOKBACK_DAYS days (ble_locator.py's
-module docstring has the rows) through the deployed app's own BleLocator._answer, once for each tick of
-interval_s in readings_interval_s, so the filter, the switch margin and the fall back to Bermuda's area are the app's.
-
-GROUND TRUTH. What HA recorded gives a room for a phone's rows, as `kind`: night (a housemate's own room
-between 01 and 06 when her radar was on in it for 30 % of the minutes she was home, Mikkel's bedroom on the
-wireless charger from 23 to 07), bed (the bed sensor), bathdisp (Mikkel at the bathroom display, not charging)
-and solo (alone in the flat, one radar zone on for a minute). The robot's own room, settled for a minute on
-each side while it cleans, is the truth for the beacon's rows.
-
-GATE. The candidate passes when both hold: no (person, kind) scores more than MAX_DROP points below the live
-model; and it is no more than MAX_DROP points below the live model on held-out robot rounds: each day with new
-windows is left out of the candidate's fit in turn and its windows replayed (live never saw them). A pass writes
-the candidate (the live file is kept as ble_locator_model.<its date>.json) and waits for the AppDaemon log to say
-'model of <date> loaded'. A fail, or a run that cannot finish, leaves the live file and sends Mikkel one line
-of facts on Signal.
-
-Run on Acer:
-  python3 ble_locator_retrain.py [--dry-run]
+Windows: the robot windows the position log closed after the last of the live model's trained_windows are new; the
+candidate is scripts/ble_locator_train.py's fit on the old and new windows. With none, the live model stays and
+Mikkel hears it only when the model expires within 8 days.
+Replay: both models answer the last LOOKBACK_DAYS days of the readings log through the app's BleLocator._answer.
+Ground truth, as `kind`: night (own room, 01-06 by radar share, or Mikkel on the wireless charger 23-07), bed,
+bathdisp (Mikkel at the bathroom display), solo (alone in the flat, one radar zone on); the robot's settled room
+for the beacon.
+Gate: a person subject or the held-out robot rounds (each day with new windows left out of the fit in turn) may
+drop at most MAX_DROP percentage points vs the live model. A pass writes the candidate and waits for AppDaemon to
+log 'model of <date> loaded'; a fail or a run that cannot finish leaves the live file and sends Mikkel a line.
 """
 
 import argparse
@@ -119,10 +101,10 @@ SWAP = ('cp -p "$1" "$2" && cat > "$1.tmp" && chmod 0644 "$1.tmp" && sync "$1.tm
 class Box:
     """The rooftop box over ssh. A command runs there as the ssh user; `sudo -n` in it makes it root."""
 
-    def run(self, command, stdin=b"", timeout=900, stdout=subprocess.PIPE):
+    def run(self, command, stdin=b"", stdout=subprocess.PIPE):
         """What the command printed, as bytes (nothing when `stdout` is a file); an error with ssh's last words
         when it fails."""
-        done = subprocess.run(SSH + [command], input=stdin, stdout=stdout, stderr=subprocess.PIPE, timeout=timeout)
+        done = subprocess.run(SSH + [command], input=stdin, stdout=stdout, stderr=subprocess.PIPE, timeout=900)
         if done.returncode:
             raise RuntimeError(f"ssh {command[:60]!r} failed with {done.returncode}: "
                                f"{(done.stderr.decode(errors='replace').strip().splitlines() or [''])[-1][-200:]}")
@@ -187,17 +169,24 @@ def recorder_spans(table, windows, start, now):
 
 # ---------- windows and the candidate ----------
 
+def parsed(lines):
+    """The JSON rows of `lines`; a line that is not a whole row is skipped."""
+    for line in lines:
+        try:
+            yield json.loads(line)
+        except ValueError:
+            continue
+
+
 def closed_windows(lines):
     """(start, end) of each window the lines of the position log opened and closed, oldest first."""
     windows, start = [], None
-    for line in lines:
-        if '"event"' in line:
-            row = json.loads(line)
-            if row["event"] == "start":
-                start = row["t"]
-            elif row["event"] == "end" and start is not None:
-                windows.append((start, row["t"]))
-                start = None
+    for row in parsed(lines):
+        if row.get("event") == "start":
+            start = row["t"]
+        elif row.get("event") == "end" and start is not None:
+            windows.append((start, row["t"]))
+            start = None
     return windows
 
 
@@ -208,12 +197,11 @@ def trained_windows(doc):
 def fit(points, windows, table):
     """The model document fitted on `points`, or None when no room has enough settled samples."""
     by_address = {s["address"]: s for s in table.values()}
-    copies = [dict(p) for p in points]
-    trainer.mark_samples(copies, by_address)
-    rooms = sorted({p["room"] for p in copies if p["scored"]})
+    trainer.mark_samples(points, by_address)
+    rooms = sorted({p["room"] for p in points if p["scored"]})
     if not rooms:
         return None
-    stats = trainer.fit([p for p in copies if p["scored"]])
+    stats = trainer.fit([p for p in points if p["scored"]])
     return trainer.model_document(rooms, by_address, stats, (windows[0][0], windows[-1][1]), table, windows=windows)
 
 
@@ -336,58 +324,55 @@ class Replay:
 
 
 def readings(path, start, end):
-    """The rows of the readings log with start <= t < end; a line that is not a whole row is skipped."""
+    """The rows of the readings log with start <= t < end."""
     with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
+        for row in parsed(f):
             if row["t"] >= end:
                 break
             if row["t"] >= start:
                 yield row
 
 
-def replay_people(app, config, docs, truth, start, end, robot_windows, log):
-    """({model: {(person, kind): [right, rows]}}, the beacon's rows inside robot_windows) of the models over
-    the readings log at `log` from start to end."""
-    replays = {name: Replay(app, doc, config) for name, doc in docs.items()}
-    tally = {name: collections.defaultdict(lambda: [0, 0]) for name in docs}
+def replay_people(app, config, models, truth, start, end, robot_windows, log):
+    """({(person, kind): [live right, candidate right, rows]}, the beacon's rows inside robot_windows) of the
+    `models` (live, candidate) over the readings log at `log` from start to end."""
+    replays = [Replay(app, doc, config) for doc in models]
+    tally = collections.defaultdict(lambda: [0, 0, 0])
     robot_rows = []
     for row in readings(log, start, end):
         if row["device"] in PEOPLE:
             kinds = truth.phone_kinds(row["device"], row["t"])
-            for name, replay in replays.items():
-                room = replay.room(row)
-                for kind, true_room in kinds:
-                    cell = tally[name][row["device"], kind]
-                    cell[0] += room == true_room
-                    cell[1] += 1
+            rooms = [replay.room(row) for replay in replays]
+            for kind, true_room in kinds:
+                cell = tally[row["device"], kind]
+                cell[0] += rooms[0] == true_room
+                cell[1] += rooms[1] == true_room
+                cell[2] += 1
         elif row["device"] == ROBOT and any(a - LEAD_S <= row["t"] < b for a, b in robot_windows):
             robot_rows.append(row)
     return tally, robot_rows
 
 
-def replay_robot(app, config, truth, docs, windows, rows):
-    """{model: [right, rows]} of each model on the beacon's rows inside each window, started anew for each."""
-    tally = {name: [0, 0] for name in docs}
+def replay_robot(app, config, truth, models, windows, rows):
+    """[live right, candidate right, rows] of the `models` on the beacon's rows inside each window, started anew
+    for each."""
+    tally = [0, 0, 0]
     for a, b in windows:
-        inside = [r for r in rows if a - LEAD_S <= r["t"] < b]
-        for name, doc in docs.items():
-            replay = Replay(app, doc, config)
-            for row in inside:
-                room = replay.room(row)
+        replays = [Replay(app, doc, config) for doc in models]
+        for row in rows:
+            if a - LEAD_S <= row["t"] < b:
+                rooms = [replay.room(row) for replay in replays]
                 if row["t"] >= a and (true_room := truth.robot_room(row["t"])):
-                    tally[name][0] += room == true_room
-                    tally[name][1] += 1
+                    tally[0] += rooms[0] == true_room
+                    tally[1] += rooms[1] == true_room
+                    tally[2] += 1
     return tally
 
 
 def held_out_robot(app, config, truth, live, points, windows, new, rows, table):
-    """{model: [right, rows]} on the robot's own rounds: for each day with new windows a candidate is fitted
-    without that day's windows and both models are replayed over them."""
-    total = {"live": [0, 0], "candidate": [0, 0]}
+    """[live right, candidate right, rows] on the robot's own rounds: for each day with new windows a candidate is
+    fitted without that day's windows and both models are replayed over them."""
+    total = [0, 0, 0]
     days = collections.defaultdict(list)
     for window in new:
         days[local(window[0]).date()].append(window)
@@ -395,10 +380,7 @@ def held_out_robot(app, config, truth, live, points, windows, new, rows, table):
         kept = [i for i, w in enumerate(windows) if w not in day]
         fold = fit([p for p in points if p["win"] in kept], [windows[i] for i in kept], table)
         if fold:
-            scored = replay_robot(app, config, truth, {"live": live, "candidate": fold}, day, rows)
-            for name, (right, n) in scored.items():
-                total[name][0] += right
-                total[name][1] += n
+            total = [x + y for x, y in zip(total, replay_robot(app, config, truth, (live, fold), day, rows))]
     return total
 
 
@@ -411,14 +393,14 @@ def table_line(label, rows, live, candidate):
 def compare(people, robot):
     """(table lines, problems): the live model against the candidate on every subject and on the robot rounds."""
     lines, problems = [], []
-    for (person, kind), (right, rows) in sorted(people["live"].items()):
-        live, candidate = 100 * right / rows, 100 * people["candidate"][person, kind][0] / rows
+    for (person, kind), (live_right, candidate_right, rows) in sorted(people.items()):
+        live, candidate = 100 * live_right / rows, 100 * candidate_right / rows
         lines.append(table_line(f"{person} {kind}", rows, live, candidate))
         if live - candidate > MAX_DROP:
             problems.append(f"{person} {kind} {live - candidate:.1f} points worse than live")
     if not lines:
         problems.append("no labelled phone rows")
-    (live, rows), (candidate, _) = robot["live"], robot["candidate"]
+    live, candidate, rows = robot
     if not rows:
         problems.append("no held-out robot rows")
     else:
@@ -491,7 +473,7 @@ def retrain(box, live, now):
         log = work / "readings.jsonl"
         box.readings(start, log)
         truth, app = Truth(db, start, now), load_app(work / "app")
-        people, rows = replay_people(app, config, {"live": live, "candidate": candidate}, truth, start, now, new, log)
+        people, rows = replay_people(app, config, (live, candidate), truth, start, now, new, log)
         robot = held_out_robot(app, config, truth, live, points, windows, new, rows, table)
         db.close()
     lines, problems = compare(people, robot)
