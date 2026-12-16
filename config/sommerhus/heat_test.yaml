@@ -10,9 +10,6 @@ triggers:
     minutes: "/1"
   - trigger: state
     entity_id: input_select.sommerhus_varme
-  - trigger: homeassistant
-    event: start
-    id: restart
 conditions: []
 actions:
   - variables:
@@ -31,6 +28,8 @@ actions:
         {% set t = as_timestamp(now()) %}
         {% set a = as_timestamp(start, 0) %}
         {% set b = as_timestamp(end, 0) %}
+        {% set previous = as_timestamp(this.attributes.get('last_triggered'), 0) %}
+        {% set enabled = as_timestamp(this.last_changed) %}
         {% set check = namespace(ok=true) %}
         {% for key in rooms + [sink, outside, meter, pump] %}
           {% set limit = 120 if key == meter else 1200 if key in [pump, outside] else 5400 %}
@@ -43,7 +42,9 @@ actions:
             {% set check.ok = false %}
           {% endif %}
         {% endfor %}
-        {{ check.ok and trigger.id|default('') != 'restart'
+        {{ check.ok and (previous >= enabled or enabled - previous >= 43200)
+           and start is string and end is string
+           and start[-6:-5] in ['+', '-'] and end[-6:-5] in ['+', '-']
            and sp in [24, 25] and 0 < a <= t < b <= a + 172800
            and is_state('input_select.sommerhus_varme', 'Tom')
            and is_state('automation.sommerhus_varme_test_af_set_point', 'on')

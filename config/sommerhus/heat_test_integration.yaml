@@ -2,7 +2,9 @@
 remote_condition:
   condition: template
   value_template: >-
-    {{ not (is_state('automation.sommerhus_varme_test_af_set_point', 'on')
+    {% set test = 'automation.sommerhus_varme_test_af_set_point' %}
+    {% set age = as_timestamp(now()) - as_timestamp(state_attr(test, 'last_triggered'), 0) %}
+    {{ not ((is_state(test, 'on') or 0 <= age < 600)
             and is_state('input_select.sommerhus_varme', 'Tom')
             and trigger.to_state.state == 'heat'
             and trigger.to_state.attributes.get('temperature') == 24) }}

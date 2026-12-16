@@ -46,6 +46,7 @@ class HeatTest(unittest.TestCase):
         self.env = jinja2.Environment(undefined=jinja2.StrictUndefined)
         self.env.filters["states"] = self.states
         self.env.globals.update(
+            this=self.states[self.test],
             now=lambda: self.now, as_timestamp=timestamp, states=self.states,
             has_value=lambda k: self.states(k) not in ("unknown", "unavailable"),
             is_number=lambda v: v.replace(".", "", 1).isdigit(),
@@ -55,7 +56,8 @@ class HeatTest(unittest.TestCase):
         )
 
     def set_state(self, key, state, **attrs):
-        self.states[key] = SimpleNamespace(state=state, last_reported=self.now, attributes=attrs)
+        self.states[key] = SimpleNamespace(
+            state=state, last_reported=self.now, last_changed=self.now, attributes=attrs)
 
     def evaluate(self, template):
         return self.env.from_string(template).render(self.variables).strip() == "True"
@@ -72,7 +74,13 @@ class HeatTest(unittest.TestCase):
             self.variables["end"] = end
             self.assertFalse(self.evaluate(valid))
         self.arm()
-        self.env.globals["trigger"]["id"] = "restart"
+        self.states[self.test].attributes["last_triggered"] = self.now - timedelta(hours=11)
+        self.assertFalse(self.evaluate(valid))
+        self.states[self.test].attributes["last_triggered"] = self.now - timedelta(hours=12)
+        self.assertTrue(self.evaluate(valid))
+        self.states[self.test].attributes["last_triggered"] = self.now
+        self.assertTrue(self.evaluate(valid))
+        self.variables["start"] = self.now.replace(tzinfo=None).isoformat()
         self.assertFalse(self.evaluate(valid))
         self.assertIs(self.config["initial_state"], False)
 
@@ -120,7 +128,9 @@ class HeatTest(unittest.TestCase):
         self.assertFalse(self.evaluate(remote))
         self.assertFalse(self.evaluate(recover))
         self.set_state(self.test, "off", last_triggered=self.now)
-        self.assertTrue(self.evaluate(remote))
+        self.assertFalse(self.evaluate(remote))
         self.assertTrue(self.evaluate(recover))
+        self.set_state(self.test, "off", last_triggered=self.now - timedelta(minutes=11))
+        self.assertTrue(self.evaluate(remote))
         self.set_state(self.mode, "Beboet")
         self.assertFalse(self.evaluate(recover))
