@@ -54,7 +54,7 @@ class HeatTest(unittest.TestCase):
             is_number=lambda v: v.replace(".", "", 1).isdigit(),
             state_attr=lambda k, name: self.states[k].attributes.get(name),
             is_state=lambda k, v: self.states(k) == v,
-            trigger={"id": "tick", "to_state": self.states[self.pump]},
+            trigger={"from_state": SimpleNamespace(state="heat"), "to_state": self.states[self.pump]},
         )
 
     def set_state(self, key, state, **attrs):
@@ -136,5 +136,11 @@ class HeatTest(unittest.TestCase):
         self.assertTrue(self.evaluate(recover))
         self.set_state(self.test, "off", last_triggered=self.now - timedelta(minutes=11))
         self.assertTrue(self.evaluate(remote))
+        self.set_state(self.test, "off", last_triggered=self.now - timedelta(days=3))
+        self.assertTrue(self.evaluate(recover))
+        self.assertTrue(self.evaluate(remote))
+        self.env.globals["trigger"]["from_state"] = SimpleNamespace(state="unavailable")
+        self.assertFalse(self.evaluate(remote))
         self.set_state(self.mode, "Beboet")
         self.assertFalse(self.evaluate(recover))
+        self.assertTrue(self.evaluate(remote))

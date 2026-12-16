@@ -4,7 +4,9 @@ remote_condition:
   value_template: >-
     {% set test = 'automation.sommerhus_varme_test_af_set_point' %}
     {% set age = as_timestamp(now()) - as_timestamp(state_attr(test, 'last_triggered'), 0) %}
-    {{ not ((is_state(test, 'on') or 0 <= age < 600)
+    {{ not ((is_state(test, 'on') or 0 <= age < 600
+             or trigger.from_state is none
+             or trigger.from_state.state in ['unknown', 'unavailable'])
             and is_state('input_select.sommerhus_varme', 'Tom')
             and trigger.to_state.state == 'heat'
             and trigger.to_state.attributes.get('temperature') == 24) }}
@@ -16,9 +18,7 @@ recover:
     {{ is_state('automation.sommerhus_varme_test_af_set_point', 'off')
        and is_state('input_select.sommerhus_varme', 'Tom')
        and is_state('climate.varmepumpe', 'heat')
-       and state_attr('climate.varmepumpe', 'temperature') == 24
-       and 0 <= as_timestamp(now()) - as_timestamp(
-           state_attr('automation.sommerhus_varme_test_af_set_point', 'last_triggered'), 0) < 43200 }}
+       and state_attr('climate.varmepumpe', 'temperature') == 24 }}
   sequence:
     - action: climate.set_temperature
       target:
