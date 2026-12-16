@@ -74,7 +74,9 @@ class StartDJ(unittest.TestCase):
         self.phone.wait_settled.return_value = nodes
         b.start_dj(self.phone, "Bedroom")
         self.assertEqual(self.phone.tap.call_args_list[-1], mock.call(b.find_device(nodes, "Bedroom")))
-        self.ensure.assert_called_once()
+        self.phone.shell.assert_any_call("input", "keyevent", "KEYCODE_WAKEUP")
+        self.assertNotIn(mock.call("input", "keyevent", "KEYCODE_BACK"), self.phone.shell.call_args_list)
+        self.ensure.assert_called_once_with(self.phone, "Bedroom")
 
     def test_missing_device_raises(self):
         nodes = sheet(None, ["Bathroom"])
@@ -94,22 +96,23 @@ class Settle(unittest.TestCase):
         self.assertIs(nodes, moving[2])
 
 
+PLAYER_ON_BATHROOM = snap(el("Connect to a device. Opens the devices menu", "Bathroom", x=10, y=672),
+                          el("Play", rid="com.spotify.music:id/play_pause_button", x=150, y=580))
+
+
 class EnsurePlaying(unittest.TestCase):
-    def test_taps_play_after_closing_sheet(self):
+    def test_waits_for_sheet_to_close_and_device_to_show(self):
         phone = mock.MagicMock()
-        phone.nodes.side_effect = [sheet(None, []), PLAYER_ON_PHONE]
+        phone.nodes.side_effect = [sheet(None, []), snap(), PLAYER_ON_PHONE, PLAYER_ON_BATHROOM]
         with mock.patch.object(b.time, "sleep"):
-            b.ensure_playing(phone)
-        phone.shell.assert_called_once_with("input", "keyevent", "KEYCODE_BACK")
+            b.ensure_playing(phone, "Bathroom")
+        phone.shell.assert_not_called()
         phone.tap.assert_called_once_with((200, 600))
 
-    def test_wrong_device_is_never_played(self):
+    def test_already_playing_is_left_alone(self):
         phone = mock.MagicMock()
-        phone.nodes.return_value = PLAYER_ON_PHONE
-        clock = iter(range(0, 100, 3))
-        with mock.patch.object(b.time, "sleep"), mock.patch.object(b.time, "monotonic", side_effect=lambda: next(clock)):
-            with self.assertRaisesRegex(RuntimeError, "did not come back"):
-                b.ensure_playing(phone, "Bathroom")
+        phone.nodes.return_value = PLAYER_ON_KITCHEN
+        b.ensure_playing(phone, "Kitchen")
         phone.tap.assert_not_called()
 
     def test_wrong_named_device_is_reported(self):

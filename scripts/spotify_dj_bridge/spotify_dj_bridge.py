@@ -149,14 +149,15 @@ def start_dj(phone, device, steps=None):
 
 
 def pick_device(phone, entry, device):
+    """Tapping a row closes the Connect sheet by itself; a BACK during that close drops to the mini-player."""
     phone.tap(entry)
     nodes = phone.wait_settled(10, text="This phone")
     if not nodes:
         raise RuntimeError("Connect sheet did not open")
     for _ in range(4):
-        row = find_device(nodes, device)
-        this_phone = find(nodes, text="This phone")
+        row, this_phone = find_device(nodes, device), find(nodes, text="This phone")
         if row and this_phone and row[1] < this_phone[1]:
+            phone.shell("input", "keyevent", "KEYCODE_BACK")
             return
         if row:
             phone.tap(row)
@@ -167,30 +168,20 @@ def pick_device(phone, entry, device):
     raise RuntimeError(f"{device} is not in Spotify's device list")
 
 
-def ensure_playing(phone, device=None):
-    """After a pick the Connect sheet may still be open and DJ loads paused; never press play on the wrong device."""
+def ensure_playing(phone, device):
+    """DJ loads paused; press play only once the full player names the device."""
     end = time.monotonic() + 10
     target = ""
     while time.monotonic() < end:
         nodes = phone.nodes()
-        if find(nodes, rid="bottom_sheet_grapple"):
-            phone.shell("input", "keyevent", "KEYCODE_BACK")
-            time.sleep(0.3)
-            continue
-        button = play_button(nodes)
-        target = connect_target(nodes)
-        if button and device and not is_device(target, device):
-            time.sleep(0.3)
-            continue
-        if button:
+        button, target = play_button(nodes), connect_target(nodes)
+        if button and is_device(target, device):
             label, xy = button
             if label.lower() == "play":
                 phone.tap(xy)
             return
         time.sleep(0.15)
-    if target and device:
-        raise RuntimeError(f"Spotify is on {target}, not {device}")
-    raise RuntimeError("Spotify player did not come back after picking the device")
+    raise RuntimeError(f"Spotify is on {target or 'no named device'}, not {device}")
 
 
 class Bridge:
