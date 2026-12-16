@@ -1,7 +1,7 @@
 # tests/test_ble_locator_retrain.py - scripts/ble_locator_retrain.py: the robot windows it finds, what it pulls
 # from the box over ssh (checked against the recorder read directly), what HA's recorder says about where a
 # phone or the robot was, the replay through the deployed app's own BleLocator._answer, the deploy gate, the
-# swap of the model file on the box and the one line it sends when it keeps the live model. `ssh` and `sudo`
+# swap of the model file on the box and the one line it sends to Signal when it keeps the live model. `ssh` and `sudo`
 # are stand-ins that run what they are given on this machine; nothing here touches the box.
 # Run from repo root: python3 -m unittest discover -s apps/presence/tests -q
 
@@ -10,18 +10,17 @@ from __future__ import annotations
 import collections
 import contextlib
 import datetime as dt
-import hashlib
-import http.server
 import io
 import json
 import os
 import sqlite3
 import stat
+import subprocess
 import sys
 import tempfile
-import threading
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -77,6 +76,18 @@ def truth(states, start=at(0, day=2), end=at(23)):
         db.close()
 
 
+def without_seeds(pulled, direct, lo):
+    """`pulled` ({entity: [(t, state)]}) less the row the export adds at `lo` where `lo` starts a span, the state
+    the span starts in; every other row must be the recorder's own."""
+    out = {}
+    for entity, rows in pulled.items():
+        extra = len(rows) - len(direct[entity])
+        assert extra in (0, 1), (entity, extra)
+        seed = [i for i, row in enumerate(rows) if row[0] == lo][:extra]
+        out[entity] = [row for i, row in enumerate(rows) if i not in seed]
+    return out
+
+
 def write(path, text):
     Path(path).write_text(text, encoding="utf-8")
     return Path(path)
@@ -95,11 +106,17 @@ class Logs(unittest.TestCase):
         ]
         self.assertEqual(R.closed_windows(lines), [(10.0, 20.5), (30.0, 40.0)])
 
-    def test_the_live_models_windows_come_back_oldest_first(self):
+    def test_the_live_models_windows_come_back_in_file_order(self):
         later = {"start": "2026-11-20T10:00:00Z", "end": "2026-11-20T11:00:00Z"}
         earlier = {"start": "2026-11-18T10:00:00Z", "end": "2026-11-18T11:00:00Z"}
         epoch = lambda window: (trainer.ts(window["start"]), trainer.ts(window["end"]))
-        self.assertEqual(R.trained_windows({"trained_windows": [later, earlier]}), [epoch(earlier), epoch(later)])
+        self.assertEqual(R.trained_windows({"trained_windows": [later, earlier]}), [epoch(later), epoch(earlier)])
+
+    def test_a_torn_line_in_the_readings_is_skipped(self):
+        with tempfile.TemporaryDirectory() as d:
+            good = json.dumps({"t": 150.0, "device": "anna"}, separators=(",", ":"))
+            log = write(Path(d) / "readings.jsonl", f'{good}\n{{"t":160.0,"dev\n{good}\n{{"t":1')
+            self.assertEqual([r["t"] for r in R.readings(log, 100.0, 200.0)], [150.0, 150.0])
 
     def test_readings_come_from_the_log_between_start_and_end_only(self):
         with tempfile.TemporaryDirectory() as d:
@@ -171,19 +188,18 @@ class TheBox(OnThisMachine):
             db = self.box.recorder({"a": [[10, 20], [40, 50]], "b": [[0, 100]]})
         self.addCleanup(db.close)
         self.assertEqual(db.execute("select m.entity_id, s.state, s.last_updated_ts from states s "
-                                    "join states_meta m using (metadata_id) order by 1, 3").fetchall(),
-                         [("a", "y", 10), ("a", "z", 20), ("a", "v", 40), ("b", "q", 15)])
+                                    "join states_meta m using (metadata_id) order by 1, 3, s.rowid").fetchall(),
+                         [("a", "x", 10), ("a", "y", 10), ("a", "z", 20), ("a", "w", 40), ("a", "v", 40),
+                          ("b", "q", 15)])
 
     def test_the_readings_tail_is_the_lines_from_start_on_as_they_are(self):
-        rows = [json.dumps({"t": t, "device": "anna"}, separators=(",", ":")) for t in (99.9, 100.0, 150.5, 200.0)]
+        times = (1795000099.9, 1795000100.0, 1795000150.5, 1795000200.0)
+        rows = [json.dumps({"t": t, "device": "anna"}, separators=(",", ":")) for t in times]
         log = write(self.dir / "readings.jsonl", "\n".join(rows) + "\n")
         out = self.dir / "tail.jsonl"
         with patch.object(R, "READINGS", str(log)):
-            self.box.readings(100.0, out)
+            self.box.readings(1795000100.0, out)
         self.assertEqual(out.read_text().splitlines(), rows[1:])
-
-    def test_the_boxs_clock_is_written_as_the_appdaemon_log_writes_a_time(self):
-        self.assertRegex(R.box_time(self.box), r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{6}$")
 
 
 class SpansOfTheRecorder(unittest.TestCase):
@@ -275,10 +291,11 @@ class WhatARunPulls(TheWorld):
         for a, b in windows:
             rows = trainer.history(direct, beacon, a, b)
             self.assertTrue(all(rows[entity] for entity in beacon))
-            self.assertEqual(trainer.history(pulled, beacon, a, b), rows)
+            self.assertEqual(without_seeds(trainer.history(pulled, beacon, a, b), rows, a - 3600), rows)
         rows = trainer.history(direct, R.ENTITIES, start - DAY, NOW)
         self.assertTrue(all(rows[entity] for entity in R.ENTITIES))
-        self.assertEqual(trainer.history(pulled, R.ENTITIES, start - DAY, NOW), rows)
+        self.assertEqual(without_seeds(trainer.history(pulled, R.ENTITIES, start - DAY, NOW), rows, start - DAY - 3600),
+                         rows)
         points = trainer.read_points(direct, table, windows)
         self.assertTrue(points)
         self.assertEqual(trainer.read_points(pulled, table, windows), points)
@@ -314,7 +331,7 @@ class WhatARunPulls(TheWorld):
                 patch.object(R, "replay_people", replay_people), \
                 patch.object(R, "held_out_robot", lambda *a: {"live": [1, 1], "candidate": [1, 1]}), \
                 contextlib.redirect_stdout(io.StringIO()):
-            candidate, message, tell = R.retrain(self.box, self.LIVE, NOW)
+            candidate, message = R.retrain(self.box, self.LIVE, NOW)
         points, windows, table = seen["fit"]
         self.assertTrue(points)
         self.assertEqual(windows, [OLD_WINDOW, NEW_WINDOW])
@@ -322,8 +339,7 @@ class WhatARunPulls(TheWorld):
         self.assertEqual(seen["app"], app)
         self.assertEqual(seen["replay"], ("app", {"devices": []}, ["live", "candidate"], start, NOW, [NEW_WINDOW],
                                           rows[1:]))
-        self.assertEqual((candidate, message, tell),
-                         (None, "kept the model of 24.11: no labelled phone rows", True))
+        self.assertEqual((candidate, message), (None, "kept the model of 24.11: no labelled phone rows"))
 
     def test_with_no_new_window_nothing_is_pulled_but_the_config_and_the_position_log(self):
         write(self.presence / "ble_locator.yaml", yaml.safe_dump({"BleLocator": {"max_model_age_days": 14}}))
@@ -334,8 +350,8 @@ class WhatARunPulls(TheWorld):
         self.box.run = lambda command, *a, **k: commands.append(command) or run(command, *a, **k)
         young = R.retrain(self.box, self.LIVE, trainer.ts("2026-11-26T03:30:00Z"))
         old = R.retrain(self.box, self.LIVE, trainer.ts("2026-12-02T03:30:00Z"))
-        self.assertEqual(young, (None, "no robot window since the model of 24.11, valid to 08.12", True))
-        self.assertTrue(old[2])
+        self.assertEqual(young, (None, ""))
+        self.assertEqual(old, (None, "no robot window since the model of 24.11, valid to 08.12"))
         self.assertEqual(len(commands), 4)
         self.assertTrue(all("ble_locator.yaml" in c or "positions.jsonl" in c for c in commands), commands)
 
@@ -454,6 +470,12 @@ class ReplayThroughTheApp(unittest.TestCase):
         self.assertEqual(replay.room(between), "Bedroom")
         self.assertEqual(R.Replay(self.app, model_doc(), CONFIG).room(between), "Kitchen")
 
+    def test_a_row_stands_for_as_many_ticks_as_the_readings_interval_holds(self):
+        self.assertEqual(R.Replay(self.app, model_doc(), CONFIG).ticks, 2)
+        self.assertEqual(R.Replay(self.app, model_doc(), {**CONFIG, "readings_interval_s": 15}).ticks, 3)
+        self.assertEqual(R.Replay(self.app, model_doc(), {**CONFIG, "readings_interval_s": 3}).ticks, 1)
+        self.assertEqual(R.Replay(self.app, model_doc(), {k: v for k, v in CONFIG.items() if k != "interval_s"}).ticks, 2)
+
     def test_two_replays_do_not_share_a_filter(self):
         one, two = (R.Replay(self.app, model_doc(), CONFIG) for _ in range(2))
         one.room(self.row("Bedroom", area="Bedroom", t=1_000_000.0))
@@ -462,7 +484,7 @@ class ReplayThroughTheApp(unittest.TestCase):
 
 class Gate(unittest.TestCase):
     """The candidate goes live only when no subject is more than MAX_DROP points worse and the held-out
-    robot rounds are matched or beaten."""
+    robot rounds are no more than MAX_DROP points worse."""
 
     def people(self, live_right, candidate_right, rows=1000):
         return {"live": {("mikkel", "night"): [live_right, rows], ("claudia", "solo"): [900, rows]},
@@ -485,12 +507,15 @@ class Gate(unittest.TestCase):
         self.assertEqual(len(R.compare(people, self.ROBOT_SAME)[1]), 1)
 
     def test_no_labelled_phone_rows_is_no_evidence_and_fails(self):
-        _, problems = R.compare(self.people(0, 0, rows=0), self.ROBOT_SAME)
+        _, problems = R.compare({"live": {}, "candidate": {}}, self.ROBOT_SAME)
         self.assertEqual(problems, ["no labelled phone rows"])
 
-    def test_worse_than_live_on_the_held_out_robot_rounds_fails(self):
-        _, problems = R.compare(self.people(950, 950), {"live": [980, 1000], "candidate": [979, 1000]})
-        self.assertEqual(problems, ["held-out robot rounds 0.1 points worse than live"])
+    def test_more_than_a_point_worse_than_live_on_the_held_out_robot_rounds_fails(self):
+        _, problems = R.compare(self.people(950, 950), {"live": [980, 1000], "candidate": [969, 1000]})
+        self.assertEqual(problems, ["held-out robot rounds 1.1 points worse than live"])
+
+    def test_a_point_or_less_worse_on_the_held_out_robot_rounds_passes(self):
+        self.assertEqual(R.compare(self.people(950, 950), {"live": [980, 1000], "candidate": [970, 1000]})[1], [])
 
     def test_matching_live_on_the_robot_rounds_is_enough(self):
         self.assertEqual(R.compare(self.people(950, 950), {"live": [980, 1000], "candidate": [980, 1000]})[1], [])
@@ -521,6 +546,9 @@ class Gate(unittest.TestCase):
         self.assertEqual(total, {"live": [16, 20], "candidate": [18, 20]})
 
 
+SWAP_FAILING_WRITE = R.SWAP.replace("chmod 0644", "false")
+
+
 class GoingLive(OnThisMachine):
     LIVE = {"trained_at": "2026-11-27T09:03:00Z", "rooms": ["Kitchen"]}
     CANDIDATE = {"trained_at": "2026-12-07T02:30:00Z", "rooms": ["Kitchen", "Bedroom"]}
@@ -537,45 +565,39 @@ class GoingLive(OnThisMachine):
         return sorted(p.name for p in self.dir.iterdir() if p.name.startswith("ble_locator_model"))
 
     def test_the_live_file_is_kept_under_its_date_and_the_candidate_takes_its_place(self):
-        digest = R.deploy(self.box, self.LIVE, self.CANDIDATE)
+        self.assertIsNone(R.deploy(self.box, self.LIVE, self.CANDIDATE))
         kept = self.dir / "ble_locator_model.2026-11-27.json"
         document = (json.dumps(self.CANDIDATE, indent=1, sort_keys=True) + "\n").encode()
         self.assertEqual(json.loads(kept.read_text()), self.LIVE)
         self.assertEqual(self.path.read_bytes(), document)
-        self.assertEqual(digest, hashlib.sha256(document).hexdigest())
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o644)
         self.assertEqual(self.names(), ["ble_locator_model.2026-11-27.json", "ble_locator_model.json"])
 
-    def test_a_backup_that_already_exists_is_not_overwritten(self):
-        kept = write(self.dir / "ble_locator_model.2026-11-27.json", json.dumps(self.LIVE))
-        self.path.write_text(json.dumps(self.CANDIDATE))
-        R.deploy(self.box, {"trained_at": "2026-11-27T20:00:00Z"}, {"trained_at": "2026-12-08T02:30:00Z"})
+    def test_a_backup_of_the_same_date_is_replaced_by_the_live_file(self):
+        kept = write(self.dir / "ble_locator_model.2026-11-27.json", json.dumps({"old": 1}))
+        R.deploy(self.box, self.LIVE, self.CANDIDATE)
         self.assertEqual(json.loads(kept.read_text()), self.LIVE)
 
-    def test_a_file_that_arrives_other_than_it_was_sent_is_not_put_live_and_leaves_nothing_behind(self):
-        wrong = types.SimpleNamespace(hexdigest=lambda: "0" * 64)
-        with patch.object(R.hashlib, "sha256", return_value=wrong), self.assertRaises(RuntimeError):
+    def test_a_failed_write_leaves_the_live_file_and_no_tmp_behind(self):
+        with patch.object(R, "SWAP", SWAP_FAILING_WRITE), self.assertRaises(RuntimeError):
             R.deploy(self.box, self.LIVE, self.CANDIDATE)
         self.assertEqual(json.loads(self.path.read_text()), self.LIVE)
         self.assertNotIn("ble_locator_model.json.tmp", self.names())
-        self.assertEqual(self.names(), ["ble_locator_model.2026-11-27.json", "ble_locator_model.json"])
 
 
 class Loaded(OnThisMachine):
-    SINCE = "2026-12-07 02:30:00.000000"
     LINE = "{} INFO BleLocator: BleLocator: model of {} loaded from /conf/x.json: 9 rooms, 23 scanners"
 
-    def test_the_log_must_show_the_new_models_date_loaded_after_the_swap(self):
+    def test_the_log_must_show_the_new_models_date_loaded(self):
         for name, lines, expected in (
-                ("loaded after", [self.LINE.format("2026-12-07 02:30:05.000100", "2026-12-07")], True),
-                ("loaded before the swap", [self.LINE.format("2026-12-07 02:29:59.999999", "2026-12-07")], False),
+                ("loaded", [self.LINE.format("2026-12-07 02:30:05.000100", "2026-12-07")], True),
                 ("another model loaded", [self.LINE.format("2026-12-07 02:30:05.000100", "2026-11-27")], False),
                 ("not at all", ["2026-12-07 02:31:00.000000 INFO something else"], False)):
             with self.subTest(name):
                 log = write(self.dir / "appdaemon.log", "\n".join(lines) + "\n")
                 with patch.object(R, "AD_LOG", str(log)), patch.object(R, "CONFIRM_S", 0), \
                         patch.object(R.time, "sleep"):
-                    self.assertEqual(R.loaded(self.box, "2026-12-07", self.SINCE), expected)
+                    self.assertEqual(R.loaded(self.box, "2026-12-07"), expected)
 
     def test_it_waits_for_the_line_and_gives_up_after_confirm_s(self):
         log = write(self.dir / "appdaemon.log", "")
@@ -587,54 +609,29 @@ class Loaded(OnThisMachine):
                 log.write_text(self.LINE.format("2026-12-07 02:30:05.000100", "2026-12-07") + "\n")
 
         with patch.object(R, "AD_LOG", str(log)), patch.object(R.time, "sleep", sleep):
-            self.assertTrue(R.loaded(self.box, "2026-12-07", self.SINCE))
+            self.assertTrue(R.loaded(self.box, "2026-12-07"))
         self.assertEqual(naps, [5, 5])
 
+        with patch.object(R, "AD_LOG", str(log)), patch.object(R, "CONFIRM_S", 0), patch.object(R.time, "sleep"):
+            self.assertFalse(R.loaded(self.box, "2026-12-08"))
 
-class Notify(OnThisMachine):
-    """The push: the service the notifier names, a token from the container, HA's own API."""
 
-    def serve(self, status=200):
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_POST(self):
-                body = self.rfile.read(int(self.headers["Content-Length"]))
-                self.server.seen.append((self.path, self.headers["Authorization"], json.loads(body)))
-                self.send_response(status)
-                self.send_header("Content-Length", "2")
-                self.end_headers()
-                self.wfile.write(b"[]")
+class Notify(unittest.TestCase):
+    def test_the_text_goes_to_the_notifier_with_the_kind_and_its_directory(self):
+        with patch.object(R.subprocess, "run") as run:
+            R.send_signal("BleLocator weekly retrain: kept")
+        run.assert_called_once_with([R.NOTIFY_PY, "-c", unittest.mock.ANY, "BleLocator weekly retrain: kept",
+                                     R.KIND, R.NOTIFY_BIN], check=True, timeout=120)
 
-            def log_message(self, *args):
-                pass
-
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        server.seen = []
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        notifier = write(self.dir / "mobile_notifier.yaml", yaml.safe_dump(
-            {"MobileNotifier": {"user_notification_service": "notify.mobile_app_phone"}}))
-        for name, value in (("HA_URL", f"http://127.0.0.1:{server.server_address[1]}"), ("NOTIFIER", str(notifier))):
-            patcher = patch.object(R, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        return server
-
-    def test_the_line_goes_to_the_notifiers_own_phone_with_the_token_of_the_container(self):
-        server = self.serve()
-        R.notify(self.box, "Weekly retrain: kept the model of 04.12")
-        self.assertEqual(server.seen, [("/api/services/notify/mobile_app_phone", "Bearer tok-123",
-                                        {"title": "BleLocator", "message": "Weekly retrain: kept the model of 04.12"})])
-
-    def test_a_push_that_ha_refuses_is_an_error(self):
-        self.serve(status=500)
-        with self.assertRaisesRegex(RuntimeError, "HTTP Error 500"):
-            R.notify(self.box, "x")
+    def test_a_notifier_that_exits_non_zero_is_an_error(self):
+        with patch.object(R.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "notify")), \
+                self.assertRaises(subprocess.CalledProcessError):
+            R.send_signal("x")
 
 
 class OneRun(unittest.TestCase):
     """main(): what a pass, a rejection, a failure and a dry run each do, with the box's model file, the swap and the
-    phone recorded instead of done."""
+    message recorded instead of done."""
 
     LIVE = {"trained_at": "2026-11-27T09:03:00Z"}
     CANDIDATE = {"trained_at": "2026-12-07T02:30:00Z"}
@@ -647,70 +644,71 @@ class OneRun(unittest.TestCase):
         else:
             step = patch.object(R, "retrain", return_value=retrain)
 
-        def notify(_, text):
-            calls.append(("notify", text))
+        def send_signal(text):
+            calls.append(("signal", text))
             if push:
                 raise push
 
         with patch.object(R, "Box", lambda: box), step, \
-                patch.object(R, "box_time", lambda _: calls.append(("time",)) or "T0"), \
-                patch.object(R, "deploy", lambda _, live, new: calls.append(("deploy", new["trained_at"])) or "d1g"), \
-                patch.object(R, "loaded", lambda _, date, since: calls.append(("loaded", date, since)) or loaded), \
-                patch.object(R, "notify", notify), contextlib.redirect_stdout(io.StringIO()) as out:
+                patch.object(R, "deploy", lambda _, live, new: calls.append(("deploy", new["trained_at"]))), \
+                patch.object(R, "loaded", lambda _, date: calls.append(("loaded", date)) or loaded), \
+                patch.object(R, "send_signal", send_signal), contextlib.redirect_stdout(io.StringIO()) as out:
             status = R.main(args)
         return status, calls[1:], out.getvalue().strip()
 
     def test_a_pass_swaps_the_file_waits_for_the_app_and_says_nothing_to_mikkel(self):
-        status, calls, out = self.run_main([], (self.CANDIDATE, "", False))
-        self.assertEqual((status, calls), (0, [("time",), ("deploy", "2026-12-07T02:30:00Z"),
-                                               ("loaded", "2026-12-07", "T0")]))
-        self.assertEqual(out.splitlines(),
-                         [f"wrote {R.MODEL}, sha256 d1g", "the model of 07.12 replaces the one of 27.11"])
+        status, calls, out = self.run_main([], (self.CANDIDATE, ""))
+        self.assertEqual((status, calls), (0, [("deploy", "2026-12-07T02:30:00Z"), ("loaded", "2026-12-07")]))
+        self.assertEqual(out, "the model of 07.12 replaces the one of 27.11")
 
     def test_the_live_model_is_read_from_the_box(self):
         box_paths = []
-        with patch.object(R, "retrain", return_value=(None, "quiet", False)), \
+        with patch.object(R, "retrain", return_value=(None, "")), \
                 contextlib.redirect_stdout(io.StringIO()), \
                 patch.object(R, "Box", lambda: types.SimpleNamespace(
                     read=lambda path: box_paths.append(path) or json.dumps(self.LIVE).encode())):
-            R.main(["--dry-run", "--model", "/tmp/old.json"])
+            R.main(["--dry-run"])
             R.main([])
-        self.assertEqual(box_paths, ["/tmp/old.json", R.MODEL])
+        self.assertEqual(box_paths, [R.MODEL, R.MODEL])
 
     def test_a_rejection_keeps_the_live_file_and_sends_one_line_of_facts(self):
         kept = "kept the model of 27.11: mikkel night 1.4 points worse than live"
-        status, calls, _ = self.run_main([], (None, kept, True))
+        status, calls, _ = self.run_main([], (None, kept))
         self.assertEqual(status, 0)
-        self.assertEqual(calls, [("notify", f"Weekly retrain: {kept}")])
+        self.assertEqual(calls, [("signal", f"BleLocator weekly retrain: {kept}")])
+
+    def test_a_run_with_nothing_to_tell_sends_nothing(self):
+        status, calls, out = self.run_main([], (None, ""))
+        self.assertEqual((status, calls, out), (0, [], ""))
 
     def test_a_run_that_cannot_finish_leaves_the_file_tells_mikkel_and_fails(self):
         status, calls, _ = self.run_main([], ValueError("no room has enough settled samples"))
         self.assertEqual(status, 1)
-        self.assertEqual(calls, [("notify", "Weekly retrain: could not run: no room has enough settled samples")])
+        self.assertEqual(calls, [("signal", "BleLocator weekly retrain: could not run: no room has enough settled samples")])
 
     def test_a_model_the_app_never_logs_loaded_is_told_and_fails(self):
-        status, calls, _ = self.run_main([], (self.CANDIDATE, "", False), loaded=False)
+        status, calls, _ = self.run_main([], (self.CANDIDATE, ""), loaded=False)
         self.assertEqual(status, 1)
-        self.assertEqual(calls[-1], ("notify", "Weekly retrain: the model of 07.12 is written "
+        self.assertEqual(calls[-1], ("signal", "BleLocator weekly retrain: the model of 07.12 is written "
                                                "but AppDaemon has not logged it loaded"))
 
-    def test_a_push_that_fails_is_said_and_fails_the_run(self):
-        status, calls, out = self.run_main([], (None, "kept the model of 27.11: x", True), push=RuntimeError("down"))
+    def test_a_message_that_cannot_be_sent_is_said_and_fails_the_run(self):
+        status, calls, out = self.run_main([], (None, "kept the model of 27.11: x"), push=RuntimeError("down"))
         self.assertEqual(status, 1)
-        self.assertEqual(out.splitlines()[-1], "could not push it: RuntimeError('down')")
+        self.assertEqual(out.splitlines()[-1], "could not send it: RuntimeError('down')")
 
     def test_a_dry_run_swaps_nothing_and_sends_nothing(self):
-        status, calls, out = self.run_main(["--dry-run"], (self.CANDIDATE, "", False))
+        status, calls, out = self.run_main(["--dry-run"], (self.CANDIDATE, ""))
         self.assertEqual((status, calls), (0, []))
         self.assertEqual(out, "the model of 07.12 would replace the one of 27.11")
 
-    def test_a_dry_run_says_what_a_real_run_would_push(self):
+    def test_a_dry_run_prints_the_message_a_real_run_would_send(self):
         kept = "kept the model of 27.11: no held-out robot rows"
-        status, calls, out = self.run_main(["--dry-run"], (None, kept, True))
+        status, calls, out = self.run_main(["--dry-run"], (None, kept))
         self.assertEqual((status, calls), (0, []))
-        self.assertEqual(out.splitlines()[-1], "a real run pushes that line to Mikkel")
+        self.assertEqual(out.splitlines()[-1], kept)
 
-    def test_another_model_file_is_for_dry_runs_only(self):
+    def test_another_model_file_is_no_longer_an_option(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as raised:
             R.main(["--model", "/tmp/old.json"])
         self.assertEqual(raised.exception.code, 2)

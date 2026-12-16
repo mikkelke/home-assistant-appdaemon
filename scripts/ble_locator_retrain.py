@@ -1,18 +1,19 @@
 """Retrains the BleLocator room model every week and puts it live only if it is no worse than the live one.
 It runs on Acer as a user timer. Everything on the rooftop box goes over ssh, as root through `sudo -n`: the reads
 of the live model, the app, the position log and HA's registries; the recorder rows and the readings log the run
-needs (small scripts that run there pick them out); the write of the model file; the check of the AppDaemon log;
-and the push to Mikkel's phone. The fit and the replays run on Acer. `--dry-run` prints the comparison and
-changes nothing on the box and sends nothing.
+needs (small scripts that run there pick them out); the write of the model file; the check of the AppDaemon log.
+The fit, the replays and the message to Mikkel (Acer's notifier) run on Acer. `--dry-run` prints the comparison
+and changes nothing on the box and sends nothing.
 
 WINDOWS. The live model file lists the robot windows it was fitted on (trained_windows). New windows are those
 the position log (beacon_position_log.jsonl) opened and closed after the last of them. The candidate is
 scripts/ble_locator_train.py's fit on the live model's windows and the new ones. With no new window there is
-nothing to learn and the live model stays.
+nothing to learn and the live model stays; Mikkel hears it only when the model expires within 8 days, before the
+next weekly run could replace it.
 
 REPLAY. Both models answer every row of the readings log from the last LOOKBACK_DAYS days (ble_locator.py's
 module docstring has the rows) through the deployed app's own BleLocator._answer, once for each tick of
-interval_s a row stands for, so the filter, the switch margin and the fall back to Bermuda's area are the app's.
+interval_s in readings_interval_s, so the filter, the switch margin and the fall back to Bermuda's area are the app's.
 
 GROUND TRUTH. What HA recorded gives a room for a phone's rows, as `kind`: night (a housemate's own room
 between 01 and 06 when her radar was on in it for 30 % of the minutes she was home, Mikkel's bedroom on the
@@ -21,21 +22,20 @@ and solo (alone in the flat, one radar zone on for a minute). The robot's own ro
 each side while it cleans, is the truth for the beacon's rows.
 
 GATE. The candidate passes when both hold: no (person, kind) scores more than MAX_DROP points below the live
-model; and it is right at least as often as the live model on held-out robot rounds: each day with new windows
-is left out of the candidate's fit in turn and its windows replayed (live never saw them). A pass writes the
-candidate (the live file is kept as ble_locator_model.<its date>.json) and waits for the AppDaemon log to say
+model; and it is no more than MAX_DROP points below the live model on held-out robot rounds: each day with new
+windows is left out of the candidate's fit in turn and its windows replayed (live never saw them). A pass writes
+the candidate (the live file is kept as ble_locator_model.<its date>.json) and waits for the AppDaemon log to say
 'model of <date> loaded'. A fail, or a run that cannot finish, leaves the live file and sends Mikkel one line
-of facts through the notifier's own phone.
+of facts on Signal.
 
 Run on Acer:
-  python3 ble_locator_retrain.py [--dry-run] [--model PATH_ON_THE_BOX]
+  python3 ble_locator_retrain.py [--dry-run]
 """
 
 import argparse
 import bisect
 import collections
 import datetime as dt
-import hashlib
 import json
 import shlex
 import sqlite3
@@ -57,17 +57,16 @@ PRESENCE = f"{APPS}/presence"
 MODEL = f"{PRESENCE}/ble_locator_model.json"
 READINGS = f"{PRESENCE}/ble_locator_readings.jsonl"
 POSITIONS = f"{PRESENCE}/beacon_position_log.jsonl"
-NOTIFIER = f"{APPS}/notify/mobile_notifier.yaml"
 AD_LOG = "/data/appdaemon/logs/appdaemon.log"
-HA_URL = "http://127.0.0.1:8123"
-TOKEN_CONTAINER = "ha-mcp"
 REGISTRIES = ("core.area_registry", "core.entity_registry", "core.device_registry")
 CPH = ZoneInfo("Europe/Copenhagen")
+NOTIFY_PY = "/home/mke/offload/jobs/agent-watch/venv/bin/python"
+NOTIFY_BIN = "/home/mke/offload/jobs/agent-watch/bin"
+KIND = "ble-locator-retrain"
 
 LOOKBACK_DAYS = 14
 MAX_DROP = 1.0
 LEAD_S = 600
-TICKS = 2
 CONFIRM_S = 120
 DAY_S = 86400
 
@@ -85,44 +84,34 @@ ENTITIES = ([f"binary_sensor.{zone}_active" for zone in ZONES] + [f"person.{p}" 
 
 # Scripts that run on the box as root. Each is preceded by `ARGUMENT = <the JSON value Box.python was given>`.
 
-# Prints [entity, time, state] for each recorder row inside the entity's spans.
+# Prints [entity, time, state] for each recorder row inside the entity's spans, after the entity's state at the
+# start of each span (its last row before it, given the span's start as its time).
 EXPORT = """
 import json, sqlite3
 db = sqlite3.connect("file:%s?mode=ro" % ARGUMENT["database"], uri=True)
-q = ("select s.state, s.last_updated_ts from states s join states_meta m on s.metadata_id = m.metadata_id "
-     "where m.entity_id = ? and s.last_updated_ts between ? and ? order by s.last_updated_ts")
+rows = "select s.state, s.last_updated_ts from states s join states_meta m on s.metadata_id = m.metadata_id "
+before = rows + "where m.entity_id = ? and s.last_updated_ts < ? order by s.last_updated_ts desc limit 1"
+inside = rows + "where m.entity_id = ? and s.last_updated_ts between ? and ? order by s.last_updated_ts"
 for entity, spans in ARGUMENT["spans"].items():
     for lo, hi in spans:
-        for state, t in db.execute(q, (entity, lo, hi)):
+        for state, _ in db.execute(before, (entity, lo)):
+            print(json.dumps([entity, lo, state], separators=(",", ":")))
+        for state, t in db.execute(inside, (entity, lo, hi)):
             print(json.dumps([entity, t, state], separators=(",", ":")))
 """
 
-# Prints the lines of the readings log from `start` on. A line starts {"t":<epoch>,
+# Prints the lines of the readings log from `start` on, compared as text: a line starts {"t":<10-digit epoch>.
 TAIL = """
 import sys
+start = str(int(ARGUMENT["start"])).encode()
 for line in open(ARGUMENT["path"], "rb"):
-    if float(line[5:line.index(b",")]) >= ARGUMENT["start"]:
+    if line[5:15] >= start:
         sys.stdout.buffer.write(line)
 """
 
-# One push to the phone the notifier sends its own messages to.
-PUSH = """
-import json, subprocess, urllib.request, yaml
-service = yaml.safe_load(open(ARGUMENT["notifier"]))["MobileNotifier"]["user_notification_service"]
-token = subprocess.run(["docker", "exec", ARGUMENT["container"], "printenv", "HOMEASSISTANT_TOKEN"],
-                       capture_output=True, text=True, check=True).stdout.strip()
-request = urllib.request.Request(
-    ARGUMENT["url"] + "/api/services/" + service.replace(".", "/", 1), method="POST",
-    data=json.dumps({"title": "BleLocator", "message": ARGUMENT["message"]}).encode(),
-    headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"})
-urllib.request.urlopen(request, timeout=30).close()
-"""
-
-# Runs on the box as root with the model's path, the path of its backup and the sha256 of the new file as
-# arguments and the new file on stdin. A backup that exists stays. The new file replaces the live one only when
-# what arrived is what was sent.
-SWAP = ('{ [ -e "$2" ] || cp -p "$1" "$2"; } && cat > "$1.tmp" && echo "$3  $1.tmp" | sha256sum -c --quiet - && '
-        'chmod 0644 "$1.tmp" && sync "$1.tmp" && mv -f "$1.tmp" "$1" || { rm -f "$1.tmp"; exit 1; }')
+# Runs on the box as root with the model's path and the path of its backup as arguments and the new file on stdin.
+SWAP = ('cp -p "$1" "$2" && cat > "$1.tmp" && chmod 0644 "$1.tmp" && sync "$1.tmp" && mv -f "$1.tmp" "$1" '
+        '|| { rm -f "$1.tmp"; exit 1; }')
 
 
 # ---------- the box ----------
@@ -151,7 +140,7 @@ class Box:
         """What a script printed that runs on the box as root at the lowest priority and finds `argument` (a JSON
         value) as ARGUMENT."""
         program = f"import json\nARGUMENT = json.loads({json.dumps(json.dumps(argument))})\n{source}"
-        return self.run("sudo -n nice -n 19 python3 -", stdin=program.encode(), timeout=1800, stdout=stdout)
+        return self.run("sudo -n nice -n 19 python3 -", stdin=program.encode(), stdout=stdout)
 
     def recorder(self, spans):
         """An in-memory recorder holding the rows of {entity: [(lo, hi), ...]} as HA's tables do."""
@@ -213,20 +202,15 @@ def closed_windows(lines):
 
 
 def trained_windows(doc):
-    return sorted((trainer.ts(w["start"]), trainer.ts(w["end"])) for w in doc["trained_windows"])
-
-
-def marked(points, table):
-    """(copies of `points` with `scored` set, the rooms they model, the scanner table by address)."""
-    by_address = {s["address"]: s for s in table.values()}
-    copies = [dict(p) for p in points]
-    trainer.mark_samples(copies, by_address)
-    return copies, sorted({p["room"] for p in copies if p["scored"]}), by_address
+    return [(trainer.ts(w["start"]), trainer.ts(w["end"])) for w in doc["trained_windows"]]
 
 
 def fit(points, windows, table):
     """The model document fitted on `points`, or None when no room has enough settled samples."""
-    copies, rooms, by_address = marked(points, table)
+    by_address = {s["address"]: s for s in table.values()}
+    copies = [dict(p) for p in points]
+    trainer.mark_samples(copies, by_address)
+    rooms = sorted({p["room"] for p in copies if p["scored"]})
     if not rooms:
         return None
     stats = trainer.fit([p for p in copies if p["scored"]])
@@ -316,22 +300,22 @@ class Truth:
 # ---------- replay ----------
 
 def load_app(directory):
-    """The deployed ble_locator module, imported without AppDaemon and without writing bytecode beside it."""
+    """The deployed ble_locator module, imported without AppDaemon."""
     for name in ("appdaemon", "appdaemon.plugins", "appdaemon.plugins.hass", "appdaemon.plugins.hass.hassapi"):
         sys.modules.setdefault(name, types.ModuleType(name))
     sys.modules["appdaemon.plugins.hass.hassapi"].Hass = object
-    sys.dont_write_bytecode = True
     sys.path.insert(0, str(directory))
     import ble_locator
     return ble_locator
 
 
 class Replay:
-    """One model answering the readings log's rows as the app does: its own BleLocator._answer, once for each
-    tick a row stands for."""
+    """One model answering the readings log's rows as the app does, with the app's defaults: its own
+    BleLocator._answer, once for each tick a row stands for."""
 
     def __init__(self, app, doc, config):
         self.app, self.tick = app, float(config.get("interval_s", 5))
+        self.ticks = max(1, round(float(config.get("readings_interval_s", 10)) / self.tick))
         self.settings = types.SimpleNamespace(
             _active=app.Model(doc), fresh_s=float(config.get("fresh_s", 120)),
             min_scanners=int(config.get("min_scanners", 3)), switch_margin=float(config.get("switch_margin", 0.6)),
@@ -341,25 +325,28 @@ class Replay:
 
     def room(self, row):
         app = self.app
-        first = row["t"] - self.tick * (TICKS - 1)
+        first = row["t"] - self.tick * (self.ticks - 1)
         adverts = {a: {"scanner_address": a, "stamp": first,
                        "rssi_distance": 10 ** ((app.RAW_REF_POWER_DB - db) / app.RAW_DB_PER_DECADE)}
                    for a, db in row["db"].items()}
-        for k in range(TICKS):
+        for k in range(self.ticks):
             answer = app.BleLocator._answer(self.settings, self.tracks[row["device"]], {"adverts": adverts},
                                             row["bermuda_area"], first + k * self.tick)
         return answer["room"]
 
 
 def readings(path, start, end):
-    """The rows of the readings log with start <= t < end. A line starts {"t":<epoch>, so old ones skip unparsed."""
-    with open(path, encoding="utf-8") as f:
+    """The rows of the readings log with start <= t < end; a line that is not a whole row is skipped."""
+    with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
-            t = float(line[5:line.index(",")])
-            if t >= end:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row["t"] >= end:
                 break
-            if t >= start:
-                yield json.loads(line)
+            if row["t"] >= start:
+                yield row
 
 
 def replay_people(app, config, docs, truth, start, end, robot_windows, log):
@@ -425,8 +412,6 @@ def compare(people, robot):
     """(table lines, problems): the live model against the candidate on every subject and on the robot rounds."""
     lines, problems = [], []
     for (person, kind), (right, rows) in sorted(people["live"].items()):
-        if not rows:
-            continue
         live, candidate = 100 * right / rows, 100 * people["candidate"][person, kind][0] / rows
         lines.append(table_line(f"{person} {kind}", rows, live, candidate))
         if live - candidate > MAX_DROP:
@@ -438,7 +423,7 @@ def compare(people, robot):
         problems.append("no held-out robot rows")
     else:
         lines.append(table_line("held-out robot", rows, 100 * live / rows, 100 * candidate / rows))
-        if candidate < live:
+        if 100 * (live - candidate) / rows > MAX_DROP:
             problems.append(f"held-out robot rounds {100 * (live - candidate) / rows:.1f} points worse than live")
     return lines, problems
 
@@ -446,35 +431,29 @@ def compare(people, robot):
 # ---------- going live and telling ----------
 
 def deploy(box, live, candidate):
-    """Keeps the live file as <name>.<its date>.json (an earlier one stays) and puts the candidate in its place, as
-    the trainer writes a model file. Returns the sha256 of what was written."""
+    """Keeps the live file as <name>.<its date>.json and puts the candidate in its place, as the trainer writes a
+    model file."""
     document = (json.dumps(candidate, indent=1, sort_keys=True) + "\n").encode()
     kept = f"{MODEL.removesuffix('.json')}.{live['trained_at'][:10]}.json"
-    digest = hashlib.sha256(document).hexdigest()
-    box.run("sudo -n sh -c " + shlex.quote(SWAP) + " sh " + " ".join(shlex.quote(x) for x in (MODEL, kept, digest)),
+    box.run("sudo -n sh -c " + shlex.quote(SWAP) + " sh " + " ".join(shlex.quote(x) for x in (MODEL, kept)),
             stdin=document)
-    return digest
 
 
-def box_time(box):
-    """The box's clock as its AppDaemon log writes a time: Copenhagen, to the microsecond."""
-    return box.run("TZ=Europe/Copenhagen date '+%Y-%m-%d %H:%M:%S.%6N'").decode().strip()
-
-
-def loaded(box, date, since):
-    """Whether AppDaemon logs 'model of <date> loaded' at or after `since` (a box_time) within CONFIRM_S seconds."""
+def loaded(box, date):
+    """Whether AppDaemon logs 'model of <date> loaded' within CONFIRM_S seconds."""
     deadline = time.monotonic() + CONFIRM_S
-    while True:
-        if any(line[:26] >= since for line in box.grep(f"BleLocator: model of {date} loaded", AD_LOG)):
-            return True
+    while not box.grep(f"BleLocator: model of {date} loaded", AD_LOG):
         if time.monotonic() > deadline:
             return False
         time.sleep(5)
+    return True
 
 
-def notify(box, message):
-    """One push to the phone the notifier sends its own messages to; the token never leaves the box."""
-    box.python(PUSH, {"notifier": NOTIFIER, "container": TOKEN_CONTAINER, "url": HA_URL, "message": message})
+def send_signal(text):
+    """One message to Mikkel through Acer's notifier; an error unless Signal took it."""
+    code = ("import sys; sys.path.insert(0, sys.argv[3]); import notify; "
+            "sent, errors = notify.send(sys.argv[1], kind=sys.argv[2]); sys.exit(0 if 'signal' in sent else 1)")
+    subprocess.run([NOTIFY_PY, "-c", code, text, KIND, NOTIFY_BIN], check=True, timeout=120)
 
 
 # ---------- one run ----------
@@ -485,14 +464,15 @@ def short(iso):
 
 
 def retrain(box, live, now):
-    """(candidate or None, message, whether the message is for Mikkel). Prints the comparison."""
+    """(candidate or None, the line for Mikkel or ""). Prints the comparison."""
     config = yaml.safe_load(box.read(f"{PRESENCE}/ble_locator.yaml"))["BleLocator"]
     windows = trained_windows(live)
     new = [w for w in closed_windows(box.grep('"event"', POSITIONS)) if w[0] >= windows[-1][1]]
     if not new:
-        fresh = trainer.ts(live["trained_at"])
-        valid_to = dt.datetime.fromtimestamp(fresh + config.get("max_model_age_days", 14) * DAY_S, dt.timezone.utc)
-        return (None, f"no robot window since the model of {short(live['trained_at'])}, valid to {valid_to:%d.%m}", True)
+        valid_to = trainer.ts(live["trained_at"]) + float(config.get("max_model_age_days", 14)) * DAY_S
+        if valid_to - now > 8 * DAY_S:
+            return None, ""
+        return None, f"no robot window since the model of {short(live['trained_at'])}, valid to {local(valid_to):%d.%m}"
     windows += new
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
@@ -518,46 +498,37 @@ def retrain(box, live, now):
     print(f"{'subject':17}{'rows':>7}{'live':>7}{'new':>7}{'change':>7}")
     print("\n".join(lines))
     if not problems:
-        return candidate, "", False
-    return None, f"kept the model of {short(live['trained_at'])}: " + "; ".join(problems[:2]), True
+        return candidate, ""
+    return None, f"kept the model of {short(live['trained_at'])}: " + "; ".join(problems[:2])
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Retrain the BleLocator model and put it live if it is no worse.")
     parser.add_argument("--dry-run", action="store_true", help="print the comparison; change and send nothing")
-    parser.add_argument("--model", default=MODEL,
-                        help="the model file on the box to retrain; with --dry-run an older copy")
     args = parser.parse_args(argv)
-    if args.model != MODEL and not args.dry_run:
-        parser.error("--model goes with --dry-run")
-    box, now, status = Box(), time.time(), 0
+    box, status = Box(), 0
     try:
-        live = json.loads(box.read(args.model))
-        candidate, message, tell = retrain(box, live, now)
+        live = json.loads(box.read(MODEL))
+        candidate, message = retrain(box, live, time.time())
         if candidate:
             old, new = short(live["trained_at"]), short(candidate["trained_at"])
-            message = f"the model of {new} would replace the one of {old}"
-            if not args.dry_run:
-                since = box_time(box)
-                digest = deploy(box, live, candidate)
-                print(f"wrote {MODEL}, sha256 {digest}")
-                loaded_ok = loaded(box, candidate["trained_at"][:10], since)
-                if not loaded_ok:
-                    message = f"the model of {new} is written but AppDaemon has not logged it loaded"
+            if args.dry_run:
+                print(f"the model of {new} would replace the one of {old}")
+            else:
+                deploy(box, live, candidate)
+                if loaded(box, candidate["trained_at"][:10]):
+                    print(f"the model of {new} replaces the one of {old}")
                 else:
-                    message = f"the model of {new} replaces the one of {old}"
-                tell, status = not loaded_ok, int(not loaded_ok)
+                    message, status = f"the model of {new} is written but AppDaemon has not logged it loaded", 1
     except Exception as error:
-        message, tell, status = f"could not run: {error}", True, 1
-    print(message)
-    if tell:
-        if args.dry_run:
-            print("a real run pushes that line to Mikkel")
-        else:
+        message, status = f"could not run: {error}", 1
+    if message:
+        print(message)
+        if not args.dry_run:
             try:
-                notify(box, f"Weekly retrain: {message}")
+                send_signal(f"BleLocator weekly retrain: {message}")
             except Exception as error:
-                print(f"could not push it: {error!r}")
+                print(f"could not send it: {error!r}")
                 status = 1
     return status
 
