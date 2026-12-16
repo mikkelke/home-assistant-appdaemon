@@ -9,8 +9,8 @@ Replay: both models answer the last LOOKBACK_DAYS days of the readings log throu
 Ground truth, as `kind`: night (own room, 01-06 by radar share, or Mikkel on the wireless charger 23-07), bed,
 bathdisp (Mikkel at the bathroom display), solo (alone in the flat, one radar zone on); the robot's settled room
 for the beacon.
-Gate: a person subject or the held-out robot rounds (each day with new windows left out of the fit in turn) may
-drop at most MAX_DROP percentage points vs the live model. A pass writes the candidate and waits for AppDaemon to
+Gate: a person subject may drop at most MAX_DROP percentage points vs the live model, and the held-out robot rounds
+(each day with new windows left out of the fit in turn) must beat or match it. A pass writes the candidate and waits for AppDaemon to
 log 'model of <date> loaded'; a fail or a run that cannot finish leaves the live file and sends Mikkel a line.
 """
 
@@ -405,7 +405,7 @@ def compare(people, robot):
         problems.append("no held-out robot rows")
     else:
         lines.append(table_line("held-out robot", rows, 100 * live / rows, 100 * candidate / rows))
-        if 100 * (live - candidate) / rows > MAX_DROP:
+        if candidate < live:
             problems.append(f"held-out robot rounds {100 * (live - candidate) / rows:.1f} points worse than live")
     return lines, problems
 

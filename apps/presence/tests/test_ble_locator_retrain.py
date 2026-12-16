@@ -433,7 +433,7 @@ class ReplayThroughTheApp(unittest.TestCase):
 
 class Gate(unittest.TestCase):
     """The candidate goes live only when no subject is more than MAX_DROP points worse and the held-out
-    robot rounds are no more than MAX_DROP points worse."""
+    robot rounds beat or match live."""
 
     def people(self, live_right, candidate_right, rows=1000):
         return {("mikkel", "night"): [live_right, candidate_right, rows], ("claudia", "solo"): [900, 905, rows]}
@@ -458,12 +458,12 @@ class Gate(unittest.TestCase):
         _, problems = R.compare({}, self.ROBOT_SAME)
         self.assertEqual(problems, ["no labelled phone rows"])
 
-    def test_more_than_a_point_worse_than_live_on_the_held_out_robot_rounds_fails(self):
-        _, problems = R.compare(self.people(950, 950), [980, 969, 1000])
-        self.assertEqual(problems, ["held-out robot rounds 1.1 points worse than live"])
+    def test_any_loss_on_the_held_out_robot_rounds_fails(self):
+        _, problems = R.compare(self.people(950, 950), [980, 973, 1000])
+        self.assertEqual(problems, ["held-out robot rounds 0.7 points worse than live"])
 
-    def test_a_point_or_less_worse_on_the_held_out_robot_rounds_passes(self):
-        self.assertEqual(R.compare(self.people(950, 950), [980, 970, 1000])[1], [])
+    def test_matching_live_on_the_held_out_robot_rounds_passes(self):
+        self.assertEqual(R.compare(self.people(950, 950), [980, 980, 1000])[1], [])
 
     def test_no_held_out_robot_rows_is_no_evidence_and_fails(self):
         _, problems = R.compare(self.people(950, 950), [0, 0, 0])
