@@ -86,6 +86,24 @@ class StartDJ(unittest.TestCase):
             b.start_dj(self.phone, "Kitchen")
         self.phone.shell.assert_any_call("input", "keyevent", "KEYCODE_BACK")
 
+    def test_swallowed_entry_tap_is_repeated(self):
+        nodes = sheet(None, ["Bathroom"])
+        self.phone.wait_for.return_value = PLAYER_ON_PHONE
+        self.phone.wait_settled.side_effect = [None, nodes]
+        self.phone.nodes.return_value = PLAYER_ON_PHONE
+        b.start_dj(self.phone, "Bathroom")
+        entry = b.find(PLAYER_ON_PHONE, prefix=b.CONNECT_LABEL)
+        self.assertEqual(self.phone.tap.call_args_list[:2], [mock.call(entry), mock.call(entry)])
+        self.assertEqual(self.phone.tap.call_args_list[-1], mock.call(b.find_device(nodes, "Bathroom")))
+
+    def test_sheet_that_never_opens_raises(self):
+        self.phone.wait_for.return_value = PLAYER_ON_PHONE
+        self.phone.wait_settled.return_value = None
+        self.phone.nodes.return_value = PLAYER_ON_PHONE
+        with self.assertRaisesRegex(RuntimeError, "Connect sheet did not open"):
+            b.start_dj(self.phone, "Bathroom")
+        self.assertEqual(self.phone.tap.call_count, 3)
+
 
 class Settle(unittest.TestCase):
     def test_waits_until_sheet_stops_moving(self):

@@ -148,12 +148,23 @@ def start_dj(phone, device, steps=None):
     return steps
 
 
+def open_sheet(phone, entry):
+    """A tap while the DJ player is still loading can be swallowed, so tap again if no sheet shows."""
+    for _ in range(3):
+        phone.tap(entry)
+        nodes = phone.wait_settled(4, text="This phone")
+        if nodes:
+            return nodes
+        nodes = phone.nodes()
+        if find(nodes, text="This phone"):
+            return phone.wait_settled(3, text="This phone") or nodes
+        entry = find(nodes, prefix=CONNECT_LABEL) or entry
+    raise RuntimeError("Connect sheet did not open")
+
+
 def pick_device(phone, entry, device):
     """Tapping a row closes the Connect sheet by itself; a BACK during that close drops to the mini-player."""
-    phone.tap(entry)
-    nodes = phone.wait_settled(10, text="This phone")
-    if not nodes:
-        raise RuntimeError("Connect sheet did not open")
+    nodes = open_sheet(phone, entry)
     for _ in range(4):
         row, this_phone = find_device(nodes, device), find(nodes, text="This phone")
         if row and this_phone and row[1] < this_phone[1]:
