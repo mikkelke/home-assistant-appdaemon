@@ -40,6 +40,8 @@ class HeatTest(unittest.TestCase):
         self.keys = self.variables["rooms"] + [self.variables[k] for k in ("sink", "outside", "meter")]
         for key in self.keys:
             self.set_state(key, "15.2")
+        self.outside = self.variables["outside"]
+        self.set_state(self.outside, "cloudy", temperature=15.2)
         for suffix in ("styring", "alarm", "fjernbetjening", "test_af_set_point"):
             self.set_state("automation.sommerhus_varme_" + suffix, "on")
         self.set_state(self.mode, "Tom")
@@ -90,15 +92,23 @@ class HeatTest(unittest.TestCase):
                 self.set_state(key, value)
                 self.assertFalse(self.evaluate(valid), key)
             self.states[key] = original
-        for key, limit in zip(self.keys + [self.pump], [5400]*4 + [1200, 120, 1200]):
+        for key, limit in zip(self.keys + [self.pump], [5400]*5 + [600, 1200]):
             self.states[key].last_reported = self.now - timedelta(seconds=limit)
             self.assertFalse(self.evaluate(valid), key)
             self.states[key].last_reported = self.now
         for key, low in zip(self.keys, [14.5]*3 + [9, 2]):
-            self.set_state(key, str(low - 0.1))
+            for value, expected in ((low - 0.1, False), (low, True)):
+                if key == self.outside:
+                    self.set_state(key, "cloudy", temperature=value)
+                else:
+                    self.set_state(key, str(value))
+                self.assertEqual(self.evaluate(valid), expected, key)
+        for attrs in ({}, {"temperature": "invalid"}):
+            self.set_state(self.outside, "cloudy", **attrs)
             self.assertFalse(self.evaluate(valid))
-            self.set_state(key, str(low))
-            self.assertTrue(self.evaluate(valid))
+        self.set_state(self.outside, "cloudy", temperature=15.2)
+        self.states[self.variables["meter"]].last_reported = self.now - timedelta(seconds=390)
+        self.assertTrue(self.evaluate(valid))
         self.set_state(self.mode, "Beboet")
         self.assertFalse(self.evaluate(valid))
         stop = self.rules[0]["sequence"]
