@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
+import re
 import unittest
 
 import jinja2
@@ -31,7 +32,7 @@ class HeatTest(unittest.TestCase):
         self.integration = load("heat_test_integration.yaml")
         self.variables = self.config["actions"][0]["variables"]
         self.rules = self.config["actions"][1]["choose"]
-        self.now = datetime.now(timezone.utc)
+        self.now = datetime.now(timezone.utc).replace(microsecond=0)
         self.states = States()
         self.mode = "input_select.sommerhus_varme"
         self.test = "automation.sommerhus_varme_test_af_set_point"
@@ -44,6 +45,7 @@ class HeatTest(unittest.TestCase):
         self.set_state(self.mode, "Tom")
         self.set_state(self.pump, "heat", temperature=25, fan_mode="5", swing_mode="5_down")
         self.env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+        self.env.tests["match"] = lambda value, pattern: re.fullmatch(pattern, value) is not None
         self.env.filters["states"] = self.states
         self.env.globals.update(
             this=self.states[self.test],
@@ -81,6 +83,8 @@ class HeatTest(unittest.TestCase):
         self.states[self.test].attributes["last_triggered"] = self.now
         self.assertTrue(self.evaluate(valid))
         self.variables["start"] = self.now.replace(tzinfo=None).isoformat()
+        self.assertFalse(self.evaluate(valid))
+        self.variables["start"] = self.now.date().isoformat()
         self.assertFalse(self.evaluate(valid))
         self.assertIs(self.config["initial_state"], False)
 
