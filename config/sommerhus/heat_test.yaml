@@ -23,7 +23,7 @@ actions:
         - sensor.sovevaerelse_ost_temperature
         - sensor.badevaerelse_temperature
       sink: sensor.kokken_under_vask_temperature
-      outside: sensor.varmepumpe_outside_temperature
+      outside: weather.forecast_sommerhus
       meter: sensor.ams_kamstrup_p1
       pump: climate.varmepumpe
       valid: >-
@@ -33,13 +33,14 @@ actions:
         {% set b = as_timestamp(end, 0) %}
         {% set check = namespace(ok=true) %}
         {% for key in rooms + [sink, outside, meter, pump] %}
-          {% set limit = 120 if key == meter else 1200 if key in [pump, outside] else 5400 %}
+          {% set limit = 600 if key == meter else 1200 if key == pump else 5400 %}
+          {% set value = state_attr(key, 'temperature') if key == outside else states(key) %}
           {% set low = 9 if key == sink else 2 if key == outside else 14.5 %}
           {% if not has_value(key)
                 or not 0 <= t - as_timestamp(states[key].last_reported, 0) < limit
-                or (key == meter and not is_number(states(key)))
+                or (key == meter and not is_number(value))
                 or (key not in [pump, meter] and
-                    not low <= states(key)|float(0) <= 50) %}
+                    not low <= value|float(0) <= 50) %}
             {% set check.ok = false %}
           {% endif %}
         {% endfor %}
