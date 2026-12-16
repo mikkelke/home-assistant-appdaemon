@@ -96,17 +96,20 @@ class HeatTest(unittest.TestCase):
             self.states[key].last_reported = self.now - timedelta(seconds=limit)
             self.assertFalse(self.evaluate(valid), key)
             self.states[key].last_reported = self.now
-        for key, low in zip(self.keys, [14.5]*3 + [9, 2]):
+        for key, low in zip(self.keys, [14.5]*3 + [9]):
             for value, expected in ((low - 0.1, False), (low, True)):
-                if key == self.outside:
-                    self.set_state(key, "cloudy", temperature=value)
-                else:
-                    self.set_state(key, str(value))
+                self.set_state(key, str(value))
                 self.assertEqual(self.evaluate(valid), expected, key)
-        for attrs in ({}, {"temperature": "invalid"}):
+        for attrs, expected in (({}, False), ({"temperature": "invalid"}, False),
+                                ({"temperature": 1.9}, False), ({"temperature": 2}, True)):
             self.set_state(self.outside, "cloudy", **attrs)
-            self.assertFalse(self.evaluate(valid))
+            self.assertEqual(self.evaluate(valid), expected, attrs)
+        self.set_state(self.outside, "unavailable", temperature=15.2)
+        self.assertFalse(self.evaluate(valid))
         self.set_state(self.outside, "cloudy", temperature=15.2)
+        self.states[self.outside].last_reported = self.now - timedelta(seconds=3780)
+        self.assertTrue(self.evaluate(valid))
+        self.states[self.outside].last_reported = self.now
         self.states[self.variables["meter"]].last_reported = self.now - timedelta(seconds=390)
         self.assertTrue(self.evaluate(valid))
         self.set_state(self.mode, "Beboet")
