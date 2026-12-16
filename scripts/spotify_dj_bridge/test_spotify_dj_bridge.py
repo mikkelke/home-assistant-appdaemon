@@ -63,24 +63,35 @@ class StartDJ(unittest.TestCase):
         self.assertEqual([s[0] for s in steps], ["intent", "player", "playing"])
 
     def test_active_device_header_is_not_tapped(self):
-        self.phone.wait_for.side_effect = [PLAYER_ON_PHONE, sheet("Bathroom + 1", ["Bedroom"])]
+        self.phone.wait_for.return_value = PLAYER_ON_PHONE
+        self.phone.wait_settled.return_value = sheet("Bathroom + 1", ["Bedroom"])
         b.start_dj(self.phone, "Bathroom")
         self.assertEqual(self.phone.tap.call_count, 1)  # the Connect entry only
 
     def test_listed_device_is_tapped(self):
         nodes = sheet(None, ["Bathroom", "Bedroom"])
-        self.phone.wait_for.side_effect = [PLAYER_ON_PHONE, nodes]
+        self.phone.wait_for.return_value = PLAYER_ON_PHONE
+        self.phone.wait_settled.return_value = nodes
         b.start_dj(self.phone, "Bedroom")
         self.assertEqual(self.phone.tap.call_args_list[-1], mock.call(b.find_device(nodes, "Bedroom")))
         self.ensure.assert_called_once()
 
     def test_missing_device_raises(self):
         nodes = sheet(None, ["Bathroom"])
-        self.phone.wait_for.side_effect = [PLAYER_ON_PHONE, nodes]
-        self.phone.nodes.return_value = nodes
+        self.phone.wait_for.return_value = PLAYER_ON_PHONE
+        self.phone.wait_settled.return_value = nodes
         with self.assertRaisesRegex(RuntimeError, "Kitchen is not in"):
             b.start_dj(self.phone, "Kitchen")
         self.phone.shell.assert_any_call("input", "keyevent", "KEYCODE_BACK")
+
+
+class Settle(unittest.TestCase):
+    def test_waits_until_sheet_stops_moving(self):
+        phone = b.Phone("x")
+        moving = [sheet(None, ["Bathroom"]), sheet("Bedroom", ["Bathroom"]), sheet("Bedroom", ["Bathroom"])]
+        with mock.patch.object(b.Phone, "nodes", side_effect=moving), mock.patch.object(b.time, "sleep"):
+            nodes = phone.wait_settled(5, text="This phone")
+        self.assertIs(nodes, moving[2])
 
 
 class EnsurePlaying(unittest.TestCase):
@@ -91,6 +102,25 @@ class EnsurePlaying(unittest.TestCase):
             b.ensure_playing(phone)
         phone.shell.assert_called_once_with("input", "keyevent", "KEYCODE_BACK")
         phone.tap.assert_called_once_with((200, 600))
+
+    def test_wrong_device_is_never_played(self):
+        phone = mock.MagicMock()
+        phone.nodes.return_value = PLAYER_ON_PHONE
+        clock = iter(range(0, 100, 3))
+        with mock.patch.object(b.time, "sleep"), mock.patch.object(b.time, "monotonic", side_effect=lambda: next(clock)):
+            with self.assertRaisesRegex(RuntimeError, "did not come back"):
+                b.ensure_playing(phone, "Bathroom")
+        phone.tap.assert_not_called()
+
+    def test_wrong_named_device_is_reported(self):
+        phone = mock.MagicMock()
+        phone.nodes.return_value = snap(el("Connect to a device. Opens the devices menu", "Bedroom", x=10, y=672),
+                                        el("Play", rid="com.spotify.music:id/play_pause_button", x=150, y=580))
+        clock = iter(range(0, 100, 3))
+        with mock.patch.object(b.time, "sleep"), mock.patch.object(b.time, "monotonic", side_effect=lambda: next(clock)):
+            with self.assertRaisesRegex(RuntimeError, "on Bedroom, not Bathroom"):
+                b.ensure_playing(phone, "Bathroom")
+        phone.tap.assert_not_called()
 
 
 if __name__ == "__main__":

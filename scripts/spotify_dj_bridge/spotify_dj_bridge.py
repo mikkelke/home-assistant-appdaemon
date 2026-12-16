@@ -111,6 +111,19 @@ class Phone:
             time.sleep(0.15)
         return None
 
+    def wait_settled(self, timeout, **query):
+        """Wait until the queried element holds still: the Connect sheet slides up for ~0.5 s."""
+        end = time.monotonic() + timeout
+        last = None
+        while time.monotonic() < end:
+            nodes = self.nodes()
+            at = find(nodes, **query)
+            if at and at == last:
+                return nodes
+            last = at
+            time.sleep(0.1)
+        return None
+
 
 def start_dj(phone, device, steps=None):
     steps = steps if steps is not None else []
@@ -130,14 +143,14 @@ def start_dj(phone, device, steps=None):
     if not is_device(connect_target(nodes), device):
         pick_device(phone, find(nodes, prefix=CONNECT_LABEL), device)
         mark("picked")
-    ensure_playing(phone)
+    ensure_playing(phone, device)
     mark("playing")
     return steps
 
 
 def pick_device(phone, entry, device):
     phone.tap(entry)
-    nodes = phone.wait_for(10, text="This phone")
+    nodes = phone.wait_settled(10, text="This phone")
     if not nodes:
         raise RuntimeError("Connect sheet did not open")
     for _ in range(4):
@@ -149,15 +162,15 @@ def pick_device(phone, entry, device):
             phone.tap(row)
             return
         phone.shell("input", "swipe", "620", "2300", "620", "1500", "400")
-        time.sleep(0.4)
-        nodes = phone.nodes()
+        nodes = phone.wait_settled(3, text="This phone") or phone.nodes()
     phone.shell("input", "keyevent", "KEYCODE_BACK")
     raise RuntimeError(f"{device} is not in Spotify's device list")
 
 
-def ensure_playing(phone):
-    """After a pick the Connect sheet may still be open and DJ loads paused."""
+def ensure_playing(phone, device=None):
+    """After a pick the Connect sheet may still be open and DJ loads paused; never press play on the wrong device."""
     end = time.monotonic() + 10
+    target = ""
     while time.monotonic() < end:
         nodes = phone.nodes()
         if find(nodes, rid="bottom_sheet_grapple"):
@@ -165,12 +178,18 @@ def ensure_playing(phone):
             time.sleep(0.3)
             continue
         button = play_button(nodes)
+        target = connect_target(nodes)
+        if button and device and not is_device(target, device):
+            time.sleep(0.3)
+            continue
         if button:
             label, xy = button
             if label.lower() == "play":
                 phone.tap(xy)
             return
         time.sleep(0.15)
+    if target and device:
+        raise RuntimeError(f"Spotify is on {target}, not {device}")
     raise RuntimeError("Spotify player did not come back after picking the device")
 
 
