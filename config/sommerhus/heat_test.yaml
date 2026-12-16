@@ -1,3 +1,5 @@
+# The external schedule checks forecast and entry, enforces 12 h between trials
+# and verifies the merged configs before enabling. Keep P1, fan and vane comparable.
 id: sommerhus_varme_test
 alias: "Sommerhus varme: test af set point"
 description: >-
@@ -29,8 +31,6 @@ actions:
         {% set t = as_timestamp(now()) %}
         {% set a = as_timestamp(start, 0) %}
         {% set b = as_timestamp(end, 0) %}
-        {% set previous = as_timestamp(this.attributes.get('last_triggered'), 0) %}
-        {% set enabled = as_timestamp(this.last_changed) %}
         {% set check = namespace(ok=true) %}
         {% for key in rooms + [sink, outside, meter, pump] %}
           {% set limit = 120 if key == meter else 1200 if key in [pump, outside] else 5400 %}
@@ -39,11 +39,11 @@ actions:
                 or not 0 <= t - as_timestamp(states[key].last_reported, 0) < limit
                 or (key == meter and not is_number(states(key)))
                 or (key not in [pump, meter] and
-                    (not is_number(states(key)) or not low <= states(key)|float(0) <= 50)) %}
+                    not low <= states(key)|float(0) <= 50) %}
             {% set check.ok = false %}
           {% endif %}
         {% endfor %}
-        {{ check.ok and (previous >= enabled or enabled - previous >= 43200)
+        {{ check.ok
            and start is string and end is string
            and start is match(iso) and end is match(iso)
            and sp in [24, 25] and 0 < a <= t < b <= a + 172800
@@ -96,3 +96,7 @@ actions:
             data:
               hvac_mode: heat
               temperature: "{{ sp }}"
+          - wait_template: >-
+              {{ is_state(pump, 'heat') and state_attr(pump, 'temperature') == sp }}
+            timeout: "00:00:30"
+          - delay: "00:00:01"

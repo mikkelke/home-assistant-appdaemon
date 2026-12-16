@@ -14,7 +14,7 @@ def load(name):
 
 class States(dict):
     def __call__(self, key):
-        return self.get(key, SimpleNamespace(state="unknown")).state
+        return self[key].state
 
 
 def timestamp(value, default=0):
@@ -48,7 +48,6 @@ class HeatTest(unittest.TestCase):
         self.env.tests["match"] = lambda value, pattern: re.fullmatch(pattern, value) is not None
         self.env.filters["states"] = self.states
         self.env.globals.update(
-            this=self.states[self.test],
             now=lambda: self.now, as_timestamp=timestamp, states=self.states,
             has_value=lambda k: self.states(k) not in ("unknown", "unavailable"),
             is_number=lambda v: v.replace(".", "", 1).isdigit(),
@@ -59,7 +58,7 @@ class HeatTest(unittest.TestCase):
 
     def set_state(self, key, state, **attrs):
         self.states[key] = SimpleNamespace(
-            state=state, last_reported=self.now, last_changed=self.now, attributes=attrs)
+            state=state, last_reported=self.now, attributes=attrs)
 
     def evaluate(self, template):
         return self.env.from_string(template).render(self.variables).strip() == "True"
@@ -76,12 +75,6 @@ class HeatTest(unittest.TestCase):
             self.variables["end"] = end
             self.assertFalse(self.evaluate(valid))
         self.arm()
-        self.states[self.test].attributes["last_triggered"] = self.now - timedelta(hours=11)
-        self.assertFalse(self.evaluate(valid))
-        self.states[self.test].attributes["last_triggered"] = self.now - timedelta(hours=12)
-        self.assertTrue(self.evaluate(valid))
-        self.states[self.test].attributes["last_triggered"] = self.now
-        self.assertTrue(self.evaluate(valid))
         self.variables["start"] = self.now.replace(tzinfo=None).isoformat()
         self.assertFalse(self.evaluate(valid))
         self.variables["start"] = self.now.date().isoformat()
@@ -91,7 +84,7 @@ class HeatTest(unittest.TestCase):
     def test_guards(self):
         self.arm()
         valid = self.variables["valid"]
-        for key in list(self.states):
+        for key in self.states:
             original = self.states[key]
             for value in ("unknown", "unavailable", "invalid"):
                 self.set_state(key, value)
@@ -114,12 +107,9 @@ class HeatTest(unittest.TestCase):
         self.assertNotIn("rune", str(self.config).lower())
 
     def test_control(self):
-        self.arm()
         for state, temp, expected in (("heat", 15.5, 1), ("heat", 15.2, 2),
                                       ("off", 15.2, None), ("off", 14.9, 2)):
             self.states[self.pump].state = state
-            for key in self.variables["rooms"]:
-                self.set_state(key, str(temp))
             self.variables.update(valid=True, coldest=temp)
             matches = [i for i, rule in enumerate(self.rules) if self.evaluate(rule["conditions"])]
             self.assertEqual(matches, [] if expected is None else [expected])
@@ -129,16 +119,15 @@ class HeatTest(unittest.TestCase):
         recover = self.integration["recover"]["conditions"]
         self.assertTrue(self.evaluate(remote))
         self.states[self.pump].attributes["temperature"] = 24
+        self.assertTrue(self.evaluate(remote))
+        self.set_state(self.test, "on", current=1)
         self.assertFalse(self.evaluate(remote))
         self.assertFalse(self.evaluate(recover))
-        self.set_state(self.test, "off", last_triggered=self.now)
-        self.assertFalse(self.evaluate(remote))
-        self.assertTrue(self.evaluate(recover))
-        self.set_state(self.test, "off", last_triggered=self.now - timedelta(minutes=11))
+        self.set_state(self.test, "off", current=0)
         self.assertTrue(self.evaluate(remote))
-        self.set_state(self.test, "off", last_triggered=self.now - timedelta(days=3))
         self.assertTrue(self.evaluate(recover))
-        self.assertTrue(self.evaluate(remote))
+        self.set_state(self.test, "unavailable")
+        self.assertTrue(self.evaluate(recover))
         self.env.globals["trigger"]["from_state"] = SimpleNamespace(state="unavailable")
         self.assertFalse(self.evaluate(remote))
         self.set_state(self.mode, "Beboet")

@@ -1,10 +1,10 @@
+# Install only for B before enabling. Remove both after verified handback.
 # Append to sommerhus_varme_fjernbetjening conditions. MELCloud echoes lack context.
 remote_condition:
   condition: template
   value_template: >-
     {% set test = 'automation.sommerhus_varme_test_af_set_point' %}
-    {% set age = as_timestamp(now()) - as_timestamp(state_attr(test, 'last_triggered'), 0) %}
-    {{ not ((is_state(test, 'on') or 0 <= age < 600
+    {{ not ((state_attr(test, 'current')|int(0) > 0
              or trigger.from_state is none
              or trigger.from_state.state in ['unknown', 'unavailable'])
             and is_state('input_select.sommerhus_varme', 'Tom')
@@ -15,7 +15,7 @@ remote_condition:
 # The test loads disabled. Recover a leftover test setpoint even in Tom's deadband.
 recover:
   conditions: >-
-    {{ is_state('automation.sommerhus_varme_test_af_set_point', 'off')
+    {{ not is_state('automation.sommerhus_varme_test_af_set_point', 'on')
        and is_state('input_select.sommerhus_varme', 'Tom')
        and is_state('climate.varmepumpe', 'heat')
        and state_attr('climate.varmepumpe', 'temperature') == 24 }}
