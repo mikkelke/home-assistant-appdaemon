@@ -538,6 +538,18 @@ class Fallback(unittest.TestCase):
         tick(longer, 5)
         self.assertEqual(last(longer)["attributes"]["source"], "model")
 
+    def test_a_recent_checked_at_keeps_an_old_model_answering_and_an_older_one_changes_nothing(self):
+        doc = dict(model_doc(trained_at=iso(T0 - 20 * 86400)), checked_at=iso(T0 - 86400))
+        checked = make_app(model=doc)
+        hear(checked, reading("Bedroom"))
+        tick(checked, 5)
+        self.assertEqual(last(checked)["attributes"]["source"], "model")
+        doc = dict(model_doc(trained_at=iso(T0 - 15 * 86400)), checked_at=iso(T0 - 30 * 86400))
+        stale = make_app(model=doc)
+        hear(stale, reading("Bedroom"))
+        tick(stale, 5)
+        self.assertEqual(last(stale)["attributes"]["source"], "bermuda")
+
     def test_a_model_that_ages_past_the_limit_while_the_app_runs_stops_answering(self):
         app = make_app(model=model_doc(trained_at=iso(T0 - 14 * 86400 + 600)))
         hear(app, reading("Bedroom"))
