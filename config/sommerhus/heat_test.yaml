@@ -1,0 +1,96 @@
+id: sommerhus_varme_test
+alias: "Sommerhus varme: test af set point"
+description: >-
+  Tom 15–15,5 °C. Angiv start og slut med tidszone før aktivering.
+  Ved genstart overtager den normale styring.
+initial_state: false
+mode: single
+triggers:
+  - trigger: time_pattern
+    minutes: "/1"
+  - trigger: state
+    entity_id: input_select.sommerhus_varme
+  - trigger: homeassistant
+    event: start
+    id: restart
+conditions: []
+actions:
+  - variables:
+      sp: 24
+      start: ""
+      end: ""
+      rooms:
+        - sensor.stue_temperature
+        - sensor.sovevaerelse_ost_temperature
+        - sensor.badevaerelse_temperature
+      sink: sensor.kokken_under_vask_temperature
+      outside: sensor.varmepumpe_outside_temperature
+      meter: sensor.ams_kamstrup_p1
+      pump: climate.varmepumpe
+      valid: >-
+        {% set t = as_timestamp(now()) %}
+        {% set a = as_timestamp(start, 0) %}
+        {% set b = as_timestamp(end, 0) %}
+        {% set check = namespace(ok=true) %}
+        {% for key in rooms + [sink, outside, meter, pump] %}
+          {% set limit = 120 if key == meter else 1200 if key in [pump, outside] else 5400 %}
+          {% set low = 9 if key == sink else 2 if key == outside else 14.5 %}
+          {% if not has_value(key)
+                or not 0 <= t - as_timestamp(states[key].last_reported, 0) < limit
+                or (key == meter and not is_number(states(key)))
+                or (key not in [pump, meter] and
+                    (not is_number(states(key)) or not low <= states(key)|float(0) <= 50)) %}
+            {% set check.ok = false %}
+          {% endif %}
+        {% endfor %}
+        {{ check.ok and trigger.id|default('') != 'restart'
+           and sp in [24, 25] and 0 < a <= t < b <= a + 172800
+           and is_state('input_select.sommerhus_varme', 'Tom')
+           and is_state('automation.sommerhus_varme_test_af_set_point', 'on')
+           and is_state('automation.sommerhus_varme_styring', 'on')
+           and is_state('automation.sommerhus_varme_alarm', 'on')
+           and is_state('automation.sommerhus_varme_fjernbetjening', 'on')
+           and states(pump) in ['off', 'heat']
+           and state_attr(pump, 'fan_mode')|string == '5'
+           and state_attr(pump, 'swing_mode') == '5_down' }}
+      coldest: "{{ rooms | map('states') | map('float', 0) | min }}"
+  - choose:
+      - conditions: "{{ not valid }}"
+        sequence:
+          - action: automation.turn_off
+            target:
+              entity_id: automation.sommerhus_varme_test_af_set_point
+            data:
+              stop_actions: false
+          - if: "{{ is_state('input_select.sommerhus_varme', 'Tom') }}"
+            then:
+              - action: climate.set_temperature
+                continue_on_error: true
+                target:
+                  entity_id: climate.varmepumpe
+                data:
+                  hvac_mode: heat
+                  temperature: 25
+          - action: notify.mobile_app_mikkels
+            data:
+              message: "Sommerhustest afsluttet. Tjek varmepumpen og normal styring."
+      - conditions: >-
+          {{ is_state('input_select.sommerhus_varme', 'Tom') and coldest >= 15.5
+             and not is_state(pump, 'off') }}
+        sequence:
+          - action: climate.set_hvac_mode
+            target:
+              entity_id: climate.varmepumpe
+            data:
+              hvac_mode: "off"
+      - conditions: >-
+          {{ is_state('input_select.sommerhus_varme', 'Tom') and coldest < 15.5
+             and (coldest < 15 or is_state(pump, 'heat'))
+             and (not is_state(pump, 'heat') or state_attr(pump, 'temperature') != sp) }}
+        sequence:
+          - action: climate.set_temperature
+            target:
+              entity_id: climate.varmepumpe
+            data:
+              hvac_mode: heat
+              temperature: "{{ sp }}"

@@ -1,0 +1,26 @@
+# Append to sommerhus_varme_fjernbetjening conditions. MELCloud echoes lack context.
+remote_condition:
+  condition: template
+  value_template: >-
+    {{ not (is_state('automation.sommerhus_varme_test_af_set_point', 'on')
+            and is_state('input_select.sommerhus_varme', 'Tom')
+            and trigger.to_state.state == 'heat'
+            and trigger.to_state.attributes.get('temperature') == 24) }}
+
+# Prepend to the Tom choose list in sommerhus_varme_styring.
+# The test loads disabled. Recover a leftover test setpoint even in Tom's deadband.
+recover:
+  conditions: >-
+    {{ is_state('automation.sommerhus_varme_test_af_set_point', 'off')
+       and is_state('input_select.sommerhus_varme', 'Tom')
+       and is_state('climate.varmepumpe', 'heat')
+       and state_attr('climate.varmepumpe', 'temperature') == 24
+       and 0 <= as_timestamp(now()) - as_timestamp(
+           state_attr('automation.sommerhus_varme_test_af_set_point', 'last_triggered'), 0) < 43200 }}
+  sequence:
+    - action: climate.set_temperature
+      target:
+        entity_id: climate.varmepumpe
+      data:
+        hvac_mode: heat
+        temperature: 25
