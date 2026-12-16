@@ -68,7 +68,6 @@ LOOKBACK_DAYS = 14
 MAX_DROP = 1.0
 LEAD_S = 600
 TICKS = 2
-TELL_AFTER_DAYS = 7
 CONFIRM_S = 120
 DAY_S = 86400
 
@@ -137,7 +136,7 @@ class Box:
         done = subprocess.run(SSH + [command], input=stdin, stdout=stdout, stderr=subprocess.PIPE, timeout=timeout)
         if done.returncode:
             raise RuntimeError(f"ssh {command[:60]!r} failed with {done.returncode}: "
-                               f"{done.stderr.decode(errors='replace').strip()[-300:]}")
+                               f"{(done.stderr.decode(errors='replace').strip().splitlines() or [''])[-1][-200:]}")
         return done.stdout
 
     def read(self, path):
@@ -493,8 +492,7 @@ def retrain(box, live, now):
     if not new:
         fresh = trainer.ts(live["trained_at"])
         valid_to = dt.datetime.fromtimestamp(fresh + config.get("max_model_age_days", 14) * DAY_S, dt.timezone.utc)
-        return (None, f"no robot window since the model of {short(live['trained_at'])}, valid to {valid_to:%d.%m}",
-                now - fresh >= TELL_AFTER_DAYS * DAY_S)
+        return (None, f"no robot window since the model of {short(live['trained_at'])}, valid to {valid_to:%d.%m}", True)
     windows += new
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
@@ -550,7 +548,7 @@ def main(argv=None):
                     message = f"the model of {new} replaces the one of {old}"
                 tell, status = not loaded_ok, int(not loaded_ok)
     except Exception as error:
-        message, tell, status = f"could not run: {error!r}", True, 1
+        message, tell, status = f"could not run: {error}", True, 1
     print(message)
     if tell:
         if args.dry_run:

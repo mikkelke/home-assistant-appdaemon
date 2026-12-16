@@ -334,7 +334,7 @@ class WhatARunPulls(TheWorld):
         self.box.run = lambda command, *a, **k: commands.append(command) or run(command, *a, **k)
         young = R.retrain(self.box, self.LIVE, trainer.ts("2026-11-26T03:30:00Z"))
         old = R.retrain(self.box, self.LIVE, trainer.ts("2026-12-02T03:30:00Z"))
-        self.assertEqual(young, (None, "no robot window since the model of 24.11, valid to 08.12", False))
+        self.assertEqual(young, (None, "no robot window since the model of 24.11, valid to 08.12", True))
         self.assertTrue(old[2])
         self.assertEqual(len(commands), 4)
         self.assertTrue(all("ble_locator.yaml" in c or "positions.jsonl" in c for c in commands), commands)
@@ -683,17 +683,10 @@ class OneRun(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(calls, [("notify", f"Weekly retrain: {kept}")])
 
-    def test_a_quiet_week_changes_nothing_and_sends_nothing(self):
-        quiet = "no robot window since the model of 27.11, valid to 11.12"
-        status, calls, out = self.run_main([], (None, quiet, False))
-        self.assertEqual((status, calls), (0, []))
-        self.assertEqual(out, quiet)
-
     def test_a_run_that_cannot_finish_leaves_the_file_tells_mikkel_and_fails(self):
         status, calls, _ = self.run_main([], ValueError("no room has enough settled samples"))
         self.assertEqual(status, 1)
-        self.assertEqual(calls, [("notify", "Weekly retrain: could not run: "
-                                            "ValueError('no room has enough settled samples')")])
+        self.assertEqual(calls, [("notify", "Weekly retrain: could not run: no room has enough settled samples")])
 
     def test_a_model_the_app_never_logs_loaded_is_told_and_fails(self):
         status, calls, _ = self.run_main([], (self.CANDIDATE, "", False), loaded=False)
