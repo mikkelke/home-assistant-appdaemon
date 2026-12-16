@@ -10,8 +10,9 @@ Ground truth, as `kind`: night (own room, 01-06 by radar share, or Mikkel on the
 bathdisp (Mikkel at the bathroom display), solo (alone in the flat, one radar zone on); the robot's settled room
 for the beacon.
 Gate: a person subject may drop at most MAX_DROP percentage points vs the live model, and the held-out robot rounds
-(each day with new windows left out of the fit in turn) must beat or match it. A pass writes the candidate and waits for AppDaemon to
-log 'model of <date> loaded'; a fail or a run that cannot finish leaves the live file and sends Mikkel a line.
+(each day with new windows left out of the fit in turn) must beat or match it. A pass writes the candidate and
+waits for AppDaemon to log 'model of <date> loaded'; a fail or a run that cannot finish leaves the live file and
+sends Mikkel a line.
 """
 
 import argparse
