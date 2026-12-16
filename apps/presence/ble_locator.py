@@ -28,7 +28,7 @@ of bermuda_area) is one of the model's rooms or one of unreachable_areas (rooms 
 which Bermuda still names when their scanner is the nearest) and at least min_scanners readings are
 fresh. In every
 other case the answer is Bermuda's area as it is, source "bermuda": no model file, one that cannot be
-read or was trained (or last checked_at, see scripts/ble_locator_retrain.py) more than max_model_age_days ago (each warned about once until the model is
+read or was trained more than max_model_age_days ago (each warned about once until the model is
 usable), an area the model has no room for (Landing, unknown, not_home, any other), too few readings.
 
 FILTER. Per device a belief over the model's rooms starts uniform. Each model answer updates it once:
@@ -139,8 +139,6 @@ class Model:
         stamp = str(doc["trained_at"])
         self.trained_at = datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp()
         self.date = stamp[:10]
-        checked = str(doc.get("checked_at") or stamp)
-        self.fresh_at = max(self.trained_at, datetime.fromisoformat(checked.replace("Z", "+00:00")).timestamp())
 
     def to_db(self, metres):
         return max(self.c["ref_power_db"] - self.c["db_per_decade"] * math.log10(metres), self.c["floor_db"])
@@ -524,7 +522,7 @@ class BleLocator(hass.Hass):
     def _check_model(self, epoch):
         """Sets the model the tick answers with: the loaded one unless it is too old."""
         model = self._model
-        if model is not None and epoch - model.fresh_at > self.max_model_age_days * DAY_S:
+        if model is not None and epoch - model.trained_at > self.max_model_age_days * DAY_S:
             self._problem("model", f"the model of {model.date} is older than {self.max_model_age_days:g} days, "
                                    "answering with Bermuda's area until it is retrained")
             model = None

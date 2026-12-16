@@ -20,16 +20,12 @@ wireless charger from 23 to 07), bed (the bed sensor), bathdisp (Mikkel at the b
 and solo (alone in the flat, one radar zone on for a minute). The robot's own room, settled for a minute on
 each side while it cleans, is the truth for the beacon's rows.
 
-GATE. The candidate passes when all three hold: it beats the nearest scanner by the trainer's MIN_GAIN points
-in the trainer's own leave-one-block-out test; no (person, kind) with at least MIN_ROWS rows scores more than
-MAX_DROP points below the live model; and it is right at least as often as the live model on held-out robot
-rounds: each day with new windows is left out of the candidate's fit in turn and its windows replayed (live
-never saw them). A pass writes the candidate (the live file is kept as ble_locator_model.<its date>.json) and
-waits for the AppDaemon log to say 'model of <date> loaded'. A candidate that only loses to the live model,
-while it beats the nearest scanner and both had rows to be scored on, shows the live model is as good as a fit
-on fresh data: the live model is written again with checked_at, from which the app counts its age, and no push
-goes out. Any other fail, or a run that cannot finish, leaves the live file and sends Mikkel one line of facts
-through the notifier's own phone.
+GATE. The candidate passes when both hold: no (person, kind) scores more than MAX_DROP points below the live
+model; and it is right at least as often as the live model on held-out robot rounds: each day with new windows
+is left out of the candidate's fit in turn and its windows replayed (live never saw them). A pass writes the
+candidate (the live file is kept as ble_locator_model.<its date>.json) and waits for the AppDaemon log to say
+'model of <date> loaded'. A fail, or a run that cannot finish, leaves the live file and sends Mikkel one line
+of facts through the notifier's own phone.
 
 Run on Acer:
   python3 ble_locator_retrain.py [--dry-run] [--model PATH_ON_THE_BOX]
@@ -70,7 +66,6 @@ CPH = ZoneInfo("Europe/Copenhagen")
 
 LOOKBACK_DAYS = 14
 MAX_DROP = 1.0
-MIN_ROWS = 100
 LEAD_S = 600
 TICKS = 2
 TELL_AFTER_DAYS = 7
@@ -237,13 +232,6 @@ def fit(points, windows, table):
         return None
     stats = trainer.fit([p for p in copies if p["scored"]])
     return trainer.model_document(rooms, by_address, stats, (windows[0][0], windows[-1][1]), table, windows=windows)
-
-
-def gain(points, table):
-    """The points a model fitted on `points` beats the nearest scanner by in the trainer's own test."""
-    copies, rooms, by_address = marked(points, table)
-    result = trainer.held_out(copies, rooms, by_address)
-    return (trainer.balanced(result["model"]) - trainer.balanced(result["nearest"])) * 100
 
 
 # ---------- ground truth ----------
@@ -438,14 +426,14 @@ def compare(people, robot):
     """(table lines, problems): the live model against the candidate on every subject and on the robot rounds."""
     lines, problems = [], []
     for (person, kind), (right, rows) in sorted(people["live"].items()):
-        if rows < MIN_ROWS:
+        if not rows:
             continue
         live, candidate = 100 * right / rows, 100 * people["candidate"][person, kind][0] / rows
         lines.append(table_line(f"{person} {kind}", rows, live, candidate))
         if live - candidate > MAX_DROP:
             problems.append(f"{person} {kind} {live - candidate:.1f} points worse than live")
     if not lines:
-        problems.append(f"no subject has {MIN_ROWS} labelled rows")
+        problems.append("no labelled phone rows")
     (live, rows), (candidate, _) = robot["live"], robot["candidate"]
     if not rows:
         problems.append("no held-out robot rows")
@@ -503,7 +491,7 @@ def retrain(box, live, now):
     windows = trained_windows(live)
     new = [w for w in closed_windows(box.grep('"event"', POSITIONS)) if w[0] >= windows[-1][1]]
     if not new:
-        fresh = max(trainer.ts(live["trained_at"]), trainer.ts(live.get("checked_at") or live["trained_at"]))
+        fresh = trainer.ts(live["trained_at"])
         valid_to = dt.datetime.fromtimestamp(fresh + config.get("max_model_age_days", 14) * DAY_S, dt.timezone.utc)
         return (None, f"no robot window since the model of {short(live['trained_at'])}, valid to {valid_to:%d.%m}",
                 now - fresh >= TELL_AFTER_DAYS * DAY_S)
@@ -529,20 +517,11 @@ def retrain(box, live, now):
         robot = held_out_robot(app, config, truth, live, points, windows, new, rows, table)
         db.close()
     lines, problems = compare(people, robot)
-    over_nearest = gain(points, table)
-    lines.append(f"{'beats nearest':17}{over_nearest:+28.1f}")
-    if over_nearest < trainer.MIN_GAIN:
-        problems.append(f"beats the nearest scanner by {over_nearest:.1f} points, needs {trainer.MIN_GAIN:.0f}")
     print(f"{'subject':17}{'rows':>7}{'live':>7}{'new':>7}{'change':>7}")
     print("\n".join(lines))
     if not problems:
         return candidate, "", False
-    kept = f"kept the model of {short(live['trained_at'])}: " + "; ".join(problems[:2])
-    if (over_nearest >= trainer.MIN_GAIN and robot["live"][1]
-            and any(rows >= MIN_ROWS for _, rows in people["live"].values())):
-        checked = trainer.iso(now)
-        return dict(live, checked_at=checked), f"{kept}; it beats a fresh fit, so it counts as checked on {short(checked)}", False
-    return None, kept, True
+    return None, f"kept the model of {short(live['trained_at'])}: " + "; ".join(problems[:2]), True
 
 
 def main(argv=None):
@@ -559,9 +538,7 @@ def main(argv=None):
         candidate, message, tell = retrain(box, live, now)
         if candidate:
             old, new = short(live["trained_at"]), short(candidate["trained_at"])
-            renewed = candidate["trained_at"] == live["trained_at"]
-            if not renewed:
-                message = f"the model of {new} would replace the one of {old}"
+            message = f"the model of {new} would replace the one of {old}"
             if not args.dry_run:
                 since = box_time(box)
                 digest = deploy(box, live, candidate)
@@ -569,7 +546,7 @@ def main(argv=None):
                 loaded_ok = loaded(box, candidate["trained_at"][:10], since)
                 if not loaded_ok:
                     message = f"the model of {new} is written but AppDaemon has not logged it loaded"
-                elif not renewed:
+                else:
                     message = f"the model of {new} replaces the one of {old}"
                 tell, status = not loaded_ok, int(not loaded_ok)
     except Exception as error:

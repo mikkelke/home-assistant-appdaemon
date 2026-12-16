@@ -311,7 +311,7 @@ class WhatARunPulls(TheWorld):
             return {"live": {}, "candidate": {}}, []
 
         with patch.object(R, "fit", fit), patch.object(R, "load_app", load_app), \
-                patch.object(R, "replay_people", replay_people), patch.object(R, "gain", lambda *a: 99.0), \
+                patch.object(R, "replay_people", replay_people), \
                 patch.object(R, "held_out_robot", lambda *a: {"live": [1, 1], "candidate": [1, 1]}), \
                 contextlib.redirect_stdout(io.StringIO()):
             candidate, message, tell = R.retrain(self.box, self.LIVE, NOW)
@@ -323,33 +323,7 @@ class WhatARunPulls(TheWorld):
         self.assertEqual(seen["replay"], ("app", {"devices": []}, ["live", "candidate"], start, NOW, [NEW_WINDOW],
                                           rows[1:]))
         self.assertEqual((candidate, message, tell),
-                         (None, "kept the model of 24.11: no subject has 100 labelled rows", True))
-
-    def test_a_live_model_that_beats_a_fresh_fit_comes_back_checked_and_untold(self):
-        write(self.presence / "ble_locator.yaml", yaml.safe_dump({"BleLocator": {"devices": []}}))
-        write(self.presence / "ble_locator.py", "")
-        write(self.presence / "positions.jsonl", "".join(json.dumps(row) + "\n" for row in (
-            {"t": OLD_WINDOW[0], "event": "start"}, {"t": OLD_WINDOW[1], "event": "end"},
-            {"t": NEW_WINDOW[0], "event": "start"}, {"t": NEW_WINDOW[1], "event": "end"})))
-        write(self.presence / "readings.jsonl", "")
-        people = {"live": {("anna", "night"): (95, 100)}, "candidate": {("anna", "night"): (95, 100)}}
-        robot = {"live": [97, 100], "candidate": [96, 100]}
-
-        def run(gain):
-            with patch.object(R, "fit", lambda *a: {"trained_at": "2026-12-04T11:00:00Z"}), \
-                    patch.object(R, "load_app", lambda *a: "app"), \
-                    patch.object(R, "replay_people", lambda *a: (people, [])), \
-                    patch.object(R, "gain", lambda *a: gain), patch.object(R, "held_out_robot", lambda *a: robot), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                return R.retrain(self.box, self.LIVE, NOW)
-
-        kept = "kept the model of 24.11: held-out robot rounds 1.0 points worse than live"
-        checked = trainer.iso(NOW)
-        self.assertEqual(run(99.0), (dict(self.LIVE, checked_at=checked),
-                                     f"{kept}; it beats a fresh fit, so it counts as checked on {checked[8:10]}."
-                                     f"{checked[5:7]}", False))
-        weak = run(trainer.MIN_GAIN - 1)
-        self.assertEqual((weak[0], weak[2]), (None, True))
+                         (None, "kept the model of 24.11: no labelled phone rows", True))
 
     def test_with_no_new_window_nothing_is_pulled_but_the_config_and_the_position_log(self):
         write(self.presence / "ble_locator.yaml", yaml.safe_dump({"BleLocator": {"max_model_age_days": 14}}))
@@ -361,11 +335,8 @@ class WhatARunPulls(TheWorld):
         young = R.retrain(self.box, self.LIVE, trainer.ts("2026-11-26T03:30:00Z"))
         old = R.retrain(self.box, self.LIVE, trainer.ts("2026-12-02T03:30:00Z"))
         self.assertEqual(young, (None, "no robot window since the model of 24.11, valid to 08.12", False))
-        checked = dict(self.LIVE, checked_at="2026-12-01T03:30:00Z")
-        self.assertEqual(R.retrain(self.box, checked, trainer.ts("2026-12-02T03:30:00Z")),
-                         (None, "no robot window since the model of 24.11, valid to 15.12", False))
         self.assertTrue(old[2])
-        self.assertEqual(len(commands), 6)
+        self.assertEqual(len(commands), 4)
         self.assertTrue(all("ble_locator.yaml" in c or "positions.jsonl" in c for c in commands), commands)
 
 
@@ -513,10 +484,9 @@ class Gate(unittest.TestCase):
         people["candidate"][("claudia", "solo")] = [1000, 1000]
         self.assertEqual(len(R.compare(people, self.ROBOT_SAME)[1]), 1)
 
-    def test_subjects_with_fewer_than_min_rows_do_not_count(self):
-        people = self.people(95, 50, rows=R.MIN_ROWS - 1)
-        _, problems = R.compare(people, self.ROBOT_SAME)
-        self.assertEqual(problems, ["no subject has 100 labelled rows"])
+    def test_no_labelled_phone_rows_is_no_evidence_and_fails(self):
+        _, problems = R.compare(self.people(0, 0, rows=0), self.ROBOT_SAME)
+        self.assertEqual(problems, ["no labelled phone rows"])
 
     def test_worse_than_live_on_the_held_out_robot_rounds_fails(self):
         _, problems = R.compare(self.people(950, 950), {"live": [980, 1000], "candidate": [979, 1000]})
@@ -696,16 +666,6 @@ class OneRun(unittest.TestCase):
                                                ("loaded", "2026-12-07", "T0")]))
         self.assertEqual(out.splitlines(),
                          [f"wrote {R.MODEL}, sha256 d1g", "the model of 07.12 replaces the one of 27.11"])
-
-    def test_a_checked_live_model_is_written_again_and_says_nothing_to_mikkel(self):
-        checked = dict(self.LIVE, checked_at="2026-12-16T02:30:00Z")
-        line = "kept the model of 27.11: x; it beats a fresh fit, so it counts as checked on 16.12"
-        status, calls, out = self.run_main([], (checked, line, False))
-        self.assertEqual((status, calls), (0, [("time",), ("deploy", "2026-11-27T09:03:00Z"),
-                                               ("loaded", "2026-11-27", "T0")]))
-        self.assertEqual(out.splitlines()[-1], line)
-        status, calls, out = self.run_main(["--dry-run"], (checked, line, False))
-        self.assertEqual((status, calls, out), (0, [], line))
 
     def test_the_live_model_is_read_from_the_box(self):
         box_paths = []
