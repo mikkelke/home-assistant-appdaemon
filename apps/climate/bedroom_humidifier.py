@@ -13,11 +13,11 @@ BEFORE BED. The evening's window runs from `preload_from` to `preload_until` (ho
 midnight when `preload_until` is the earlier clock time) and ends as soon as sleep mode turns on.
 While sleep mode is off inside it, `person` is home and `window` is closed, the app runs the same
 `on_below`/`off_at` rule as at night, on the same humidity. The mode is `preload_mode` while
-`occupancy` reads off and `preload_occupied_mode` (default `run_mode`) while it reads on or cannot
-be read, so the humidifier is quieter when someone is in the room. Leaving home or an open window
-stops it; once back or closed the app decides afresh. Inside the window the app owns the humidifier
-as it does at night: another mode is set back to the wanted one and a run by hand is not manual
-use. When sleep mode turns on the night rule takes over without turning the humidifier off. If sleep mode has not turned on by
+`occupancy` reads off and `run_mode` while it reads on or cannot be read, so the humidifier is quiet
+when someone is in the room. Leaving home or an open window stops it; once back or closed the app
+decides afresh. Inside the window the app owns the humidifier as it does at night: another mode is
+set back to the wanted one and a run by hand is not manual use. When sleep mode turns on the night
+rule takes over without turning the humidifier off. If sleep mode has not turned on by
 `preload_until`, the evening ends like a night (the wick is dried, see MORNING) and nothing starts
 before the next `preload_from`. The window opens once per evening: after sleep mode has been on in
 it, turning off again starts nothing before bed. A drying that is under way is not interrupted; the
@@ -209,8 +209,7 @@ class BedroomHumidifier(hass.Hass):
         self.notify_target = a.get("notify_target", "mikkel")
         self.run_mode = a.get("run_mode", "sleep")
         self.drying_mode = a.get("drying_mode", "drying_filter")
-        self.preload_mode = a.get("preload_mode", "medium")
-        self.preload_occupied_mode = a.get("preload_occupied_mode", self.run_mode)
+        self.preload_mode = a.get("preload_mode", "high")
         self.occupancy_entity = a.get("occupancy", "binary_sensor.bedroom_active")
         before_bed = a.get("preload_from", "21:00")
         self.preload_from = _clock_time("preload_from", before_bed) if before_bed else None
@@ -292,7 +291,7 @@ class BedroomHumidifier(hass.Hass):
         else:
             before = (
                 f"before bed {self.preload_from:%H:%M} to {self.preload_until:%H:%M} in {self.preload_mode} "
-                f"while {self.occupancy_entity} is off, else {self.preload_occupied_mode}"
+                f"while {self.occupancy_entity} is off"
             )
         self.log(
             f"BedroomHumidifier {self.health_entity} initialized: {self.humidifier}, "
@@ -534,10 +533,7 @@ class BedroomHumidifier(hass.Hass):
             self._reason = "Bedroom humidity unreadable, leaving the humidifier as it is"
             return None
         occupied = self.get_state(self.occupancy_entity) != "off"
-        if not before_bed:
-            self._want_mode = self.run_mode
-        else:
-            self._want_mode = self.preload_occupied_mode if occupied else self.preload_mode
+        self._want_mode = self.preload_mode if before_bed and not occupied else self.run_mode
         running = kind == "humidify"
         if humidity < self.on_below:
             want_run = True

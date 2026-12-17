@@ -66,8 +66,7 @@ def at(hour, minute=0, day=24):
 TURN_ON = ("humidifier/turn_on", {})
 TURN_OFF = ("humidifier/turn_off", {})
 SLEEP_MODE = ("humidifier/set_mode", {"mode": "sleep"})
-MEDIUM_MODE = ("humidifier/set_mode", {"mode": "medium"})
-LOW_MODE = ("humidifier/set_mode", {"mode": "low"})
+HIGH_MODE = ("humidifier/set_mode", {"mode": "high"})
 DRYING_MODE = ("humidifier/set_mode", {"mode": "drying_filter"})
 
 
@@ -1694,7 +1693,7 @@ class HumiditySources(Base):
 
 class BeforeBed(Base):
     """The evening's window, 21:00 to 02:00 as the yaml has it: the night's rule on the same humidity
-    while sleep mode is still off, in medium while the room is empty."""
+    while sleep mode is still off, in high while the room is empty."""
 
     def evening(self, clock=at(21, 0), **states):
         return self.world(now=clock, args={"preload_from": "21:00"}, **states)
@@ -1705,8 +1704,8 @@ class BeforeBed(Base):
         self.assertEqual(w.calls, [])
         self.assertEqual(w.sensor()[0], "off")
         w.tick(1)
-        self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE])
-        self.assertEqual(w.device, {"state": "on", "mode": "medium"})
+        self.assertEqual(w.calls, [TURN_ON, HIGH_MODE])
+        self.assertEqual(w.device, {"state": "on", "mode": "high"})
         w.tick_for(3 * H)
         self.assertEqual(len(w.calls), 2, "it runs on, nothing more is sent")
 
@@ -1733,18 +1732,18 @@ class BeforeBed(Base):
 
     def test_a_deploy_inside_the_window_starts_at_once(self):
         w = self.evening(at(22, 15))
-        self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE])
+        self.assertEqual(w.calls, [TURN_ON, HIGH_MODE])
         self.assertEqual(w.sensor()[0], "humidifying")
 
     def test_after_midnight_it_is_still_the_evening_that_began_at_21_00(self):
         w = self.evening(at(0, 30, 25))
-        self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE])
+        self.assertEqual(w.calls, [TURN_ON, HIGH_MODE])
 
     def test_the_same_thresholds_as_the_night_decide_start_and_stop(self):
         w = self.evening(at(21, 30), **{PRIMARY: "40.0"})
         self.assertEqual(w.calls, [], "no start at 40 %")
         w.humidity(39.9)
-        self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE])
+        self.assertEqual(w.calls, [TURN_ON, HIGH_MODE])
         w.humidity(41.9)
         self.assertEqual(w.calls[2:], [], "keeps running in the band")
         w.humidity(42.0)
@@ -1752,33 +1751,33 @@ class BeforeBed(Base):
         w.humidity(41.0)
         self.assertEqual(w.calls[3:], [], "stays off in the band")
         w.humidity(39.0)
-        self.assertEqual(w.calls[3:], [TURN_ON, MEDIUM_MODE])
+        self.assertEqual(w.calls[3:], [TURN_ON, HIGH_MODE])
 
-    def test_medium_while_the_room_is_empty_and_low_while_someone_is_in_it(self):
+    def test_high_while_the_room_is_empty_and_sleep_while_someone_is_in_it(self):
         empty = self.evening(at(22, 0), **{OCCUPANCY: "off"})
-        self.assertEqual(empty.calls, [TURN_ON, MEDIUM_MODE])
+        self.assertEqual(empty.calls, [TURN_ON, HIGH_MODE])
         occupied = self.evening(at(22, 0), **{OCCUPANCY: "on"})
-        self.assertEqual(occupied.calls, [TURN_ON, LOW_MODE])
-        self.assertEqual(occupied.device, {"state": "on", "mode": "low"})
+        self.assertEqual(occupied.calls, [TURN_ON, SLEEP_MODE])
+        self.assertEqual(occupied.device, {"state": "on", "mode": "sleep"})
 
     def test_an_unreadable_occupancy_counts_as_someone_in_the_room(self):
         for value in ("unavailable", "unknown"):
             with self.subTest(value=value):
                 w = self.evening(at(22, 0), **{OCCUPANCY: value})
-                self.assertEqual(w.calls, [TURN_ON, LOW_MODE])
+                self.assertEqual(w.calls, [TURN_ON, SLEEP_MODE])
         w = self.evening(at(20, 0))
         del w.states[OCCUPANCY]
         w.tick(2 * H)
-        self.assertEqual(w.calls, [TURN_ON, LOW_MODE])
+        self.assertEqual(w.calls, [TURN_ON, SLEEP_MODE])
 
     def test_the_mode_follows_the_room_while_it_runs_and_never_turns_it_off(self):
         w = self.evening(at(22, 0))
         w.occupied(True)
-        self.assertEqual(w.calls[2:], [LOW_MODE])
+        self.assertEqual(w.calls[2:], [SLEEP_MODE])
         w.occupied(False)
-        self.assertEqual(w.calls[3:], [MEDIUM_MODE])
+        self.assertEqual(w.calls[3:], [HIGH_MODE])
         self.assertNotIn(TURN_OFF, w.calls)
-        self.assertEqual(w.device, {"state": "on", "mode": "medium"})
+        self.assertEqual(w.device, {"state": "on", "mode": "high"})
 
     def test_the_room_changes_nothing_while_the_humidifier_is_off(self):
         w = self.evening(at(22, 0), **{PRIMARY: "45.0"})
@@ -1792,7 +1791,7 @@ class BeforeBed(Base):
         self.assertEqual(w.calls, [])
         self.assertEqual(w.sensor()[1]["reason"], "Not home")
         w.person("home")
-        self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE])
+        self.assertEqual(w.calls, [TURN_ON, HIGH_MODE])
         w.tick(20 * MIN)
         w.person("not_home")
         self.assertEqual(w.calls[2:], [TURN_OFF])
@@ -1800,7 +1799,7 @@ class BeforeBed(Base):
         (record,) = w.run_log()
         self.assertEqual((record["phase"], record["minutes"], record["stop_reason"]), ("preload", 20.0, "Not home"))
         w.person("home")
-        self.assertEqual(w.calls[3:], [TURN_ON, MEDIUM_MODE])
+        self.assertEqual(w.calls[3:], [TURN_ON, HIGH_MODE])
 
     def test_another_zone_is_not_home_either(self):
         w = self.evening(at(22, 0))
@@ -1821,7 +1820,7 @@ class BeforeBed(Base):
         self.assertEqual(w.calls[2:], [TURN_OFF])
         self.assertEqual(w.sensor()[1]["reason"], "Window open")
         w.window(False)
-        self.assertEqual(w.calls[3:], [TURN_ON, MEDIUM_MODE])
+        self.assertEqual(w.calls[3:], [TURN_ON, HIGH_MODE])
         w.window(True)
         w.humidity(41)
         w.window(False)
@@ -1838,7 +1837,7 @@ class BeforeBed(Base):
                 w = self.evening(at(22, 0), **{PRIMARY: "38.0"})
                 w.event(entity, "unavailable")
                 w.tick_for(30 * MIN)
-                self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE])
+                self.assertEqual(w.calls, [TURN_ON, HIGH_MODE])
                 self.assertEqual(w.device["state"], "on")
         w = self.evening(at(22, 0), **{PRIMARY: "unavailable"})
         self.assertEqual(w.calls, [])
@@ -1857,11 +1856,11 @@ class BeforeBed(Base):
 
     def test_a_humidifier_on_by_hand_is_manual_before_the_window_and_the_apps_inside_it(self):
         w = self.evening(at(20, 0))
-        w.by_hand("on", "high")
+        w.by_hand("on", "low")
         self.assertEqual(w.sensor()[0], "manual")
         self.assertEqual(w.calls, [])
         w.tick(H)
-        self.assertEqual(w.calls, [MEDIUM_MODE])
+        self.assertEqual(w.calls, [HIGH_MODE])
         self.assertEqual(w.sensor()[0], "humidifying")
         w.humidity(45)
         self.assertEqual(w.calls[1:], [TURN_OFF])
@@ -1877,7 +1876,7 @@ class BeforeBed(Base):
         w = self.evening(at(22, 0), **{PRIMARY: "38.0"})
         w.tick(30 * MIN)
         w.sleep(True)
-        self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE, SLEEP_MODE])
+        self.assertEqual(w.calls, [TURN_ON, HIGH_MODE, SLEEP_MODE])
         self.assertEqual(w.device, {"state": "on", "mode": "sleep"})
         state, attrs = w.sensor()
         self.assertEqual((state, attrs["phase"]), ("humidifying", "night"))
@@ -1891,15 +1890,8 @@ class BeforeBed(Base):
         self.assertEqual([r["phase"] for r in w.run_log()], ["preload", "night"])
         self.assertEqual(w.run_log()[1]["minutes"], 60.0)
 
-    def test_the_hand_over_switches_the_occupied_mode_to_the_night_mode(self):
+    def test_the_hand_over_sends_nothing_when_it_already_runs_in_sleep_mode(self):
         w = self.evening(at(22, 0), **{OCCUPANCY: "on"})
-        w.sleep(True)
-        self.assertEqual(w.calls, [TURN_ON, LOW_MODE, SLEEP_MODE])
-
-    def test_the_hand_over_sends_nothing_when_it_already_runs_in_the_night_mode(self):
-        w = self.world(
-            now=at(22, 0), args={"preload_from": "21:00", "preload_occupied_mode": "sleep"}, **{OCCUPANCY: "on"},
-        )
         w.sleep(True)
         self.assertEqual(w.calls, [TURN_ON, SLEEP_MODE])
 
@@ -1914,7 +1906,7 @@ class BeforeBed(Base):
     def test_the_sensor_says_before_bed_or_night_and_carries_the_phase(self):
         w = self.evening(at(22, 0), **{PRIMARY: "38.0"})
         state, attrs = w.sensor()
-        self.assertEqual((state, attrs["phase"], attrs["mode"]), ("humidifying", "preload", "medium"))
+        self.assertEqual((state, attrs["phase"], attrs["mode"]), ("humidifying", "preload", "high"))
         self.assertIn("before bed", attrs["reason"])
         self.assertNotIn("night", attrs["reason"])
         self.assertIn("Humidity 38 % is below 40 %", attrs["reason"])
@@ -1938,7 +1930,7 @@ class BeforeBed(Base):
         w = self.evening(at(21, 0), **{PRIMARY: "38.0"})
         w.tick(H)
         w.humidity(43)
-        self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE, TURN_OFF])
+        self.assertEqual(w.calls, [TURN_ON, HIGH_MODE, TURN_OFF])
         w.sleep(True)
         self.assertEqual(len(w.calls), 3, "the night starts nothing in a humid room")
         w.tick(7 * H)
@@ -1981,7 +1973,7 @@ class BeforeBed(Base):
     def test_without_sleep_mode_the_window_ends_at_02_00_with_the_drying_and_nothing_more(self):
         w = self.evening(at(21, 30))
         w.tick_for(4 * H + 25 * MIN)
-        self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE], "01:55, still running before bed")
+        self.assertEqual(w.calls, [TURN_ON, HIGH_MODE], "01:55, still running before bed")
         w.tick(5 * MIN)
         self.assertEqual(w.calls[2:], [DRYING_MODE], "02:00")
         self.assertEqual(w.device, {"state": "on", "mode": "drying_filter"})
@@ -1998,7 +1990,7 @@ class BeforeBed(Base):
         w.tick_for(17 * H - 5 * MIN)
         self.assertEqual(w.calls[3:], [TURN_OFF], "35 % all day and night, but the window is over")
         w.tick(5 * MIN)
-        self.assertEqual(w.calls[4:], [TURN_ON, MEDIUM_MODE], "the next 21:00 opens the next evening")
+        self.assertEqual(w.calls[4:], [TURN_ON, HIGH_MODE], "the next 21:00 opens the next evening")
 
     def test_the_window_ending_in_a_humid_room_dries_nothing_that_was_never_wet(self):
         w = self.evening(at(21, 0), **{PRIMARY: "45.0"})
@@ -2010,7 +2002,7 @@ class BeforeBed(Base):
         w = self.evening(at(21, 30))
         w.tick(H)
         w.start()
-        self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE])
+        self.assertEqual(w.calls, [TURN_ON, HIGH_MODE])
         self.assertEqual(w.sensor()[1]["phase"], "preload")
         w.humidity(42)
         (record,) = w.run_log()
@@ -2053,7 +2045,7 @@ class BeforeBed(Base):
         self.assertEqual(w.calls, [TURN_ON, SLEEP_MODE, DRYING_MODE], "21:25, the window is open but the drying goes on")
         self.assertEqual(w.sensor()[0], "drying")
         w.tick(5 * MIN)
-        self.assertEqual(w.calls[3:], [TURN_OFF, TURN_ON, MEDIUM_MODE])
+        self.assertEqual(w.calls[3:], [TURN_OFF, TURN_ON, HIGH_MODE])
         self.assertEqual(w.sensor()[1]["phase"], "preload")
 
     def test_a_run_saved_by_an_older_version_without_a_phase_is_a_night_run(self):
@@ -2072,7 +2064,7 @@ class BeforeBed(Base):
         del saved["preload_evening"], saved["preload_open"]
         w.state_file.write_text(json.dumps(saved))
         w.start()
-        self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE])
+        self.assertEqual(w.calls, [TURN_ON, HIGH_MODE])
         self.assertTrue(w.saved()["preload_open"])
 
 
@@ -2104,22 +2096,20 @@ class Configuration(unittest.TestCase):
     def test_the_yaml_names_the_before_bed_options(self):
         self.assertEqual(
             (YAML_ARGS["preload_from"], YAML_ARGS["preload_until"], YAML_ARGS["preload_mode"]),
-            ("22:00", "02:00", "medium"),
+            ("21:00", "02:00", "high"),
         )
-        self.assertEqual(YAML_ARGS["preload_occupied_mode"], "low")
         self.assertEqual(YAML_ARGS["occupancy"], OCCUPANCY)
 
     def test_the_before_bed_options_default_to_the_values_in_the_yaml(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
         w = World(tmp)
-        for key in ("preload_from", "preload_until", "preload_mode", "preload_occupied_mode", "occupancy"):
+        for key in ("preload_from", "preload_until", "preload_mode", "occupancy"):
             del w.args[key]
         w.start()
         app = w.app
         self.assertEqual((app.preload_from.strftime("%H:%M"), app.preload_until.strftime("%H:%M")), ("21:00", "02:00"))
-        self.assertEqual((app.preload_mode, app.occupancy_entity), ("medium", OCCUPANCY))
-        self.assertEqual(app.preload_occupied_mode, app.run_mode)
+        self.assertEqual((app.preload_mode, app.occupancy_entity), ("high", OCCUPANCY))
 
     def test_the_before_bed_times_must_be_hh_mm_and_differ(self):
         tmp = tempfile.mkdtemp()
@@ -2151,9 +2141,9 @@ class Configuration(unittest.TestCase):
         w.tick_for(25 * MIN)
         self.assertEqual(w.calls, [])
         w.tick(5 * MIN)
-        self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE])
+        self.assertEqual(w.calls, [TURN_ON, HIGH_MODE])
         w.tick_for(2 * H + 55 * MIN)
-        self.assertEqual(w.calls, [TURN_ON, MEDIUM_MODE])
+        self.assertEqual(w.calls, [TURN_ON, HIGH_MODE])
         w.tick(5 * MIN)
         self.assertEqual(w.calls[2:], [DRYING_MODE])
         w.tick_for(3 * H)
@@ -2164,7 +2154,7 @@ class Configuration(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, True)
         w = World(tmp, now=at(12, 0), args={"preload_from": "21:00"})
         (line,) = w.lines("INFO", "initialized")
-        self.assertIn(f"before bed 21:00 to 02:00 in medium while {OCCUPANCY} is off", line)
+        self.assertIn(f"before bed 21:00 to 02:00 in high while {OCCUPANCY} is off", line)
 
     def test_every_arg_the_app_requires_is_in_the_yaml(self):
         source = (Path(bh.__file__)).read_text()
