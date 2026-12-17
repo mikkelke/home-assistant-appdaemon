@@ -5,8 +5,10 @@ landing outside the flat, powered only while the stairwell lights are on, makes 
 resident's phone in the landing's area. One resident per instance. Without `unlock_switch`, or while
 it is not on, the app only measures: it calls no service and creates no entity.
 
-ARMED. `tracker` (the router's wifi tracker) is not home and has been so for away_min (its
-last_changed), `lock` reads locked and `door` reads off. Any state but home counts as away.
+ARMED. `tracker` (the router's wifi tracker) is not home and has been so for away_min, `lock` reads
+locked and `door` reads off. Any state but home counts as away. The absence starts at the last change
+from home the app saw, so a blip through unavailable or an HA restart, which both move last_changed,
+does not restart it; when the app has seen no such change since it started, last_changed is used.
 
 WINDOW. Opens on a sighting while armed and no window is open: `landing_area_sensor`, Bermuda's area
 sensor for the phone beacon, changing to landing_area. That moment is the would-be unlock. The area
@@ -170,12 +172,13 @@ class ArrivalUnlock(hass.Hass):
         now = self._now()
         with self._lock:
             self._landing_seen = now
-            if self._win is not None or not armed(tracker, changed, lock, door, now, self.away_s):
+            since = self._away_since if self._away_since is not None else changed
+            if self._win is not None or not armed(tracker, since, lock, door, now, self.away_s):
                 return
             wid = next(self._ids)
             self._win = {"id": wid, "start": now, "distance": distance, "lock": lock, "door": door,
                          "proxy_online": within(self._proxy_online, now, PROXY_RECENT_S),
-                         "away_since": changed, "door_open": None, "wifi_home": None, "keypad": [],
+                         "away_since": since, "door_open": None, "wifi_home": None, "keypad": [],
                          "unlock": None, "relocked": None}
             self._last_start = now
         self.run_in(self._on_expired, self.window_s, wid=wid)
@@ -258,7 +261,8 @@ class ArrivalUnlock(hass.Hass):
         now = self._now()
         with self._lock:
             if new != "home":
-                self._away_since = now
+                if old == "home" or self._away_since is None:
+                    self._away_since = now
                 return
             away_since, self._away_since = self._away_since, None
             win = self._win

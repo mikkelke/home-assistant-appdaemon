@@ -85,7 +85,7 @@ class CountingLock:
         self.held -= 1
 
 
-def make_app(args=None, states=None, away_for=3600, missing=(), drop=(), tz=TZ):
+def make_app(args=None, states=None, away_for=3600, missing=(), drop=(), tz=TZ, last_changed=""):
     """ArrivalUnlock with initialize() actually run and the AppDaemon primitives faked: a settable
     clock (seconds after T0), a scheduler that only records, and states that get_state reads. The
     tracker has been not_home for away_for seconds unless states says otherwise; `missing` entities
@@ -96,7 +96,8 @@ def make_app(args=None, states=None, away_for=3600, missing=(), drop=(), tz=TZ):
         del app.args[key]
     app.states = {TRACKER: "not_home", AREA: "unknown", DISTANCE: "unknown", ONLINE: "unavailable",
                   LOCK: "locked", DOOR: "off", KEYPAD: "locked", **(states or {})}
-    app.attrs = {(TRACKER, "last_changed"): utc(-away_for), (KEYPAD, "changed_by"): "Auto Lock"}
+    app.attrs = {(TRACKER, "last_changed"): utc(-away_for) if last_changed == "" else last_changed,
+                 (KEYPAD, "changed_by"): "Auto Lock"}
     for entity in missing:
         app.states.pop(entity, None)
         app.attrs = {key: value for key, value in app.attrs.items() if key[0] != entity}
@@ -251,10 +252,48 @@ class Arming(unittest.TestCase):
     def test_a_tracker_without_a_usable_last_changed_never_arms(self):
         for value in (None, "garbage", "2026-11-10T10:00:00"):
             with self.subTest(value):
-                app = make_app()
-                app.attrs[(TRACKER, "last_changed")] = value
+                app = make_app(last_changed=value)
                 sight(app, 0)
                 self.assertEqual(app.scheduled, [])
+
+    def test_a_blip_through_unavailable_or_unknown_does_not_restart_the_absence(self):
+        for state in ("unavailable", "unknown"):
+            with self.subTest(state):
+                app = make_app(states={TRACKER: "home"})
+                wifi_away(app, 10)
+                advance(app, 400)
+                app.states[TRACKER] = state
+                app._on_tracker(TRACKER, None, "not_home", state, {})
+                wifi_away(app, 405, old=state)
+                sight(app, 610)
+                self.assertEqual([delay for delay, _ in app.scheduled], [180])
+                advance(app, 800)
+                self.assertEqual(lines(app)[0]["tracker_away_since"], iso(10))
+
+    def test_an_ha_restart_that_moves_last_changed_does_not_restart_the_absence(self):
+        app = make_app(states={TRACKER: "home"})
+        wifi_away(app, 10)
+        advance(app, 500)
+        app.attrs[(TRACKER, "last_changed")] = utc(500)
+        sight(app, 610)
+        self.assertEqual([delay for delay, _ in app.scheduled], [180])
+
+    def test_a_new_leave_from_home_restarts_the_absence(self):
+        app = make_app()
+        wifi_home(app, 10)
+        wifi_away(app, 20)
+        sight(app, 600)
+        self.assertEqual(app.scheduled, [])
+        sight(app, 620)
+        self.assertEqual([delay for delay, _ in app.scheduled], [180])
+
+    def test_after_an_app_start_away_the_absence_is_the_trackers_last_changed(self):
+        app = make_app(away_for=30)
+        app._on_tracker(TRACKER, None, "not_home", "unavailable", {})
+        sight(app, 569)
+        self.assertEqual(app.scheduled, [])
+        sight(app, 570)
+        self.assertEqual([delay for delay, _ in app.scheduled], [180])
 
     def test_the_tracker_is_read_at_the_sighting_so_a_new_absence_is_not_armed_yet(self):
         app = make_app(states={TRACKER: "home"})
@@ -585,12 +624,13 @@ class Missed(unittest.TestCase):
         app._on_tracker(TRACKER, None, "unavailable", "home", {})
         self.assertEqual(lines(app), [])
 
-    def test_a_state_between_away_and_home_restarts_the_absence_like_last_changed_does(self):
-        app = make_app()
-        advance(app, 100)
+    def test_a_state_between_away_and_home_keeps_the_absence(self):
+        app = make_app(states={TRACKER: "home"})
+        wifi_away(app, 10)
+        advance(app, 500)
         app._on_tracker(TRACKER, None, "not_home", "unavailable", {})
-        wifi_home(app, 200, old="unavailable")
-        self.assertEqual(lines(app), [])
+        wifi_home(app, 700, old="unavailable")
+        self.assertEqual([(row["kind"], row["away_since"]) for row in lines(app)], [("missed", iso(10))])
 
 
 class MissingEntities(unittest.TestCase):
@@ -692,9 +732,8 @@ class Config(unittest.TestCase):
 class Clock(unittest.TestCase):
     @unittest.skipIf(COPENHAGEN is None, "no time zone database")
     def test_durations_stay_real_seconds_when_the_clock_goes_back_inside_a_window(self):
-        app = make_app(tz=COPENHAGEN)
         t = datetime(2026, 10, 25, 0, 59, 50, tzinfo=timezone.utc).timestamp()
-        app.attrs[(TRACKER, "last_changed")] = datetime.fromtimestamp(t - 3600, timezone.utc).isoformat()
+        app = make_app(tz=COPENHAGEN, last_changed=datetime.fromtimestamp(t - 3600, timezone.utc).isoformat())
         app.clock["now"] = t
         app._on_area(AREA, None, "unknown", LANDING, {})
         app.clock["now"] = t + 30
