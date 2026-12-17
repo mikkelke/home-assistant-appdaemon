@@ -17,6 +17,7 @@ import math
 
 PATTERNS = {1: "centered", 2: "spiral", 3: "circular"}
 CUPS = {1: "xPod", 2: "Omni dripper", 3: "Other", 4: "Tea"}
+TEA_CUP = 4
 DEFAULT_FLOW = 3.0
 DRAWDOWN_GUESS_S = 75
 

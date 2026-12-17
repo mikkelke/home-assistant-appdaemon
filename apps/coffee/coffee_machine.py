@@ -632,9 +632,12 @@ class CoffeeMachine(hass.Hass):
                 brew["dose_g"], brew["dose_basis"] = recipe["dose_g"], "sent"
             elif usual is not None:
                 brew["dose_g"], brew["dose_basis"] = usual["dose_g"], "usual"
-        if "bean" not in brew:
+        tea = (recipe or {}).get("cup_type") == cp.TEA_CUP
+        if tea:
+            brew["bean"] = None
+        elif "bean" not in brew:
             brew["bean"] = self._beans.for_recipe((recipe or {}).get("name") or brew.get("recipe_name"))
-        if brew.get("variant") in ("usual", "base", "trial", "tweak"):
+        if not tea and brew.get("variant") in ("usual", "base", "trial", "tweak"):
             bean_id = (brew["bean"] or {}).get("id")
             base = self._baseline or {}
             usual_adjusted = (brew["variant"] in ("trial", "tweak") and usual and recipe
@@ -644,7 +647,7 @@ class CoffeeMachine(hass.Hass):
                 brew["baseline"] = cb.frozen(base)
             elif recipe is not None and brew.get("variant") in cb.COHORT_VARIANTS:
                 brew["baseline"] = cb.frozen(self._baseline_for(recipe, bean_id, now))
-        if brew.get("variant") == "other" and recipe is not None and len(self._beans.bags) < 2:
+        if not tea and brew.get("variant") == "other" and recipe is not None and len(self._beans.bags) < 2:
             self._set_usual(recipe, now)
         self._take_pending_chip(brew, now)
         self._resolve_who(brew, final=False)
@@ -1445,7 +1448,7 @@ class CoffeeMachine(hass.Hass):
 
     def _op_select(self, user, data, now):
         recipe = cp.by_id(self._recipes, data.get("recipe_id"))
-        if recipe is None:
+        if recipe is None or recipe.get("cup_type") == cp.TEA_CUP:
             self._warn(f"select ignored: {ascii_text(data.get('recipe_id'), 40)}")
             return
         self._set_usual(recipe, now)

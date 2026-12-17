@@ -1059,6 +1059,27 @@ class BeansTests(unittest.TestCase):
                     self.assertEqual(fake.last(app, "sensor.coffee_recipes")[1]["usual_id"],
                                      "Signature Brew" if one_bag else "Daybreak")
 
+    def test_a_tea_brew_takes_no_beans_and_keeps_the_usual(self):
+        tea = {**fake.OTHER, "id": "555", "name": "Tea Green", "cup_type": 4, "grinder_size_enabled": 2,
+               "dose_g": 5.0, "pours": [fake.pour(90, 180), fake.pour(80, 60)]}
+        for source in ("phone", "inferred"):
+            with self.subTest(source=source):
+                app = fake.make_app(recipes=(fake.USUAL, tea))
+                fake.op(app, "beans_add", {"grams": 250, "new_name": "Daybreak"})
+                started = {"run_id": "r1", "recipe_name": "Tea Green"}
+                if source == "phone":
+                    fake.op(app, "start", {"variant": "other", "recipe_id": "555"}, user_id=MIKKEL)
+                    started["context"] = {"coffee_brew_id": coffee_state(app)[1]["brew_id"]}
+                fake.fire(app, "xbloom_brew_started", started)
+
+                self.assertEqual(coffee_state(app)[1]["variant"], "other")
+                self.assertIsNone(app._tracker.brew["bean"])
+                self.assertNotIn("baseline", app._tracker.brew)
+                self.assertEqual(fake.last(app, "sensor.coffee_recipes")[1]["usual_id"], "81696")
+
+        fake.op(app, "select", {"recipe_id": "555"})
+        self.assertEqual(fake.last(app, "sensor.coffee_recipes")[1]["usual_id"], "81696")
+
     def test_rating_a_bag_brew_does_not_ask_for_advice_on_the_other_bag(self):
         app = self.two_bags(advisor_entity="ai_task.stub")
         seed_ledger(app, [rated_usual(app, i, "sour") for i in range(4)])
