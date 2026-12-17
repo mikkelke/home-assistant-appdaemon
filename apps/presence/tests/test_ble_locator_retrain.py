@@ -491,7 +491,7 @@ class Gate(unittest.TestCase):
         self.assertEqual(total, [16, 18, 20])
 
 
-SWAP_FAILING_WRITE = R.SWAP.replace("chmod 0644", "false")
+SWAP_CUT_OFF = R.SWAP.replace('cat > "$1.tmp"', 'head -c 20 > "$1.tmp"')
 
 
 class GoingLive(OnThisMachine):
@@ -518,8 +518,8 @@ class GoingLive(OnThisMachine):
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o644)
         self.assertEqual(self.names(), ["ble_locator_model.2026-11-27.json", "ble_locator_model.json"])
 
-    def test_a_failed_write_leaves_the_live_file_and_no_tmp_behind(self):
-        with patch.object(R, "SWAP", SWAP_FAILING_WRITE), self.assertRaises(RuntimeError):
+    def test_a_cut_off_write_leaves_the_live_file_and_no_tmp_behind(self):
+        with patch.object(R, "SWAP", SWAP_CUT_OFF), self.assertRaises(RuntimeError):
             R.deploy(self.box, self.LIVE, self.CANDIDATE)
         self.assertEqual(json.loads(self.path.read_text()), self.LIVE)
         self.assertNotIn("ble_locator_model.json.tmp", self.names())

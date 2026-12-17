@@ -93,8 +93,8 @@ for line in open(ARGUMENT["path"], "rb"):
 """
 
 # Runs on the box as root with the model's path and the path of its backup as arguments and the new file on stdin.
-SWAP = ('cp -p "$1" "$2" && cat > "$1.tmp" && chmod 0644 "$1.tmp" && sync "$1.tmp" && mv -f "$1.tmp" "$1" '
-        '|| { rm -f "$1.tmp"; exit 1; }')
+SWAP = ('cp -p "$1" "$2" && cat > "$1.tmp" && python3 -m json.tool "$1.tmp" > /dev/null && chmod 0644 "$1.tmp" '
+        '&& sync "$1.tmp" && mv -f "$1.tmp" "$1" || { rm -f "$1.tmp"; exit 1; }')
 
 
 # ---------- the box ----------
