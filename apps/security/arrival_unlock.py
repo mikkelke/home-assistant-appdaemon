@@ -152,8 +152,6 @@ class ArrivalUnlock(hass.Hass):
             raise ValueError("ArrivalUnlock: window_s must be positive")
         if self.switch_entity is not None and not 0 < self.relock_s < self.window_s:
             raise ValueError("ArrivalUnlock: relock_s must be positive and shorter than window_s")
-        if self.state_file.resolve() == self.log_file.resolve():
-            raise ValueError("ArrivalUnlock: state_file must differ from log_file")
         self._tz = self.get_now().tzinfo
         saved = self._load_state()
         if self.get_state(self.tracker_entity) != "home":

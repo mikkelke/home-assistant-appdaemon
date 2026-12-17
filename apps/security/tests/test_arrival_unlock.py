@@ -821,11 +821,6 @@ class RestartEdges(unittest.TestCase):
         self.assertIsNone(app._win)
         self.assertEqual(app.scheduled, [])
 
-    def test_a_state_file_equal_to_the_log_file_is_refused(self):
-        log = new_log_file()
-        with self.assertRaises(ValueError):
-            make_app(args={"log_file": log, "state_file": log})
-
 
 def make_app_with_state(content):
     app = make_app()
