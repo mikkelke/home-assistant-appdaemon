@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import ble_locator_retrain as R  # noqa: E402
-from test_ble_locator import SCANNERS, blend, model_doc, reading  # noqa: E402
+from test_ble_locator import SCANNERS, blend, landing_doc, model_doc, on_landing, reading  # noqa: E402
 
 trainer = R.trainer
 
@@ -211,7 +211,8 @@ class TheWorld(OnThisMachine):
         ha_database(self.db_path, self.recorder_rows())
         self.registries()
         for target, value in ((R, {"PRESENCE": str(self.presence), "POSITIONS": str(self.presence / "positions.jsonl"),
-                                   "READINGS": str(self.presence / "readings.jsonl")}),
+                                   "READINGS": str(self.presence / "readings.jsonl"),
+                                   "DOOR_LOG": str(self.presence / "door_entry_log.jsonl")}),
                               (trainer, {"DATABASE": str(self.db_path), "STORAGE": f"{self.storage}/"})):
             patcher = patch.multiple(target, **value)
             patcher.start()
@@ -279,10 +280,12 @@ class WhatARunPulls(TheWorld):
         start = NOW - 14 * DAY
         rows = [json.dumps({"t": t, "device": "anna"}, separators=(",", ":")) for t in (start - 100, start, NOW - DAY)]
         write(self.presence / "readings.jsonl", "\n".join(rows) + "\n")
+        write(self.presence / "door_entry_log.jsonl", json.dumps({"door_opened_at": "2026-11-20T10:00:00+00:00"}) + "\n")
         seen = {}
 
-        def fit(points, windows, table):
+        def fit(points, windows, table, landing=None):
             seen["fit"] = (points, windows, table)
+            seen["landing"] = landing
             return {"trained_at": "2026-12-04T11:00:00Z"}
 
         def load_app(directory):
@@ -303,6 +306,7 @@ class WhatARunPulls(TheWorld):
         self.assertEqual(windows, [OLD_WINDOW, NEW_WINDOW])
         self.assertEqual(sorted(table), ["s1", "s2"])
         self.assertEqual(seen["app"], app)
+        self.assertEqual(seen["landing"], {})
         self.assertEqual(seen["replay"], ("app", {"devices": []}, start, NOW, [NEW_WINDOW], rows[1:]))
         self.assertEqual((candidate, message), (None, "kept the model of 24.11: no labelled phone rows"))
 
@@ -430,6 +434,114 @@ class ReplayThroughTheApp(unittest.TestCase):
         self.assertEqual(R.Replay(self.app, model_doc(), {**CONFIG, "readings_interval_s": 15}).ticks, 3)
         self.assertEqual(R.Replay(self.app, model_doc(), {**CONFIG, "readings_interval_s": 3}).ticks, 1)
         self.assertEqual(R.Replay(self.app, model_doc(), {k: v for k, v in CONFIG.items() if k != "interval_s"}).ticks, 2)
+
+
+class LandingFromTheDoor(unittest.TestCase):
+    """Landing is learnt from the rows DoorEntry's labelled openings hold and scored on the same openings."""
+
+    T = 1_000_000.0
+    MIKKEL = {**CONFIG, "landing_s": 45, "devices": [{**CONFIG["devices"][0], "name": "mikkel"}]}
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = R.load_app(ROOT / "apps" / "presence")
+
+    def line(self, t, entered=(), left=()):
+        return json.dumps({"door_opened_at": dt.datetime.fromtimestamp(t, dt.timezone.utc).isoformat(),
+                           "entered": list(entered), "left": list(left)})
+
+    def row(self, t, db, device="mikkel", area="Kitchen"):
+        return {"t": t, "device": device, "bermuda_area": area, "db": db}
+
+    def test_door_labels_name_only_people_in_lower_case_inside_the_range(self):
+        lines = [self.line(self.T + 100, entered=["Mikkel", "Guest"]), self.line(self.T, left=["Claudia"]),
+                 self.line(self.T + 999), "not json", json.dumps({"door_opened_at": "never"})]
+        self.assertEqual(R.door_labels(lines, self.T, self.T + 999),
+                         [(self.T, set(), {"claudia"}), (self.T + 100, {"mikkel"}, set())])
+
+    def test_door_rows_keep_only_people_s_rows_near_an_opening(self):
+        labels = [(self.T, set(), {"mikkel"})]
+        rows = [self.row(t, {}) for t in (self.T - R.LANDING_LEAD_S - 1, self.T - R.LANDING_LEAD_S, self.T + 45,
+                                          self.T + 46)] + [self.row(self.T, {}, device="anna")]
+        with tempfile.TemporaryDirectory() as d:
+            log = write(Path(d) / "readings.jsonl", "".join(json.dumps(r) + "\n" for r in rows))
+            near = R.door_rows(log, 0, 2 * self.T, labels, 45)
+        self.assertEqual([r["t"] for r in near["mikkel"]], [self.T - R.LANDING_LEAD_S, self.T + 45])
+        self.assertNotIn("anna", near)
+
+    def test_samples_come_from_the_spans_after_leaving_and_before_entering(self):
+        db = on_landing()
+        labels = [(self.T, set(), {"mikkel"}), (self.T + 1000, {"claudia"}, set())]
+        rows = {"mikkel": [self.row(self.T + t, db) for t in (5, 10, 39, 40)],
+                "claudia": [self.row(self.T + 1000 + t, db, "claudia") for t in (-21, -20, -1, 0)]}
+        samples, used = R.landing_samples(labels, rows, set(SCANNERS), 3)
+        self.assertEqual((len(samples), used), (4, 2))
+        self.assertTrue(all(s["room"] == R.LANDING and s["db"] == db for s in samples))
+
+    def test_a_span_with_another_opening_in_it_or_too_few_known_scanners_gives_nothing(self):
+        labels = [(self.T, set(), {"mikkel"}), (self.T + 20, set(), set())]
+        rows = {"mikkel": [self.row(self.T + 15, on_landing())]}
+        self.assertEqual(R.landing_samples(labels, rows, set(SCANNERS), 3), ([], 0))
+        rows = {"mikkel": [self.row(self.T + 15, {**on_landing(SCANNERS[:2]), "aa:bb": -50, "cc:dd": -50})]}
+        self.assertEqual(R.landing_samples(labels[:1], rows, set(SCANNERS), 3), ([], 0))
+
+    def test_the_fit_adds_landing_only_on_scanners_another_room_knows(self):
+        table = {"s1": {"address": "a1"}, "s2": {"address": "a2"}}
+        with patch.object(R.trainer, "mark_samples", lambda points, by: None), \
+                patch.object(R.trainer, "fit", lambda points: {"Kitchen": {"a1": (-50, 6, 9)}}), \
+                patch.object(R.trainer, "model_document", lambda rooms, by, stats, *a, **k: (rooms, stats)):
+            points = [{"room": "Kitchen", "scored": True}]
+            rooms, stats = R.fit(points, [(0, 1)], table, {"a1": (-45, 6, 9), "a2": (-44, 6, 9), "zz": (-40, 6, 9)})
+            self.assertEqual(rooms, ["Kitchen", R.LANDING])
+            self.assertEqual(stats[R.LANDING], {"a1": (-45, 6, 9)})
+            self.assertEqual(R.fit(points, [(0, 1)], table, {"a2": (-44, 6, 9)})[0], ["Kitchen"])
+
+    def test_the_replay_answers_landing_only_within_landing_s_of_an_opening(self):
+        replay = R.Replay(self.app, landing_doc(), self.MIKKEL, doors=[self.T])
+        self.assertEqual(replay.room(self.row(self.T + 10, on_landing())), "Landing")
+        self.assertNotEqual(replay.room(self.row(self.T + 60, on_landing())), "Landing")
+        self.assertNotEqual(R.Replay(self.app, landing_doc(), self.MIKKEL).room(self.row(self.T + 10, on_landing())),
+                            "Landing")
+
+    def test_replay_landing_scores_who_left_and_the_strays(self):
+        labels = [(self.T, set(), {"mikkel"}), (self.T + 3000, set(), set())]
+        rows = {"mikkel": [self.row(self.T + 10, on_landing()), self.row(self.T + 3010, reading("Kitchen"))]}
+        tally = R.replay_landing(self.app, self.MIKKEL, (model_doc(), landing_doc()), labels, [self.T, self.T + 3000],
+                                 rows)
+        self.assertEqual(tally, {"left": [0, 1, 1], "entered": [0, 0, 0], "stray": [1, 1, 1]})
+
+
+class LandingGate(unittest.TestCase):
+    PEOPLE = {("mikkel", "night"): [950, 950, 1000]}
+    ROBOT = [980, 980, 1000]
+
+    def problems(self, landing):
+        return R.compare(self.PEOPLE, self.ROBOT, landing)
+
+    def test_without_landing_in_the_candidate_nothing_is_scored(self):
+        self.assertEqual(self.problems(None), (self.problems(None)[0], []))
+        self.assertEqual(len(self.problems(None)[0]), 2)
+
+    def test_no_door_openings_is_no_evidence_and_fails(self):
+        self.assertEqual(self.problems({"left": [0, 0, 0], "stray": [0, 0, 0]})[1],
+                         ["no door openings to score Landing"])
+
+    def test_a_good_landing_passes_and_shows_its_lines(self):
+        lines, problems = self.problems({"left": [0, 18, 20], "entered": [0, 5, 10], "stray": [40, 39, 40]})
+        self.assertEqual(problems, [])
+        self.assertEqual([line.split()[1] for line in lines[2:]], ["left", "entered", "stray"])
+
+    def test_too_few_who_left_on_landing_fails(self):
+        self.assertEqual(self.problems({"left": [0, 16, 20]})[1], ["landing left 80.0 % under 85 %"])
+
+    def test_losing_more_than_five_points_on_who_left_fails(self):
+        self.assertEqual(self.problems({"left": [100, 94, 100]})[1], ["landing left 6.0 points worse than live"])
+        self.assertEqual(self.problems({"left": [100, 95, 100]})[1], [])
+
+    def test_too_many_strays_on_landing_fails(self):
+        self.assertEqual(self.problems({"left": [0, 20, 20], "stray": [100, 90, 100]})[1],
+                         ["landing stray 10.0 % over 5 %"])
+
 
 class Gate(unittest.TestCase):
     """The candidate goes live only when no subject is more than MAX_DROP points worse and the held-out

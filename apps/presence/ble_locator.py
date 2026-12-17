@@ -29,7 +29,13 @@ which Bermuda still names when their scanner is the nearest) and at least min_sc
 fresh. In every
 other case the answer is Bermuda's area as it is, source "bermuda": no model file, one that cannot be
 read or was trained more than max_model_age_days ago (each warned about once until the model is
-usable), an area the model has no room for (Landing, unknown, not_home, any other), too few readings.
+usable), an area the model has no room for (unknown, not_home, any other), too few readings.
+
+LANDING. landing_area (the entry area outside the front door) is answered only while it is allowed: the
+model has a room for it, door (the front door contact) opened 0 to landing_s seconds ago on the
+monotonic clock, and one of the fresh readings comes from a scanner the model file places in
+landing_area. Otherwise Bermuda's landing_area is answered as unknown, and the model scores the
+landing room as impossible, never answers it nor names it runner_up, and drops a held landing room.
 
 FILTER. Per device a belief over the model's rooms starts uniform. Each model answer updates it once:
 it stays in its room with probability p_stay ** (dt / step), dt the seconds since the last update,
@@ -90,6 +96,7 @@ SCREEN_WINDOW_S = 16
 SCREEN_MIN_PACKETS = 3
 SCREEN_MARGIN_DB = 8.0
 UNKNOWN = "unknown"
+LANDING = "Landing"
 CONSTANTS = ("ref_power_db", "db_per_decade", "floor_db", "unseen_mean_db", "unseen_sd_db", "p_stay",
              "p_stay_step_s", "emission_power", "emission_floor")
 
@@ -128,7 +135,10 @@ class Model:
         self.rooms = [str(room) for room in doc["rooms"]]
         if len(self.rooms) < 2 or len(set(self.rooms)) != len(self.rooms):
             raise ValueError("rooms must be two or more, each once")
-        self.scanners = {str(address).lower() for address in doc["scanners"]}
+        scanners = doc["scanners"]
+        self.scanners = {str(address).lower() for address in scanners}
+        self.scanner_areas = ({str(address).lower(): info.get("area") for address, info in scanners.items()
+                               if isinstance(info, dict)} if isinstance(scanners, dict) else {})
         self.stats = {}
         for room in self.rooms:
             self.stats[room] = {}
@@ -329,10 +339,13 @@ class BleLocator(hass.Hass):
         self.unreachable_areas = set(a.get("unreachable_areas") or ())
         self.max_model_age_days = float(a.get("max_model_age_days", 14))
         self.readings_interval_s = float(a.get("readings_interval_s", 10))
-        if (min(self.interval_s, self.fresh_s, self.max_model_age_days,
-                self.readings_interval_s) <= 0 or self.min_scanners < 1 or not 0 <= self.switch_margin < 1):
-            raise ValueError("BleLocator: interval_s, fresh_s, max_model_age_days and readings_interval_s must be "
-                             "positive, min_scanners at least 1 and switch_margin from 0 to below 1")
+        self.door = a.get("door") or None
+        self.landing_area = str(a.get("landing_area") or LANDING)
+        self.landing_s = float(a.get("landing_s", 45))
+        if (min(self.interval_s, self.fresh_s, self.max_model_age_days, self.readings_interval_s,
+                self.landing_s) <= 0 or self.min_scanners < 1 or not 0 <= self.switch_margin < 1):
+            raise ValueError("BleLocator: interval_s, fresh_s, max_model_age_days, readings_interval_s and landing_s "
+                             "must be positive, min_scanners at least 1 and switch_margin from 0 to below 1")
         listed = a.get("devices") or []
         if not listed or not all(isinstance(d, dict) and d.get("name") and d.get("address") and d.get("bermuda_area")
                                  for d in listed):
@@ -349,10 +362,16 @@ class BleLocator(hass.Hass):
         self._problems, self._missing = {}, set()
         self._busy = False
         self._readings_at = None
+        self._door_opened = None
 
+        if self.door:
+            self.listen_state(self._on_door, self.door, new="on")
         self.run_every(self._on_tick, f"now+{self.interval_s:g}", self.interval_s)
         self.log(f"BleLocator initialized: shadow mode, {len(self._tracks)} device(s) every {self.interval_s:g} s -> "
                  f"sensor.<name>_ble_room, {self.log_file}", level="INFO")
+
+    def _on_door(self, entity, attribute, old, new, kwargs):
+        self._door_opened = self._monotonic()
 
     def _on_tick(self, kwargs):
         if self._busy:
@@ -449,36 +468,48 @@ class BleLocator(hass.Hass):
         return devices
 
     def _answer(self, track, device, area, now):
-        """The device's answer this tick: {room, confidence, runner_up, runner_up_p, source, fresh, offset}."""
+        """The device's answer this tick: {room, confidence, runner_up, runner_up_p, source, fresh, offset}.
+        Replay in scripts/ble_locator_retrain.py calls it with a plain namespace as self."""
         model = self._active
         readings = readings_from(device, model, now, self.fresh_s) if model else {}
         base = {"confidence": None, "runner_up": None, "runner_up_p": None, "source": "bermuda",
                 "fresh": len(readings), "offset": None}
+        landing = getattr(self, "landing_area", LANDING)
+        opened = getattr(self, "_door_opened", None)
+        allowed = (model is not None and landing in model.rooms and opened is not None
+                   and 0 <= now - opened <= getattr(self, "landing_s", 45)
+                   and any(model.scanner_areas.get(address) == landing for address in readings))
         modelled = area in model.rooms or area in self.unreachable_areas if model else False
         if not modelled or len(readings) < self.min_scanners:
             track.model_room = None
-            return {**base, "room": area if isinstance(area, str) and area else "unknown"}
+            room = area if isinstance(area, str) and area else "unknown"
+            return {**base, "room": "unknown" if room == landing and not allowed else room}
 
         if track.belief is None or track.rooms != model.rooms or now - track.belief_at > self.fresh_s:
             track.belief, dt = [1.0 / len(model.rooms)] * len(model.rooms), model.c["p_stay_step_s"]
             track.model_room = None
         else:
             dt = now - track.belief_at
-        probs = model.posterior(model.log_likelihoods(readings))
+        lls = model.log_likelihoods(readings)
+        if not allowed and landing in lls:
+            lls[landing] = -math.inf
+        probs = model.posterior(lls)
         track.belief = model.advance(track.belief, probs, dt)
         track.rooms, track.belief_at = model.rooms, now
-        order = sorted(range(len(model.rooms)), key=lambda i: -track.belief[i])
+        order = [i for i in sorted(range(len(model.rooms)), key=lambda i: -track.belief[i])
+                 if allowed or model.rooms[i] != landing]
         first = order[0]
-        if track.model_room in model.rooms:
+        if track.model_room in model.rooms and (allowed or track.model_room != landing):
             held = model.rooms.index(track.model_room)
             if held != first and track.belief[first] - track.belief[held] < self.switch_margin:
                 first = held
-        second = next(i for i in order if i != first)
+        second = next((i for i in order if i != first), None)
         track.model_room = model.rooms[first]
         shared = {address: db for address, db in readings.items() if address in model.stats[model.rooms[first]]}
         offset = model.best_offset(model.rooms[first], shared) if shared else 0.0
         return {**base, "room": model.rooms[first], "confidence": round(track.belief[first], 3),
-                "runner_up": model.rooms[second], "runner_up_p": round(track.belief[second], 3),
+                "runner_up": None if second is None else model.rooms[second],
+                "runner_up_p": None if second is None else round(track.belief[second], 3),
                 "source": "model", "offset": round(offset, 1)}
 
     async def _publish(self, track, answer):

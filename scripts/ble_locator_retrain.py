@@ -9,8 +9,14 @@ Replay: both models answer the last LOOKBACK_DAYS days of the readings log throu
 Ground truth, as `kind`: night (own room, 01-06 by radar share, or Mikkel on the wireless charger 23-07), bed,
 bathdisp (Mikkel at the bathroom display), solo (alone in the flat, one radar zone on); the robot's settled room
 for the beacon.
+Landing: the phones' rows next to each front door opening DoorEntry named people at (its door_entry_log) are the
+Landing room's samples, before the opening for those who entered and after it for those who left; with fewer than
+LANDING_MIN_OPENINGS such openings the live model's Landing, if any, is kept.
 Gate: a person subject may drop at most MAX_DROP percentage points vs the live model, and the held-out robot rounds
-(each day with new windows left out of the fit in turn) must beat or match it. A pass writes the candidate and
+(each day with new windows left out of the fit in turn) must beat or match it. A candidate with Landing must also
+answer Landing within landing_s of the opening for at least LANDING_LEFT_MIN % of those who left, at most
+LANDING_STRAY_MAX % of the phones DoorEntry named neither way, and lose at most LANDING_MAX_DROP points on those who
+left vs live. A pass writes the candidate and
 waits for AppDaemon to log 'model of <date> loaded'; a fail or a run that cannot finish leaves the live file and
 sends Mikkel a line.
 """
@@ -40,6 +46,7 @@ PRESENCE = f"{APPS}/presence"
 MODEL = f"{PRESENCE}/ble_locator_model.json"
 READINGS = f"{PRESENCE}/ble_locator_readings.jsonl"
 POSITIONS = f"{PRESENCE}/beacon_position_log.jsonl"
+DOOR_LOG = f"{PRESENCE}/door_entry_log.jsonl"
 AD_LOG = "/data/appdaemon/logs/appdaemon.log"
 REGISTRIES = ("core.area_registry", "core.entity_registry", "core.device_registry")
 CPH = ZoneInfo("Europe/Copenhagen")
@@ -52,6 +59,14 @@ MAX_DROP = 1.0
 LEAD_S = 600
 CONFIRM_S = 120
 DAY_S = 86400
+LANDING = "Landing"
+LANDING_MIN_OPENINGS = 10
+LANDING_LEFT_MIN = 85.0
+LANDING_STRAY_MAX = 5.0
+LANDING_MAX_DROP = 5.0
+LANDING_LEAD_S = 720
+ENTERED_S = (-20, 0)
+LEFT_S = (10, 40)
 
 PEOPLE = ("mikkel", "claudia", "kristine")
 ROBOT = "rober2_beacon"
@@ -61,8 +76,9 @@ ZONES = {"bedroom": "Bedroom", "kitchen": "Kitchen", "living_room": "Living room
 OWN_ZONE = {"claudia": "claudias_room", "kristine": "kristines_room"}
 CHARGER = "sensor.mikkels_ofx9p_charger_type"
 BED = "binary_sensor.bed_presence_6b9c94_bed_occupied_either"
+DOOR = "binary_sensor.apartment_door_open"
 ENTITIES = ([f"binary_sensor.{zone}_active" for zone in ZONES] + [f"person.{p}" for p in PEOPLE]
-            + [CHARGER, BED, "sensor.bathroom_display", "binary_sensor.rober2_cleaning", "vacuum.rober2",
+            + [CHARGER, BED, DOOR, "sensor.bathroom_display", "binary_sensor.rober2_cleaning", "vacuum.rober2",
                "sensor.rober2_current_room"])
 
 # Scripts that run on the box as root. Each is preceded by `ARGUMENT = <the JSON value Box.python was given>`.
@@ -195,14 +211,21 @@ def trained_windows(doc):
     return [(trainer.ts(w["start"]), trainer.ts(w["end"])) for w in doc["trained_windows"]]
 
 
-def fit(points, windows, table):
-    """The model document fitted on `points`, or None when no room has enough settled samples."""
+def fit(points, windows, table, landing=None):
+    """The model document fitted on `points`, with `landing` ({address: (mean, sd, n)}) as the Landing room when
+    given, or None when no room has enough settled samples. Landing keeps only scanners another room has stats for:
+    a scanner only Landing knows would score as unseen in every other room and reorder them."""
     by_address = {s["address"]: s for s in table.values()}
     trainer.mark_samples(points, by_address)
     rooms = sorted({p["room"] for p in points if p["scored"]})
     if not rooms:
         return None
     stats = trainer.fit([p for p in points if p["scored"]])
+    known = {a for per in stats.values() for a in per}
+    landing = {a: v for a, v in (landing or {}).items() if a in known}
+    if landing and LANDING not in rooms:
+        stats[LANDING] = landing
+        rooms = sorted(rooms + [LANDING])
     return trainer.model_document(rooms, by_address, stats, (windows[0][0], windows[-1][1]), table, windows=windows)
 
 
@@ -231,6 +254,11 @@ class Truth:
 
     def state(self, entity, t):
         return self.series[entity].at(t)[1]
+
+    def door_openings(self):
+        """The times the front door opened, oldest first."""
+        door = self.series[DOOR]
+        return [t for t, state in zip(door.times, door.values) if state == "on"]
 
     def own_room_share(self, person, day):
         """The share of the minutes from 01 to 06 on `day` the person was home with her own room's radar on."""
@@ -302,13 +330,15 @@ class Replay:
     """One model answering the readings log's rows as the app does, with the app's defaults: its own
     BleLocator._answer, once for each tick a row stands for."""
 
-    def __init__(self, app, doc, config):
-        self.app, self.tick = app, float(config.get("interval_s", 5))
+    def __init__(self, app, doc, config, doors=()):
+        self.app, self.tick, self.doors = app, float(config.get("interval_s", 5)), list(doors)
         self.ticks = max(1, round(float(config.get("readings_interval_s", 10)) / self.tick))
         self.settings = types.SimpleNamespace(
             _active=app.Model(doc), fresh_s=float(config.get("fresh_s", 120)),
             min_scanners=int(config.get("min_scanners", 3)), switch_margin=float(config.get("switch_margin", 0.6)),
-            unreachable_areas=set(config.get("unreachable_areas") or ()))
+            unreachable_areas=set(config.get("unreachable_areas") or ()),
+            landing_area=str(config.get("landing_area") or LANDING), landing_s=float(config.get("landing_s", 45)),
+            _door_opened=None)
         self.tracks = {d["name"]: app.Track(d["name"], str(d["address"]).lower(), d["bermuda_area"])
                        for d in config["devices"]}
 
@@ -319,8 +349,11 @@ class Replay:
                        "rssi_distance": 10 ** ((app.RAW_REF_POWER_DB - db) / app.RAW_DB_PER_DECADE)}
                    for a, db in row["db"].items()}
         for k in range(self.ticks):
+            now = first + k * self.tick
+            i = bisect.bisect_right(self.doors, now)
+            self.settings._door_opened = self.doors[i - 1] if i else None
             answer = app.BleLocator._answer(self.settings, self.tracks[row["device"]], {"adverts": adverts},
-                                            row["bermuda_area"], first + k * self.tick)
+                                            row["bermuda_area"], now)
         return answer["room"]
 
 
@@ -337,7 +370,7 @@ def readings(path, start, end):
 def replay_people(app, config, models, truth, start, end, robot_windows, log):
     """({(person, kind): [live right, candidate right, rows]}, the beacon's rows inside robot_windows) of the
     `models` (live, candidate) over the readings log at `log` from start to end."""
-    replays = [Replay(app, doc, config) for doc in models]
+    replays = [Replay(app, doc, config, truth.door_openings()) for doc in models]
     tally = collections.defaultdict(lambda: [0, 0, 0])
     robot_rows = []
     for row in readings(log, start, end):
@@ -352,6 +385,75 @@ def replay_people(app, config, models, truth, start, end, robot_windows, log):
         elif row["device"] == ROBOT and any(a - LEAD_S <= row["t"] < b for a, b in robot_windows):
             robot_rows.append(row)
     return tally, robot_rows
+
+
+def door_labels(lines, start, end):
+    """[(opening time, entered, left)] of the door log's `lines` with start <= time < end, oldest first; entered and
+    left are the sets of PEOPLE DoorEntry named."""
+    out = []
+    for row in parsed(lines):
+        try:
+            t = dt.datetime.fromisoformat(row["door_opened_at"]).timestamp()
+        except (KeyError, TypeError, ValueError):
+            continue
+        if start <= t < end:
+            names = lambda key: {str(n).lower() for n in row.get(key) or ()} & set(PEOPLE)
+            out.append((t, names("entered"), names("left")))
+    return sorted(out, key=lambda label: label[0])
+
+
+def door_rows(log, start, end, labels, landing_s):
+    """{phone: [row]} of the phones' rows from LANDING_LEAD_S before each opening to landing_s after it."""
+    times, out = [t for t, _, _ in labels], collections.defaultdict(list)
+    for row in readings(log, start, end):
+        if row["device"] in PEOPLE:
+            i = bisect.bisect_left(times, row["t"] - landing_s)
+            if i < len(times) and times[i] - LANDING_LEAD_S <= row["t"]:
+                out[row["device"]].append(row)
+    return out
+
+
+def landing_samples(labels, rows, by_address, min_scanners):
+    """(samples of the Landing room, openings they came from): rows heard by min_scanners known scanners in ENTERED_S
+    around an opening for those who entered, LEFT_S for those who left, where no other opening falls in that span."""
+    times, samples, used = [t for t, _, _ in labels], [], set()
+    for t, entered, left in labels:
+        for names, (lo, hi) in ((entered, ENTERED_S), (left, LEFT_S)):
+            a, b = t + lo, t + hi
+            if any(a <= other <= b for other in times if other != t):
+                continue
+            for name in names:
+                for row in rows.get(name, ()):
+                    db = {k: v for k, v in row["db"].items() if k in by_address}
+                    if a <= row["t"] < b and len(db) >= min_scanners:
+                        samples.append({"room": LANDING, "db": db})
+                        used.add(t)
+    return samples, len(used)
+
+
+def replay_landing(app, config, models, labels, doors, rows):
+    """{"left"|"entered"|"stray": [live right, candidate right, pairs]}: for each opening and each phone heard within
+    landing_s after it, whether each model answered Landing then; right is Landing for those DoorEntry named and
+    no Landing for the others (stray)."""
+    landing_s = float(config.get("landing_s", 45))
+    tally = {kind: [0, 0, 0] for kind in ("left", "entered", "stray")}
+    for t, entered, left in labels:
+        for person in PEOPLE:
+            mine = [r for r in rows.get(person, ()) if t - LANDING_LEAD_S <= r["t"] <= t + landing_s]
+            if not any(r["t"] >= t for r in mine):
+                continue
+            kind = "left" if person in left else "entered" if person in entered else "stray"
+            replays = [Replay(app, doc, config, doors) for doc in models]
+            said = [False] * len(models)
+            for row in mine:
+                rooms = [replay.room(row) for replay in replays]
+                if row["t"] >= t:
+                    said = [s or room == LANDING for s, room in zip(said, rooms)]
+            cell = tally[kind]
+            cell[0] += said[0] != (kind == "stray")
+            cell[1] += said[1] != (kind == "stray")
+            cell[2] += 1
+    return tally
 
 
 def replay_robot(app, config, truth, models, windows, rows):
@@ -391,8 +493,10 @@ def table_line(label, rows, live, candidate):
     return f"{label:17}{rows:7d}{live:7.1f}{candidate:7.1f}{candidate - live:+7.1f}"
 
 
-def compare(people, robot):
-    """(table lines, problems): the live model against the candidate on every subject and on the robot rounds."""
+def compare(people, robot, landing=None):
+    """(table lines, problems): the live model against the candidate on every subject, on the robot rounds and, when
+    `landing` is given (the candidate has Landing), on the door openings; there "landing stray" is the share of
+    phones DoorEntry named neither way that got Landing."""
     lines, problems = [], []
     for (person, kind), (live_right, candidate_right, rows) in sorted(people.items()):
         live, candidate = 100 * live_right / rows, 100 * candidate_right / rows
@@ -408,7 +512,30 @@ def compare(people, robot):
         lines.append(table_line("held-out robot", rows, 100 * live / rows, 100 * candidate / rows))
         if candidate < live:
             problems.append(f"held-out robot rounds {100 * (live - candidate) / rows:.1f} points worse than live")
+    if landing is not None:
+        problems += compare_landing(landing, lines)
     return lines, problems
+
+
+def compare_landing(landing, lines):
+    if not any(rows for _, _, rows in landing.values()):
+        return ["no door openings to score Landing"]
+    problems = []
+    for kind in ("left", "entered", "stray"):
+        live_right, candidate_right, rows = landing.get(kind, (0, 0, 0))
+        if not rows:
+            continue
+        live, candidate = 100 * live_right / rows, 100 * candidate_right / rows
+        if kind == "stray":
+            live, candidate = 100 - live, 100 - candidate
+        lines.append(table_line(f"landing {kind}", rows, live, candidate))
+        if kind == "left" and candidate < LANDING_LEFT_MIN:
+            problems.append(f"landing left {candidate:.1f} % under {LANDING_LEFT_MIN:.0f} %")
+        if kind == "left" and live - candidate > LANDING_MAX_DROP:
+            problems.append(f"landing left {live - candidate:.1f} points worse than live")
+        if kind == "stray" and candidate > LANDING_STRAY_MAX:
+            problems.append(f"landing stray {candidate:.1f} % over {LANDING_STRAY_MAX:.0f} %")
+    return problems
 
 
 # ---------- going live and telling ----------
@@ -468,16 +595,28 @@ def retrain(box, live, now):
         start = min(now - LOOKBACK_DAYS * DAY_S, new[0][0] - LEAD_S)
         db = box.recorder(recorder_spans(table, windows, start, now))
         points = trainer.read_points(db, table, windows)
-        candidate = fit(points, windows, table)
-        if not candidate:
-            raise ValueError("no room has enough settled samples")
         log = work / "readings.jsonl"
         box.readings(start, log)
+        landing_s = float(config.get("landing_s", 45))
+        labels = door_labels(box.grep('"door_opened_at"', DOOR_LOG), start + LANDING_LEAD_S, now - landing_s)
+        near = door_rows(log, start, now, labels, landing_s)
+        samples, openings = landing_samples(labels, near, {s["address"] for s in table.values()},
+                                            int(config.get("min_scanners", 3)))
+        print(f"landing: {len(samples)} samples from {openings} of {len(labels)} door openings")
+        if openings >= LANDING_MIN_OPENINGS:
+            landing = trainer.fit(samples)[LANDING]
+        else:
+            landing = {a: tuple(v) for a, v in live.get("stats", {}).get(LANDING, {}).items()}
+        candidate = fit(points, windows, table, landing)
+        if not candidate:
+            raise ValueError("no room has enough settled samples")
         truth, app = Truth(db, start, now), load_app(work / "app")
         people, rows = replay_people(app, config, (live, candidate), truth, start, now, new, log)
         robot = held_out_robot(app, config, truth, live, points, windows, new, rows, table)
+        door = (replay_landing(app, config, (live, candidate), labels, truth.door_openings(), near)
+                if LANDING in candidate.get("rooms", ()) else None)
         db.close()
-    lines, problems = compare(people, robot)
+    lines, problems = compare(people, robot, door)
     print(f"{'subject':17}{'rows':>7}{'live':>7}{'new':>7}{'change':>7}")
     print("\n".join(lines))
     if not problems:

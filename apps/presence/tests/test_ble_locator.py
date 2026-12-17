@@ -135,6 +135,7 @@ def make_app(args=None, devices=(ANNA,), model=True, areas=None, world=None):
     app.world.update(world or {})
     app.clock = {"now": T0}
     app.logged, app.tasks, app.service_calls, app.scheduled, app.published = [], [], [], [], []
+    app.listening = []
     app.delay = 0
     app.dump = lambda: build_dump(app.world, app._monotonic())
 
@@ -154,6 +155,7 @@ def make_app(args=None, devices=(ANNA,), model=True, areas=None, world=None):
 
     app.get_state = lambda entity, **kw: app.states.get(entity)
     app.run_every = lambda callback, start, interval: app.scheduled.append((callback, start, interval))
+    app.listen_state = lambda callback, entity, **kw: app.listening.append((callback, entity, kw))
     app.create_task = app.tasks.append
     app.call_service = call_service
     app.set_state = set_state
@@ -496,10 +498,14 @@ class Fallback(unittest.TestCase):
         self.assert_bermuda(last(app), "Bedroom", 2)
 
     def test_a_bermuda_area_the_model_has_no_room_for_is_published_as_it_is(self):
-        for area in ("Landing", "not_home", "Kristines room", "Technical room", "kitchen"):
+        for area in ("not_home", "Kristines room", "Technical room", "kitchen"):
             with self.subTest(area=area):
                 _, shown = self.run_one(area)
                 self.assert_bermuda(shown, area, 5)
+
+    def test_bermuda_s_landing_is_unknown_when_the_model_has_no_landing_room(self):
+        _, shown = self.run_one("Landing")
+        self.assert_bermuda(shown, "unknown", 5)
 
     def test_no_bermuda_area_at_all_is_published_as_unknown(self):
         for area in (None, "", "unknown"):
@@ -583,6 +589,84 @@ class Fallback(unittest.TestCase):
                      envelope({}), envelope({"a": "not a device"}), envelope({"a": {"adverts": None}})):
             with self.subTest(resp=resp):
                 self.assertEqual(bl.devices_from(resp), {})
+
+
+LANDING_ROOMS = ROOMS + ["Landing"]
+LANDING_MEANS = {**MEANS, "Landing": {S1: -80, S2: -85, S3: -90, S4: -45, S5: -80}}
+
+
+def landing_doc():
+    doc = model_doc(means=LANDING_MEANS, rooms=LANDING_ROOMS)
+    doc["scanners"][S4]["area"] = "Landing"
+    return doc
+
+
+def on_landing(scanners=SCANNERS):
+    return {s: LANDING_MEANS["Landing"][s] for s in scanners}
+
+
+class Landing(unittest.TestCase):
+    def app(self, area="Kitchen", **args):
+        return make_app(args={"door": "binary_sensor.apartment_door_open", **args}, model=landing_doc(),
+                        areas={"sensor.anna_area": area})
+
+    def open_door(self, app, seconds):
+        app.clock["now"] = T0 + seconds
+        app._on_door("binary_sensor.apartment_door_open", "state", "off", "on", {})
+
+    def test_the_door_is_listened_to_for_opening_and_without_a_door_nothing_is(self):
+        app = self.app()
+        self.assertEqual(app.listening, [(app._on_door, "binary_sensor.apartment_door_open", {"new": "on"})])
+        self.assertEqual(make_app().listening, [])
+
+    def test_landing_is_answered_within_landing_s_of_the_door_opening(self):
+        app = self.app()
+        self.open_door(app, 2)
+        hear(app, on_landing())
+        ticks(app, 5, 3)
+        self.assertEqual((last(app)["state"], last(app)["attributes"]["source"]), ("Landing", "model"))
+
+    def test_without_a_door_opening_landing_is_never_answered_nor_runner_up(self):
+        app = self.app()
+        hear(app, on_landing())
+        ticks(app, 5, 10)
+        self.assertNotIn("Landing", states_of(app))
+        self.assertNotEqual(last(app)["attributes"]["runner_up"], "Landing")
+        self.assertEqual(last(app)["attributes"]["source"], "model")
+
+    def test_landing_ends_landing_s_after_the_opening_even_while_held(self):
+        app = self.app(landing_s=20)
+        self.open_door(app, 2)
+        hear(app, on_landing())
+        ticks(app, 5, 4)
+        self.assertEqual(last(app)["state"], "Landing")
+        tick(app, 25)
+        self.assertNotEqual(last(app)["state"], "Landing")
+
+    def test_landing_needs_a_fresh_reading_from_a_scanner_the_model_places_on_the_landing(self):
+        app = self.app()
+        self.open_door(app, 2)
+        hear(app, on_landing((S1, S2, S3, S5)))
+        ticks(app, 5, 3)
+        self.assertNotIn("Landing", states_of(app))
+
+    def test_bermuda_s_landing_is_unknown_outside_the_window_and_landing_inside_it(self):
+        app = self.app(area="Landing")
+        hear(app, on_landing((S1, S4)))
+        tick(app, 5)
+        self.assertEqual((last(app)["state"], last(app)["attributes"]["source"]), ("unknown", "bermuda"))
+        self.open_door(app, 8)
+        tick(app, 10)
+        self.assertEqual((last(app)["state"], last(app)["attributes"]["source"]), ("Landing", "bermuda"))
+
+    def test_a_door_opening_changes_nothing_when_the_model_has_no_landing_room(self):
+        quiet, opened = make_app(), make_app(args={"door": "binary_sensor.apartment_door_open"})
+        opened._on_door("binary_sensor.apartment_door_open", "state", "off", "on", {})
+        for app in (quiet, opened):
+            hear(app, reading("Living room"))
+            ticks(app, 5, 3)
+        self.assertEqual(states_of(quiet), states_of(opened))
+        self.assertEqual(last(quiet)["attributes"], last(opened)["attributes"])
 
 
 class FailedDump(unittest.TestCase):
@@ -1038,6 +1122,7 @@ class Setup(unittest.TestCase):
         app = make_app()
         self.assertEqual((app.interval_s, app.fresh_s, app.min_scanners, app.switch_margin, app.max_model_age_days,
                           app.readings_interval_s), (5.0, 120.0, 3, 0.6, 14.0, 10.0))
+        self.assertEqual((app.door, app.landing_area, app.landing_s), (None, "Landing", 45.0))
         self.assertEqual(app.scheduled, [(app._on_tick, "now+5", 5.0)])
 
     def test_the_yaml_values_pass_through(self):
@@ -1050,6 +1135,7 @@ class Setup(unittest.TestCase):
     def test_a_value_that_would_break_the_app_fails_at_start(self):
         for args in ({"interval_s": 0}, {"fresh_s": -1}, {"min_scanners": 0}, {"switch_margin": -0.1}, {"switch_margin": 1},
                      {"max_model_age_days": 0}, {"readings_interval_s": 0}, {"readings_interval_s": -10},
+                     {"landing_s": 0}, {"landing_s": -5},
                      {"devices": []}, {"devices": [{"name": "x", "address": "y"}]},
                      {"devices": ["x"]}, {"devices": [dict(ANNA), dict(ANNA, name="other")]},
                      {"devices": [dict(ANNA), dict(BEN, name="anna")]}):
@@ -1078,6 +1164,8 @@ class Setup(unittest.TestCase):
                                                  "max_model_age_days", "readings_interval_s")}, {
             "interval_s": 5, "fresh_s": 120, "min_scanners": 3, "switch_margin": 0.6, "max_model_age_days": 14,
             "readings_interval_s": 9})
+        self.assertEqual({k: config[k] for k in ("door", "landing_area", "landing_s")}, {
+            "door": "binary_sensor.apartment_door_open", "landing_area": "Landing", "landing_s": 45})
         args = {k: v for k, v in config.items() if k not in ("module", "class")}
         app = make_app(args=args, devices=config["devices"])
         self.assertEqual([t.entity for t in app._tracks], ["sensor.mikkel_ble_room", "sensor.claudia_ble_room",

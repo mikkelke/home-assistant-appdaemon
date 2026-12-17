@@ -22,6 +22,10 @@ BleLocator:
   # Bermuda areas nobody can be in: when Bermuda names one (the host adapter in the technical room is
   # sometimes the nearest scanner from the hallway), the model answers instead.
   unreachable_areas: ["Technical room"]
+  # Landing is answered only this long after the front door opened, as DoorEntry's post_s.
+  door: binary_sensor.apartment_door_open
+  landing_area: Landing
+  landing_s: 45
 
   # Default beside the module; the model, the log and the readings file are all gitignored.
   # model_file: /conf/apps/presence/ble_locator_model.json
