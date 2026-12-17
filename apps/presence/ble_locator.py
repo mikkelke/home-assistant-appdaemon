@@ -92,6 +92,7 @@ DAY_S = 86400
 RAW_MAX_AGE_S = 30
 RAW_REF_POWER_DB, RAW_DB_PER_DECADE, RAW_FLOOR_DB = -55.0, 30.0, -100.0
 SCREEN_FRESH_S = 6
+SCREEN_REFRESH_S = 15  # Assist ignores nearest-person states older than 30 seconds.
 SCREEN_WINDOW_S = 16
 SCREEN_MIN_PACKETS = 3
 SCREEN_MARGIN_DB = 8.0
@@ -279,6 +280,7 @@ class ScreenAnchor:
         self.near_db = _finite(spec["near_db"], "screen near_db")
         self.packets = defaultdict(dict)
         self.published = None
+        self.published_at = 0
 
     def choose(self, readings, now):
         for person, stamps in self.packets.items():
@@ -391,7 +393,7 @@ class BleLocator(hass.Hass):
             await self._refresh_model()
             devices = await self._dump()
             now, epoch = self._monotonic(), self._epoch()
-            await self._publish_screens(devices, now)
+            await self._publish_screens(devices, now, epoch)
             if devices is None:
                 return
             self._check_model(epoch)
@@ -425,7 +427,7 @@ class BleLocator(hass.Hass):
         finally:
             self._busy = False
 
-    async def _publish_screens(self, devices, now):
+    async def _publish_screens(self, devices, now, epoch):
         if not self._screen_anchors:
             return
         readings = {}
@@ -440,9 +442,11 @@ class BleLocator(hass.Hass):
                 person = UNKNOWN
             else:
                 person = anchor.choose(readings, now)
-            if person == anchor.published:
+            if person == anchor.published and (person == UNKNOWN or now - anchor.published_at < SCREEN_REFRESH_S):
                 continue
             attributes = {"friendly_name": anchor.label, "source": "bluetooth_proximity_estimate"}
+            if person != UNKNOWN:
+                attributes["observed_at"] = int(epoch)
             try:
                 await self.set_state(anchor.entity, state=person, attributes=attributes, replace=True)
             except Exception as e:
@@ -450,6 +454,7 @@ class BleLocator(hass.Hass):
             else:
                 self._recovered(anchor.entity, f"publishing {anchor.entity} again")
                 anchor.published = person
+                anchor.published_at = now
 
     async def _dump(self):
         try:

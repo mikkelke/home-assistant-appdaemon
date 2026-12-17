@@ -1090,6 +1090,19 @@ class ScreenProximity(unittest.TestCase):
         ticks(app, 20, 3)
         self.assertEqual(self.states(app, self.KITCHEN), ["unknown", "Anna", "unknown"])
 
+    def test_stable_names_refresh_for_assist_but_unknown_stays_quiet(self):
+        app = self.app()
+        ticks(app, 5, 10)
+        for entity, name in ((self.KITCHEN, "Anna"), (self.BATHROOM, "Ben")):
+            reports = [p for p in app.published if p["entity"] == entity]
+            self.assertEqual(self.states(app, entity), ["unknown", name, name, name])
+            self.assertEqual([p["attributes"]["observed_at"] for p in reports[1:]],
+                             [T0 + 15, T0 + 30, T0 + 45])
+        app.dump = lambda: envelope({})
+        ticks(app, 55, 8)
+        self.assertEqual(self.states(app, self.KITCHEN)[4:], ["unknown"])
+        self.assertEqual(len(app.service_calls), 18)
+
     def test_failed_dump_clears_the_answer_and_discards_previous_packets(self):
         app = self.app()
         ticks(app, 5, 3)
