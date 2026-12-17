@@ -85,7 +85,7 @@ class CountingLock:
         self.held -= 1
 
 
-def make_app(args=None, states=None, away_for=3600, missing=(), drop=(), tz=TZ, last_changed=""):
+def make_app(args=None, states=None, away_for=3600, missing=(), drop=(), tz=TZ, last_changed="", now=0):
     """ArrivalUnlock with initialize() actually run and the AppDaemon primitives faked: a settable
     clock (seconds after T0), a scheduler that only records, and states that get_state reads. The
     tracker has been not_home for away_for seconds unless states says otherwise; `missing` entities
@@ -101,7 +101,7 @@ def make_app(args=None, states=None, away_for=3600, missing=(), drop=(), tz=TZ, 
     for entity in missing:
         app.states.pop(entity, None)
         app.attrs = {key: value for key, value in app.attrs.items() if key[0] != entity}
-    app.clock = {"now": T0}
+    app.clock = {"now": T0 + now}
     app.logged, app.timers, app.scheduled = [], [], []
     order = itertools.count()
 
@@ -689,11 +689,155 @@ class Stopping(unittest.TestCase):
             self.assertTrue(message.isascii(), message)
 
 
+def restart(app, seconds, last_changed, states=None):
+    """Stops `app` at T0 + seconds and starts a new one on the same files with the tracker's
+    last_changed at that moment."""
+    advance(app, seconds)
+    app.terminate()
+    return make_app(args={"log_file": str(app.log_file)}, states=states, last_changed=last_changed, now=seconds)
+
+
+def write_state(app, **saved):
+    app.state_file.write_text(json.dumps({"tracker": TRACKER, **saved}), encoding="utf-8")
+    return make_app(args={"log_file": str(app.log_file)}, last_changed=utc(60), now=100)
+
+
+class Restarting(unittest.TestCase):
+    def test_the_state_file_sits_beside_the_log_and_is_ignored_by_git(self):
+        app = make_app(args={"log_file": "/x/arrival_unlock_claudia_log.jsonl"})
+        self.assertEqual(str(app.state_file), "/x/arrival_unlock_claudia_state.json")
+        self.assertEqual(str(make_app(args={"log_file": "/x/a.jsonl", "state_file": "/y/s.json"}).state_file), "/y/s.json")
+
+    def test_a_restart_after_a_blip_keeps_the_absence(self):
+        app = make_app(away_for=120)
+        wifi_away(app, 60, old="unavailable")
+        again = restart(app, 100, utc(60))
+        self.assertEqual(again._away_since, T0 - 120)
+        self.assertFalse(again.state_file.exists())
+        sight(again, 600)
+        self.assertIsNotNone(again._win)
+        self.assertEqual(again._win["away_since"], T0 - 120)
+
+    def test_without_the_state_the_blip_would_restart_the_absence(self):
+        app = make_app(away_for=120)
+        wifi_away(app, 60, old="unavailable")
+        advance(app, 100)
+        app.terminate()
+        app.state_file.unlink()
+        again = make_app(args={"log_file": str(app.log_file)}, last_changed=utc(60), now=100)
+        sight(again, 600)
+        self.assertIsNone(again._win)
+
+    def test_stopping_while_away_writes_the_absence_and_no_temporary_file(self):
+        app = make_app(away_for=120)
+        advance(app, 100)
+        app.terminate()
+        self.assertEqual(json.loads(app.state_file.read_text()),
+                         {"tracker": TRACKER, "away_since": T0 - 120, "stopped_at": T0 + 100})
+        self.assertEqual([p.name for p in app.state_file.parent.glob(app.state_file.name + "*")],
+                         [app.state_file.name])
+
+    def test_stopping_while_home_leaves_no_state(self):
+        app = make_app(away_for=120)
+        advance(app, 50)
+        app.terminate()
+        wifi_home(app, 60)
+        app.terminate()
+        self.assertFalse(app.state_file.exists())
+
+    def test_a_tracker_change_while_stopped_uses_last_changed(self):
+        app = make_app(away_for=120)
+        advance(app, 100)
+        app.terminate()
+        again = make_app(args={"log_file": str(app.log_file)}, last_changed=utc(150), now=200)
+        self.assertEqual(again._away_since, T0 + 150)
+        self.assertFalse(again.state_file.exists())
+
+    def test_a_tracker_that_is_home_at_start_drops_the_state(self):
+        app = make_app(away_for=120)
+        again = restart(app, 100, utc(90), states={TRACKER: "home"})
+        self.assertIsNone(again._away_since)
+        self.assertFalse(again.state_file.exists())
+
+    def test_state_that_does_not_fit_is_ignored(self):
+        cases = {"other tracker": {"tracker": "device_tracker.other", "away_since": T0 - 500, "stopped_at": T0 + 90},
+                 "stopped in the future": {"away_since": T0 - 500, "stopped_at": T0 + 200},
+                 "away after the stop": {"away_since": T0 + 95, "stopped_at": T0 + 90},
+                 "stopped before last_changed": {"away_since": T0 - 500, "stopped_at": T0 + 30},
+                 "not numbers": {"away_since": str(T0 - 500), "stopped_at": T0 + 90},
+                 "booleans": {"away_since": True, "stopped_at": T0 + 90},
+                 "infinite": {"away_since": -math.inf, "stopped_at": T0 + 90},
+                 "not a number": {"away_since": math.nan, "stopped_at": T0 + 90},
+                 "too large to be a float": {"away_since": T0 - 500, "stopped_at": 10 ** 400},
+                 "missing": {"stopped_at": T0 + 90}}
+        for name, saved in cases.items():
+            with self.subTest(name):
+                app = make_app()
+                again = write_state(app, **saved)
+                self.assertEqual(again._away_since, T0 + 60)
+                self.assertFalse(again.state_file.exists())
+        app = make_app()
+        self.assertEqual(write_state(app, away_since=T0 - 500, stopped_at=T0 + 90)._away_since, T0 - 500)
+
+    def test_an_unreadable_state_is_ignored_with_a_warning_and_deleted(self):
+        for content in ("{not json", "[1, 2]", "null"):
+            with self.subTest(content):
+                app = make_app()
+                app.state_file.write_text(content, encoding="utf-8")
+                again = make_app(args={"log_file": str(app.log_file)}, last_changed=utc(60), now=100)
+                self.assertEqual(again._away_since, T0 + 60)
+                self.assertFalse(again.state_file.exists())
+        self.assertTrue(any(level == "WARNING" and "unreadable" in m for level, m in
+                            make_app_with_state("{not json").logged))
+
+    def test_a_state_that_cannot_be_written_is_a_warning(self):
+        app = make_app(args={"state_file": os.path.join(_DIR.name, "no", "such", "dir_state.json")})
+        app.terminate()
+        self.assertTrue(any(level == "WARNING" and "not saved" in m for level, m in app.logged))
+
+
+class RestartEdges(unittest.TestCase):
+    def test_a_saved_absence_starting_at_or_before_the_epoch_is_ignored(self):
+        for away_since in (0, -1, -1e300):
+            with self.subTest(away_since):
+                app = make_app()
+                self.assertEqual(write_state(app, away_since=away_since, stopped_at=T0 + 90)._away_since, T0 + 60)
+
+    def test_stopped_at_is_taken_under_the_lock_with_the_absence(self):
+        app = make_app(away_for=120)
+        advance(app, 100)
+        seen = []
+        real = app._now
+        app._now = lambda: (seen.append(getattr(app._lock, "held", 0)), real())[1]
+        app.terminate()
+        self.assertTrue(seen and all(seen))
+        self.assertEqual(json.loads(app.state_file.read_text())["stopped_at"], T0 + 100)
+
+    def test_a_sighting_after_terminate_opens_no_window(self):
+        app = make_app()
+        app.terminate()
+        app.scheduled.clear()
+        sight(app, 1)
+        self.assertIsNone(app._win)
+        self.assertEqual(app.scheduled, [])
+
+    def test_a_state_file_equal_to_the_log_file_is_refused(self):
+        log = new_log_file()
+        with self.assertRaises(ValueError):
+            make_app(args={"log_file": log, "state_file": log})
+
+
+def make_app_with_state(content):
+    app = make_app()
+    app.state_file.write_text(content, encoding="utf-8")
+    return make_app(args={"log_file": str(app.log_file)}, last_changed=utc(60), now=100)
+
+
 class Config(unittest.TestCase):
     def test_the_arguments_default_and_override(self):
         app = make_app()
         self.assertEqual((app.away_s, app.window_s, app.landing_area), (600, 180, "Landing"))
-        self.assertEqual(make_app(args={"log_file": None}).log_file,
+        self.assertEqual(make_app(args={"log_file": None, "state_file": os.path.join(_DIR.name, "d_state.json")}).log_file,
                          Path(au.__file__).resolve().parent / "arrival_unlock_log.jsonl")
         app = make_app(args={"away_min": 1, "window_s": 30, "landing_area": "Stairs"}, away_for=59)
         sight(app, 0)

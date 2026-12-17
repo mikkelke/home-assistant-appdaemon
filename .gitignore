@@ -4,6 +4,7 @@ apps/people/
 
 # Runtime state written by the apps on the box — must never be tracked or deployed
 *_state.json
+*_state.json.tmp
 *feedback*.json
 
 # Behavioral / recorded data
