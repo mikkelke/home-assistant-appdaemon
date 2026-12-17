@@ -34,7 +34,7 @@ import yaml
 
 import ble_locator_train as trainer
 
-SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "Compression=yes", "rooftop"]
+SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "Compression=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "rooftop"]
 APPS = "/data/appdaemon/apps"
 PRESENCE = f"{APPS}/presence"
 MODEL = f"{PRESENCE}/ble_locator_model.json"
