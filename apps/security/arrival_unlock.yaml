@@ -12,7 +12,7 @@ ArrivalUnlock:
   class: ArrivalUnlock
 
   tracker: device_tracker.mikkels_ofx9p
-  away_min: 10
+  away_min: 2
 
   # The sighting is Bermuda's area sensor for the phone beacon changing to landing_area. The two
   # landing entity ids (landing_distance, landing_online) and the area name Landing are expected
@@ -46,7 +46,7 @@ ArrivalUnlockClaudia:
   class: ArrivalUnlock
 
   tracker: device_tracker.claudias_iphone_2
-  away_min: 10
+  away_min: 2
 
   landing_area_sensor: sensor.claudias_iphone_ble_area
   landing_area: Landing
@@ -74,7 +74,7 @@ ArrivalUnlockKristine:
   class: ArrivalUnlock
 
   tracker: device_tracker.kristines_iphone
-  away_min: 10
+  away_min: 2
 
   landing_area_sensor: sensor.kristines_iphone_ble_area
   landing_area: Landing
