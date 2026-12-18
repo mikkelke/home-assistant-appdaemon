@@ -685,7 +685,7 @@ class Stopping(unittest.TestCase):
         sight(app, 0)
         advance(app, 180)
         wifi_home(app, 1000)
-        self.assertEqual([m.split(",")[0] for m in warnings(app)],
+        self.assertEqual([m.split(",")[0] for m in warnings(app) if "state not saved" not in m],
                          ["ArrivalUnlock: window 1 lost", "ArrivalUnlock: missed record lost"])
         self.assertIsNone(app._win)
         for _, message in app.logged:
@@ -698,6 +698,10 @@ def restart(app, seconds, last_changed, states=None):
     advance(app, seconds)
     app.terminate()
     return make_app(args={"log_file": str(app.log_file)}, states=states, last_changed=last_changed, now=seconds)
+
+
+def saved(app):
+    return json.loads(app.state_file.read_text(encoding="utf-8"))
 
 
 def write_state(app, **saved):
@@ -715,7 +719,7 @@ class Restarting(unittest.TestCase):
         wifi_away(app, 60, old="unavailable")
         again = restart(app, 100, utc(60))
         self.assertEqual(again._away_since, T0 - 120)
-        self.assertFalse(again.state_file.exists())
+        self.assertEqual(saved(again), {"tracker": TRACKER, "away_since": T0 - 120, "tracker_changed": T0 + 60})
         sight(again, 600)
         self.assertIsNotNone(again._win)
         self.assertEqual(again._win["away_since"], T0 - 120)
@@ -761,7 +765,7 @@ class Restarting(unittest.TestCase):
         app.terminate()
         again = make_app(args={"log_file": str(app.log_file)}, last_changed=utc(150), now=200)
         self.assertEqual(again._away_since, T0 + 150)
-        self.assertFalse(again.state_file.exists())
+        self.assertEqual(saved(again), {"tracker": TRACKER, "away_since": T0 + 150, "tracker_changed": T0 + 150})
 
     def test_a_tracker_that_is_home_at_start_drops_the_state(self):
         app = make_app(away_for=120)
@@ -781,24 +785,39 @@ class Restarting(unittest.TestCase):
                  "too large to be a float": {"away_since": T0 - 500, "tracker_changed": 10 ** 400},
                  "missing absence": {"tracker_changed": T0 + 60},
                  "missing change": {"away_since": T0 - 500}}
-        for name, saved in cases.items():
+        for name, case in cases.items():
             with self.subTest(name):
                 app = make_app()
-                again = write_state(app, **saved)
+                again = write_state(app, **case)
                 self.assertEqual(again._away_since, T0 + 60)
-                self.assertFalse(again.state_file.exists())
+                self.assertEqual(saved(again), {"tracker": TRACKER, "away_since": T0 + 60, "tracker_changed": T0 + 60})
         app = make_app()
         self.assertEqual(write_state(app, away_since=T0 - 500, tracker_changed=T0 + 60)._away_since, T0 - 500)
 
-    def test_an_unreadable_state_is_ignored_with_a_warning_and_deleted(self):
+    def test_an_unreadable_state_is_ignored_with_a_warning_and_replaced(self):
         for content in ("{not json", "[1, 2]", "null"):
             with self.subTest(content):
                 app = make_app()
                 app.state_file.write_text(content, encoding="utf-8")
                 again = make_app(args={"log_file": str(app.log_file)}, last_changed=utc(60), now=100)
                 self.assertEqual(again._away_since, T0 + 60)
-                self.assertFalse(again.state_file.exists())
+                self.assertEqual(saved(again), {"tracker": TRACKER, "away_since": T0 + 60, "tracker_changed": T0 + 60})
                 self.assertEqual(any("unreadable" in m for m in warnings(again)), content == "{not json")
+
+    def test_the_absence_is_saved_when_the_tracker_leaves_without_a_stop(self):
+        app = make_app()
+        wifi_home(app, 10)
+        self.assertFalse(app.state_file.exists())
+        wifi_away(app, 20)
+        self.assertEqual(saved(app), {"tracker": TRACKER, "away_since": T0 + 20, "tracker_changed": T0 + 20})
+        again = make_app(args={"log_file": str(app.log_file)}, last_changed=utc(20), now=40)
+        self.assertEqual(again._away_since, T0 + 20)
+
+    def test_the_state_is_removed_when_the_tracker_comes_home(self):
+        app = make_app(away_for=120)
+        self.assertTrue(app.state_file.exists())
+        wifi_home(app, 30)
+        self.assertFalse(app.state_file.exists())
 
     def test_a_state_that_cannot_be_written_is_a_warning(self):
         app = make_app(args={"log_file": os.path.join(_DIR.name, "no", "such", "dir_log.jsonl")})

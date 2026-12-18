@@ -157,8 +157,10 @@ class ArrivalUnlock(hass.Hass):
         saved = self._load_state()
         tracker = self.get_state(self.tracker_entity, attribute="all") or {}
         self._tracker_changed = epoch_of(tracker.get("last_changed"))
-        if tracker.get("state") != "home":
-            self._away_since = self._restored(saved, self._tracker_changed)
+        with self._lock:
+            if tracker.get("state") != "home":
+                self._away_since = self._restored(saved, self._tracker_changed)
+            self._save_state()
 
         self.listen_state(self._on_area, self.area_entity, new=self.landing_area)
         self.listen_state(self._on_online, self.online_entity)
@@ -175,24 +177,18 @@ class ArrivalUnlock(hass.Hass):
     def terminate(self):
         with self._lock:
             self._stopped = True
-            away_since, changed = self._away_since, self._tracker_changed
-        self._save_state(away_since, changed)
+            self._save_state()
         self._close()
 
     def _load_state(self):
-        """The saved state as a dict, None when there is none or it cannot be read. The file is
-        deleted either way, so a stale one is never read twice."""
+        """The saved state as a dict, None when there is none or it cannot be read."""
         try:
             saved = json.loads(self.state_file.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as e:
             self.log(f"ArrivalUnlock: state {self.state_file} unreadable, ignored: {e!a}", level="WARNING")
-            saved = None
-        try:
-            self.state_file.unlink(missing_ok=True)
-        except OSError as e:
-            self.log(f"ArrivalUnlock: could not delete {self.state_file}: {e!a}", level="WARNING")
+            return None
         return saved if isinstance(saved, dict) else None
 
     def _restored(self, saved, changed):
@@ -208,7 +204,10 @@ class ArrivalUnlock(hass.Hass):
                  f"restart", level="INFO")
         return away_since
 
-    def _save_state(self, away_since, changed):
+    def _save_state(self):
+        """Written on every change because AppDaemon may skip terminate() when its stop times out.
+        Call with self._lock held."""
+        away_since, changed = self._away_since, self._tracker_changed
         try:
             if away_since is None or changed is None:
                 self.state_file.unlink(missing_ok=True)
@@ -321,8 +320,10 @@ class ArrivalUnlock(hass.Hass):
             if new != "home":
                 if old == "home" or self._away_since is None:
                     self._away_since = now
+                self._save_state()
                 return
             away_since, self._away_since = self._away_since, None
+            self._save_state()
             win = self._win
             if win is not None and win["wifi_home"] is None:
                 win["wifi_home"] = now
