@@ -174,8 +174,8 @@ class ArrivalUnlock(hass.Hass):
         with self._lock:
             self._stopped = True
             away_since, stopped_at = self._away_since, self._now()
-        self._close()
         self._save_state(away_since, stopped_at)
+        self._close()
 
     def _load_state(self):
         """The saved state as a dict, None when there is none or it cannot be read. The file is
