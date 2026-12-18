@@ -169,18 +169,24 @@ def open_door(app, seconds):
     app._on_door(DOOR, None, "off", "on", {})
 
 
+def tracker_event(app, old, new):
+    """The tracker's attribute="all" callback, carrying the event's own last_changed."""
+    app._on_tracker(TRACKER, "all", {"state": old, "last_changed": utc(-99999)},
+                    {"state": new, "last_changed": app.attrs.get((TRACKER, "last_changed"))}, {})
+
+
 def wifi_home(app, seconds, old="not_home"):
     advance(app, seconds)
     app.states[TRACKER] = "home"
     app.attrs[(TRACKER, "last_changed")] = utc(seconds)
-    app._on_tracker(TRACKER, None, old, "home", {})
+    tracker_event(app, old, "home")
 
 
 def wifi_away(app, seconds, old="home"):
     advance(app, seconds)
     app.states[TRACKER] = "not_home"
     app.attrs[(TRACKER, "last_changed")] = utc(seconds)
-    app._on_tracker(TRACKER, None, old, "not_home", {})
+    tracker_event(app, old, "not_home")
 
 
 def keypad(app, seconds, by, old=None):
@@ -266,7 +272,7 @@ class Arming(unittest.TestCase):
                 wifi_away(app, 10)
                 advance(app, 400)
                 app.states[TRACKER] = state
-                app._on_tracker(TRACKER, None, "not_home", state, {})
+                tracker_event(app, "not_home", state)
                 wifi_away(app, 405, old=state)
                 sight(app, 610)
                 self.assertEqual([delay for delay, _ in app.scheduled], [180])
@@ -292,7 +298,7 @@ class Arming(unittest.TestCase):
 
     def test_after_an_app_start_away_the_absence_is_the_trackers_last_changed(self):
         app = make_app(away_for=30)
-        app._on_tracker(TRACKER, None, "not_home", "unavailable", {})
+        tracker_event(app, "not_home", "unavailable")
         sight(app, 569)
         self.assertEqual(app.scheduled, [])
         sight(app, 570)
@@ -624,14 +630,14 @@ class Missed(unittest.TestCase):
 
     def test_a_flip_with_no_known_absence_is_not_missed(self):
         app = make_app(states={TRACKER: "home"})
-        app._on_tracker(TRACKER, None, "unavailable", "home", {})
+        tracker_event(app, "unavailable", "home")
         self.assertEqual(lines(app), [])
 
     def test_a_state_between_away_and_home_keeps_the_absence(self):
         app = make_app(states={TRACKER: "home"})
         wifi_away(app, 10)
         advance(app, 500)
-        app._on_tracker(TRACKER, None, "not_home", "unavailable", {})
+        tracker_event(app, "not_home", "unavailable")
         wifi_home(app, 700, old="unavailable")
         self.assertEqual([(row["kind"], row["away_since"]) for row in lines(app)], [("missed", iso(10))])
 
@@ -750,6 +756,24 @@ class Restarting(unittest.TestCase):
         self.assertIsNotNone(app._win)
         app._close = lambda wid=None: self.assertTrue(app.state_file.exists())
         app.terminate()
+
+    def test_a_late_callback_saves_its_own_last_changed_not_the_current_one(self):
+        app = make_app(away_for=120)
+        advance(app, 60)
+        app.attrs[(TRACKER, "last_changed")] = utc(90)
+        app._on_tracker(TRACKER, "all", {"state": "unavailable", "last_changed": utc(-120)},
+                        {"state": "not_home", "last_changed": utc(60)}, {})
+        self.assertEqual(saved(app)["tracker_changed"], T0 + 60)
+        again = restart(app, 100, utc(90))
+        self.assertNotEqual(again._away_since, T0 - 120)
+
+    def test_an_attribute_only_update_changes_nothing(self):
+        app = make_app(away_for=120)
+        before = app._tracker_changed
+        advance(app, 60)
+        app._on_tracker(TRACKER, "all", {"state": "not_home", "last_changed": utc(-120)},
+                        {"state": "not_home", "last_changed": utc(-120)}, {})
+        self.assertEqual((app._away_since, app._tracker_changed), (T0 - 120, before))
 
     def test_stopping_while_home_leaves_no_state(self):
         app = make_app(away_for=120)
@@ -887,7 +911,7 @@ class Config(unittest.TestCase):
     def test_it_listens_to_the_area_changing_to_the_landing_and_to_the_other_four_entities(self):
         app = make_app()
         self.assertEqual([(c.args[1], c.kwargs) for c in app.listen_state.call_args_list],
-                         [(AREA, {"new": LANDING}), (ONLINE, {}), (TRACKER, {}), (DOOR, {"new": "on"}),
+                         [(AREA, {"new": LANDING}), (ONLINE, {}), (TRACKER, {"attribute": "all"}), (DOOR, {"new": "on"}),
                           (KEYPAD, {"attribute": "changed_by"})])
 
     def test_the_absence_at_start_comes_from_the_trackers_last_changed(self):

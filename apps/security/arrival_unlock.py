@@ -164,7 +164,7 @@ class ArrivalUnlock(hass.Hass):
 
         self.listen_state(self._on_area, self.area_entity, new=self.landing_area)
         self.listen_state(self._on_online, self.online_entity)
-        self.listen_state(self._on_tracker, self.tracker_entity)
+        self.listen_state(self._on_tracker, self.tracker_entity, attribute="all")
         self.listen_state(self._on_door, self.door_entity, new="on")
         self.listen_state(self._on_keypad, self.keypad_entity, attribute="changed_by")
         mode = ("measurement only, nothing is unlocked" if self.switch_entity is None
@@ -313,7 +313,11 @@ class ArrivalUnlock(hass.Hass):
                 self._proxy_online = self._now()
 
     def _on_tracker(self, entity, attribute, old, new, kwargs):
-        changed = epoch_of(self.get_state(self.tracker_entity, attribute="last_changed"))
+        old = (old or {}).get("state")
+        changed = epoch_of((new or {}).get("last_changed"))
+        new = (new or {}).get("state")
+        if new == old:
+            return
         now = self._now()
         with self._lock:
             self._tracker_changed = changed
