@@ -110,6 +110,7 @@ class World:
         self.args["run_mode"] = "sleep"
         self.args["on_below"], self.args["off_at"] = 40, 42
         self.args["preload_from"] = None
+        self.args["awake_minutes"] = 0
         self.args.update(args or {})
         self.state_file = Path(self.args["state_file"])
         self.log_file = Path(self.args["log_file"])
@@ -290,6 +291,9 @@ class Base(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
         return World(tmp, **kw)
+
+    def evening(self, clock=at(21, 0), **states):
+        return self.world(now=clock, args={"preload_from": "21:00"}, **states)
 
     def night(self, humidity=35.0, **kw):
         """Sleep mode on, window closed, a dry room: the humidifier is running in sleep mode."""
@@ -483,6 +487,26 @@ class MorningDrying(Base):
         state, attrs = w.sensor()
         self.assertEqual(state, "drying")
         self.assertIn("Drying", attrs["reason"])
+
+    def test_sleep_mode_off_for_less_than_awake_minutes_does_not_dry(self):
+        w = self.night(38, args={"awake_minutes": 5})
+        w.tick(5 * H)
+        calls = len(w.calls)
+        w.sleep(False)
+        w.tick(2 * MIN)
+        w.sleep(True)
+        w.tick_for(30 * MIN)
+        self.assertNotIn(DRYING_MODE, w.calls[calls:])
+
+    def test_sleep_mode_off_for_awake_minutes_dries_the_wick(self):
+        w = self.night(38, args={"awake_minutes": 5})
+        w.tick(5 * H)
+        calls = len(w.calls)
+        w.sleep(False)
+        self.assertNotIn(DRYING_MODE, w.calls[calls:])
+        self.assertIn(("_tick", 5 * MIN + 1), w.timers)
+        w.tick(5 * MIN + 1)
+        self.assertEqual(w.calls[calls:], [DRYING_MODE])
 
     def test_drying_is_turned_off_after_two_hours_and_not_before(self):
         w = self.night(38)
@@ -729,10 +753,22 @@ class AutoDry(Base):
         w.sleep(True)
         self.assertEqual(w.calls, [TURN_ON, SLEEP_MODE])
 
-    def test_a_humidifier_drying_itself_after_our_stop_is_not_turned_off_again(self):
+    def test_at_night_a_humidifier_drying_itself_after_our_stop_is_turned_off_at_once(self):
         w = self.night(38)
         w.lingers = True
         w.humidity(43)
+        w.tick(bh.RETRY_S)
+        self.assertEqual(w.calls[-2:], [TURN_OFF, TURN_OFF])
+        self.assertEqual(w.device["state"], "off")
+        sent = len(w.calls)
+        w.tick_for(2 * H)
+        self.assertEqual(len(w.calls), sent)
+
+    def test_a_humidifier_drying_itself_after_our_stop_is_not_turned_off_again(self):
+        w = self.evening()
+        w.lingers = True
+        w.humidity(38)
+        w.humidity(46)
         self.assertEqual(w.calls[-1], TURN_OFF)
         sent = len(w.calls)
         self.assertEqual(w.device, {"state": "on", "mode": "drying_filter"})
@@ -743,7 +779,8 @@ class AutoDry(Base):
         self.assertEqual([r["kind"] for r in w.run_log()], ["humidify"])
 
     def test_a_stop_for_an_open_window_is_not_repeated_while_the_humidifier_dries_itself(self):
-        w = self.night(38)
+        w = self.evening()
+        w.humidity(38)
         w.lingers = True
         w.window(True)
         sent = len(w.calls)
@@ -762,9 +799,10 @@ class AutoDry(Base):
         self.assertEqual(w.calls.count(TURN_OFF), 2)
 
     def test_an_auto_drying_that_outlasts_its_window_is_turned_off_once(self):
-        w = self.night(38)
+        w = self.evening()
         w.lingers = True
-        w.humidity(43)
+        w.humidity(38)
+        w.humidity(46)
         sent = len(w.calls)
         w.tick_for(bh.AUTO_DRY_S + 10 * MIN)
         self.assertEqual(w.calls[sent:], [TURN_OFF])
@@ -1694,9 +1732,6 @@ class HumiditySources(Base):
 class BeforeBed(Base):
     """The evening's window, 21:00 to 02:00 as the yaml has it: the night's rule on the same humidity
     while sleep mode is still off, in high while the room is empty."""
-
-    def evening(self, clock=at(21, 0), **states):
-        return self.world(now=clock, args={"preload_from": "21:00"}, **states)
 
     def test_it_starts_at_21_00_in_a_dry_room_and_not_a_second_before(self):
         w = self.evening(at(20, 0))

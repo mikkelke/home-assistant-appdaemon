@@ -8,8 +8,8 @@
 # humidity, off from off_at %, in run_mode (the quietest). Before bed: the same rule from
 # preload_from until sleep mode turns on, at the latest until preload_until, while `person` is home
 # and the window is closed; in preload_mode while `occupancy` is off, in run_mode while it is on or
-# unreadable. Morning: when sleep mode turns off after a night or an evening in which it ran (or
-# preload_until passes without sleep mode), drying_mode for drying_hours. Outside the evening's
+# unreadable. Morning: when sleep mode has been off awake_minutes after a night or an evening in
+# which it ran (or preload_until passes without sleep mode), drying_mode for drying_hours. Outside the evening's
 # window, sleep mode off and the humidifier on = manual use, left alone. Water: one push to
 # notify_target per empty spell, while `person` is home or on arrival, held until the evening's
 # window or the night is over. When sleep mode turns off in the morning and fewer than night_hours
@@ -54,6 +54,8 @@ BedroomHumidifier:
   preload_mode: high
   drying_mode: drying_filter
   drying_hours: 2
+  # Sleep mode must stay off this long before the morning drying starts.
+  awake_minutes: 5
   # Humidifying hours per tank and the most a night uses.
   tank_hours: 18
   night_hours: 10

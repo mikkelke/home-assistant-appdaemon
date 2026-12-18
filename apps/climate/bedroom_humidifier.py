@@ -30,7 +30,7 @@ humidity is unreadable. The stamps come from AppDaemon's cached state, which mov
 or attribute changes, so a sensor that repeats its value looks as old as its last change.
 
 MORNING. A night in which the humidifier ran leaves the wick wet, and so does a run before bed. When
-sleep mode turns off, or the evening's window ends without sleep mode, the app sets `drying_mode`
+sleep mode has been off for `awake_minutes`, or the evening's window ends without sleep mode, the app sets `drying_mode`
 (drying_filter) and, `drying_hours` later, turns the humidifier off if it is still drying. Sleep mode
 turning on again cancels the drying; a drying that could not be started is not retried until the
 next morning. Either way the wick stays marked wet, so the next morning dries it even after a night
@@ -43,9 +43,10 @@ AUTO-DRY. After it is turned off the device dries its wick by itself, reporting 
 and then reports state off with mode drying_filter. That is off, not a run, not manual use and not a
 drying: whether the humidifier is running is read from its state and action (its mode only when the
 action is missing), and the morning drying below is sent regardless of the mode the device reports.
-For AUTO_DRY_S after a stop the app sent itself, a humidifier that reads drying is left alone instead
-of being turned off again, which would flash its light once more; a drying started by hand within that
-time is left alone too.
+While sleep mode is on that drying is turned off at once, since it is loud and the morning drying dries
+the wick anyway. Otherwise, for AUTO_DRY_S after a stop the app sent itself, a humidifier that reads
+drying is left alone instead of being turned off again, which would flash its light once more; a drying
+started by hand within that time is left alone too.
 
 WATER. The water level reads empty, low, medium or high (PySwitchbot's HumidifierWaterLevel). An
 empty tank pushes `notify_target` once while `person` is home, or on arrival when not; while the evening's
@@ -217,6 +218,7 @@ class BedroomHumidifier(hass.Hass):
         self.on_below = float(a.get("on_below", 38))
         self.off_at = float(a.get("off_at", 45))
         self.drying_s = float(a.get("drying_hours", 2)) * 3600
+        self.awake_s = float(a.get("awake_minutes", 0)) * 60
         self.tank_s = float(a.get("tank_hours", 18)) * 3600
         self.night_s = float(a.get("night_hours", 10)) * 3600
         here = Path(__file__).resolve().parent
@@ -226,6 +228,8 @@ class BedroomHumidifier(hass.Hass):
             raise ValueError("BedroomHumidifier: on_below must be below off_at")
         if self.drying_s <= 0:
             raise ValueError("BedroomHumidifier: drying_hours must be positive")
+        if self.awake_s < 0:
+            raise ValueError("BedroomHumidifier: awake_minutes must not be negative")
         if self.tank_s <= 0 or self.night_s <= 0:
             raise ValueError("BedroomHumidifier: tank_hours and night_hours must be positive")
         if not (
@@ -261,6 +265,7 @@ class BedroomHumidifier(hass.Hass):
         self._sent_at = 0.0
         self._not_before = 0.0
         self._stopped_at = 0.0
+        self._awake_since = 0.0
         self._off_reason = None
         self._water_next_push_at = 0.0
         self._water_waiting = False
@@ -448,6 +453,9 @@ class BedroomHumidifier(hass.Hass):
                 self._off_reason = "Sleep mode off"
             if self._wick == WICK_WET:
                 self._wick = WICK_DUE
+                self._awake_since = now
+                if self.awake_s:
+                    self.run_in(self._tick, self.awake_s + 1)
         if self._phase() and kind == "humidify" and self._wick == WICK_DRY:
             self._wick = WICK_WET
         self._track(now, kind, humidity, source)
@@ -559,6 +567,9 @@ class BedroomHumidifier(hass.Hass):
 
     def _decide_day(self, now, kind, mode):
         if self._wick == WICK_DUE:
+            if now < self._awake_since + self.awake_s:
+                self._reason = f"Sleep mode is off, drying the wick from {_clock(self._awake_since + self.awake_s)}"
+                return None
             self._reason = "Sleep mode is off, drying the wick"
             return DRY, "Sleep mode off"
         if self._wick == WICK_DRYING:
@@ -584,8 +595,8 @@ class BedroomHumidifier(hass.Hass):
         return None
 
     def _guard_auto_dry(self, now, kind, decision):
-        """A humidifier drying itself after the app's own stop is not turned off again."""
-        if decision is None or decision[0] != STOP or kind != "dry" or now - self._stopped_at >= AUTO_DRY_S:
+        """Outside sleep mode, a humidifier drying itself after the app's own stop is not turned off again."""
+        if self._asleep or decision is None or decision[0] != STOP or kind != "dry" or now - self._stopped_at >= AUTO_DRY_S:
             return decision
         self._reason = "The humidifier is drying its wick after the stop"
         return None
