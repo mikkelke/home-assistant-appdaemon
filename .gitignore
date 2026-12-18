@@ -38,3 +38,6 @@ __pycache__/
 !apps/appliances/tests/tapes/*.json
 apps/home_pulse/house_events_backfill.json
 apps/home_pulse/house_scenarios_backfill.json
+
+# Local agent session notes
+.claude/
