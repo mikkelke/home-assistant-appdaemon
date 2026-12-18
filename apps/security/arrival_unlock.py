@@ -10,10 +10,10 @@ locked and `door` reads off. Any state but home counts as away. The absence star
 from home the app saw, so a blip through unavailable or an HA restart, which both move last_changed,
 does not restart it; when the app has seen no such change since it started, last_changed is used.
 
-STATE. When the app stops while the tracker is away, it writes that absence start to state_file
-(log_file's stem + _state.json). On start it reads and deletes the file and keeps
-the stored start when the file names the same tracker, the tracker is still away and has not changed
-since the app stopped (last_changed equal to the saved one), else last_changed is used.
+STATE. At start and on every tracker state change, save the absence and the tracker's last_changed
+to state_file (log_file's stem + _state.json), or remove the file when home. AppDaemon can skip
+terminate(). At start reuse the saved absence only for the same away tracker with an unchanged
+last_changed. Otherwise use last_changed.
 
 WINDOW. Opens on a sighting while armed and no window is open: `landing_area_sensor`, Bermuda's area
 sensor for the phone beacon, changing to landing_area. That moment is the would-be unlock. The area
@@ -117,13 +117,12 @@ def armed(tracker, changed, lock, door, now, away_s):
 class ArrivalUnlock(hass.Hass):
     def initialize(self):
         # Guards the state below: callbacks, timers and terminate() can run on different threads.
-        # No AppDaemon call is made while it is held, since those wait for the event loop.
+        # Never wait for the AppDaemon event loop under this lock. Logging is synchronous.
         self._lock = threading.RLock()
         self._win = None
         self._ids = itertools.count(1)
         self._proxy_online = None
         self._away_since = None
-        self._tracker_changed = None
         self._door_opened = None
         self._last_start = None
         self._landing_seen = None
@@ -156,13 +155,14 @@ class ArrivalUnlock(hass.Hass):
         self._tz = self.get_now().tzinfo
         saved = self._load_state()
         tracker = self.get_state(self.tracker_entity, attribute="all") or {}
-        self._tracker_changed = epoch_of(tracker.get("last_changed"))
+        changed = epoch_of(tracker.get("last_changed"))
         if tracker.get("state") != "home":
-            self._away_since = self._restored(saved, self._tracker_changed)
+            self._away_since = self._restored(saved, changed)
+        self._save_state(changed)
 
         self.listen_state(self._on_area, self.area_entity, new=self.landing_area)
         self.listen_state(self._on_online, self.online_entity)
-        self.listen_state(self._on_tracker, self.tracker_entity)
+        self.listen_state(self._on_tracker, self.tracker_entity, attribute="all")
         self.listen_state(self._on_door, self.door_entity, new="on")
         self.listen_state(self._on_keypad, self.keypad_entity, attribute="changed_by")
         mode = ("measurement only, nothing is unlocked" if self.switch_entity is None
@@ -175,24 +175,17 @@ class ArrivalUnlock(hass.Hass):
     def terminate(self):
         with self._lock:
             self._stopped = True
-            away_since, changed = self._away_since, self._tracker_changed
-        self._save_state(away_since, changed)
         self._close()
 
     def _load_state(self):
-        """The saved state as a dict, None when there is none or it cannot be read. The file is
-        deleted either way, so a stale one is never read twice."""
+        """The saved state as a dict, None when there is none or it cannot be read."""
         try:
             saved = json.loads(self.state_file.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as e:
             self.log(f"ArrivalUnlock: state {self.state_file} unreadable, ignored: {e!a}", level="WARNING")
-            saved = None
-        try:
-            self.state_file.unlink(missing_ok=True)
-        except OSError as e:
-            self.log(f"ArrivalUnlock: could not delete {self.state_file}: {e!a}", level="WARNING")
+            return None
         return saved if isinstance(saved, dict) else None
 
     def _restored(self, saved, changed):
@@ -208,7 +201,9 @@ class ArrivalUnlock(hass.Hass):
                  f"restart", level="INFO")
         return away_since
 
-    def _save_state(self, away_since, changed):
+    def _save_state(self, changed):
+        """Serialize writes with tracker changes so an older snapshot cannot replace a newer one."""
+        away_since = self._away_since
         try:
             if away_since is None or changed is None:
                 self.state_file.unlink(missing_ok=True)
@@ -314,15 +309,20 @@ class ArrivalUnlock(hass.Hass):
                 self._proxy_online = self._now()
 
     def _on_tracker(self, entity, attribute, old, new, kwargs):
-        changed = epoch_of(self.get_state(self.tracker_entity, attribute="last_changed"))
+        old_state = (old or {}).get("state")
+        changed = epoch_of((new or {}).get("last_changed"))
+        new_state = (new or {}).get("state")
+        if new_state == old_state:  # attribute-only update
+            return
         now = self._now()
         with self._lock:
-            self._tracker_changed = changed
-            if new != "home":
-                if old == "home" or self._away_since is None:
+            if new_state != "home":
+                if old_state == "home" or self._away_since is None:
                     self._away_since = now
+                self._save_state(changed)
                 return
             away_since, self._away_since = self._away_since, None
+            self._save_state(changed)
             win = self._win
             if win is not None and win["wifi_home"] is None:
                 win["wifi_home"] = now
