@@ -18,8 +18,7 @@ A device with a replace-by day (upcoming_battery_age) that has not passed gets a
 DUE_TIME that day, low condition or not; offline rows stay untimed. A day from the model's median
 lifetime reads as approximate.
 
-Every condition carries a push key that is unique per episode; `pushed_by` models belong to another
-app's notifications and have none. A replace-by day alone is never pushed.
+Every condition carries a push key that is unique per episode. A replace-by day alone is never pushed.
 
 A Rober2 part is due once it has no cleaning time left; that row carries the part's action and is
 pushed once per episode. Before that the part's row is timed at DUE_TIME on the day its cleaning time
@@ -168,7 +167,6 @@ def parse_inventory(raw):
             "days": max(1, int(cfg.get("days", 1))),
             "drop": float(drop) if drop is not None else None,
             "rise": float(cfg["rise"]) if cfg.get("rise") is not None else None,
-            "pushed_by": cfg.get("pushed_by") or None,
             "trend": bool(cfg.get("trend", True)),
             "empty": float(cfg.get("empty", 0)),
         }
@@ -334,7 +332,7 @@ def battery_row(entity, device, model, st, value, facts, now):
     """(row, push key) for the device, or None: an open condition, else its replace-by day. Offline
     outranks low; a low row is timed at the replace-by day when there is one."""
     st = st or {}
-    key_base = None if model["pushed_by"] else f"battery:{entity}"
+    key_base = f"battery:{entity}"
     if value is None and "off_ep" in st:
         since = parse_iso(st.get("off_since"))
         start = since or parse_iso(st.get("off_seen")) or parse_iso(st["off_ep"])
@@ -344,7 +342,7 @@ def battery_row(entity, device, model, st, value, facts, now):
                      model["action"] if offline_only else None, *_age_parts(facts, now), model["cell"]]
             row = make_row(BATTERY_ID_PREFIX + entity, "maint", device["name"], fit_parts(parts),
                            icon=OFFLINE_ICON, area=device["area"], audience="admin")
-            return row, (f"{key_base}:offline:{st['off_ep']}" if key_base else None)
+            return row, f"{key_base}:offline:{st['off_ep']}"
     due = _replace_by(facts, model, now)
     low = "low_since" in st
     if not low and due is None:
@@ -353,7 +351,7 @@ def battery_row(entity, device, model, st, value, facts, now):
     row = make_row(BATTERY_ID_PREFIX + entity, "maint", battery_title(device["name"], model["cell"]), fit_parts(parts),
                    at=datetime.combine(due[0], DUE_TIME, HOUSE_TZ) if due else None,
                    icon=ACTION_ICONS[model["action"]] if low else DUE_ICON, area=device["area"], audience="admin")
-    return row, (f"{key_base}:low:{st['low_since']}" if low and key_base else None)
+    return row, (f"{key_base}:low:{st['low_since']}" if low else None)
 
 
 # ---------------------------------------------------------------- Rober2

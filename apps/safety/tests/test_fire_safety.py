@@ -2161,11 +2161,15 @@ class CookingModeSuppression(_FrozenTimeTestCase):
 
 
 class FaultThrottle(_FrozenTimeTestCase):
-    async def test_battery_low_pushes_and_throttles_48h(self):
-        # last_self_test_at recent so only the battery_low fault is in play (a fresh
-        # install's default last_self_test_at=None would also fire test_overdue here).
+    async def test_a_low_battery_is_not_pushed_here(self):
         app = _make_app(last_self_test_at=FIXED_NOW - timedelta(days=1))
         app.states[app.battery_entity] = "10"
+        await app._check_faults(FIXED_NOW)
+        await asyncio.gather(*app._test_tasks)
+        self.assertEqual(app.mobile_notifier.calls, [])
+
+    async def test_a_fault_push_throttles_48h(self):
+        app = _make_app(last_self_test_at=None)
         await app._check_faults(FIXED_NOW)
         await asyncio.gather(*app._test_tasks)  # fault pushes run detached
         self.assertEqual(len(app.mobile_notifier.calls), 1)
@@ -2191,15 +2195,13 @@ class FaultThrottle(_FrozenTimeTestCase):
         self.assertEqual(app.mobile_notifier.calls, [])
 
     async def test_health_push_targets_mikkel_directly_not_home(self):
-        app = _make_app(last_self_test_at=FIXED_NOW - timedelta(days=1))
-        app.states[app.battery_entity] = "10"
+        app = _make_app(last_self_test_at=None)
         await app._check_faults(FIXED_NOW)
         await asyncio.gather(*app._test_tasks)
         self.assertEqual(app.mobile_notifier.calls[0]["target"], ["mikkel"])
 
     async def test_throttle_not_stamped_on_push_failure_and_retries_next_call(self):
-        app = _make_app(last_self_test_at=FIXED_NOW - timedelta(days=1))
-        app.states[app.battery_entity] = "10"
+        app = _make_app(last_self_test_at=None)
 
         async def failing_notify(**kwargs):
             raise RuntimeError("boom")
@@ -2215,29 +2217,27 @@ class FaultThrottle(_FrozenTimeTestCase):
         await app._check_faults(FIXED_NOW + timedelta(seconds=1))
         await asyncio.gather(*app._test_tasks)
         self.assertEqual(len(app.mobile_notifier.calls), 1)
-        self.assertIn("battery_low", app.last_fault_push_at)
+        self.assertIn("test_overdue", app.last_fault_push_at)
 
     async def test_throttle_not_stamped_when_real_notifier_delivers_to_nobody(self):
         """MobileNotifier.notify() returning 0 (delivered to nobody) must be treated as
         a failure by _notify/the throttle - using the REAL notifier here (not a fake) so
         a "resolved zero services" bug can't hide behind a mock that always reports
         success."""
-        app = _make_app(last_self_test_at=FIXED_NOW - timedelta(days=1))
-        app.states[app.battery_entity] = "10"
+        app = _make_app(last_self_test_at=None)
         app.mobile_notifier = _make_real_mobile_notifier(device_mapping={})
         await app._check_faults(FIXED_NOW)
         await asyncio.gather(*app._test_tasks)
         self.assertEqual(app.last_fault_push_at, {})
 
     async def test_throttle_stamped_when_real_notifier_delivers(self):
-        app = _make_app(last_self_test_at=FIXED_NOW - timedelta(days=1))
-        app.states[app.battery_entity] = "10"
+        app = _make_app(last_self_test_at=None)
         app.mobile_notifier = _make_real_mobile_notifier(
             device_mapping={"mikkel": ["notify.mobile_app_mikkels_phone"]}
         )
         await app._check_faults(FIXED_NOW)
         await asyncio.gather(*app._test_tasks)
-        self.assertIn("battery_low", app.last_fault_push_at)
+        self.assertIn("test_overdue", app.last_fault_push_at)
 
 
 class MonthlySelfTest(_FrozenTimeTestCase):

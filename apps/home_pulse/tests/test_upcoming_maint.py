@@ -29,7 +29,6 @@ BLIND = model(action="charge", low=25)
 YALE = model(cell="lithium AA (rechargeable)", action="recharge", drop=15, trend=False)
 ZG204ZM = model(cell="LADDA AAA NiMH", action="recharge", low=35, days=2, trend=False)
 PARASOLL = model(cell="1x LADDA AAA NiMH", action="recharge", trend=False)
-OWNED = model(cell="built-in rechargeable", action="charge", low=40, pushed_by="fire_safety")
 DEVICE = {"model": "m", "name": "Dining room window 1", "area": "dining_room", "history_from": None}
 ENTITY = "sensor.dining_room_window_1_battery"
 
@@ -279,13 +278,6 @@ class RowTextTests(unittest.TestCase):
         self.assertEqual(maint.fit_parts(["a" * 50, "b" * 9, "c"]), "a" * 50 + ", c")
         self.assertEqual(maint.fit_parts(["a", "", None, "b"]), "a, b")
 
-    def test_another_apps_conditions_get_rows_but_no_push_key(self):
-        st = feed(OWNED, [(T0, 40), (T0 + 2 * HOUR, 40)])
-        row, key = row_of(OWNED, st, 40, T0 + 2 * HOUR)
-        self.assertEqual(row["detail"], "charge, built-in rechargeable")
-        self.assertIsNone(key)
-        st = maint.step_battery(st, OWNED, None, T0 + 3 * HOUR)
-        self.assertIsNone(row_of(OWNED, st, None, T0 + 30 * HOUR)[1])
 
 
 class Rober2Tests(unittest.TestCase):

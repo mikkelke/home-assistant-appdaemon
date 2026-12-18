@@ -2,8 +2,8 @@
 Fire Safety - Bosch Twinguard (kitchen ceiling, zigbee2mqtt) phase machine.
 
 Publishes ``sensor.fire_safety`` (state = phase). Six phases: clear, pre_alarm, alarm,
-hushed, cooldown, offline. Health (battery/self-test/offline) rides as attributes and a
-throttled daily push; it never becomes a phase of its own except "offline" (device itself
+hushed, cooldown, offline. Health (battery/self-test/offline) rides as attributes; self-test
+and offline also get a throttled push (a low battery is a HouseUpcoming task); it never becomes a phase of its own except "offline" (device itself
 unreachable > 30 min).
 
 Never touches locks or burglar features, and never writes anything to the device's own
@@ -1088,16 +1088,12 @@ class FireSafety(hass.Hass):
     def _cooking_active(self, now):
         return self.cooking_until is not None and now < self.cooking_until
 
-    # ---------- faults (battery/self-test/offline) ----------
+    # ---------- faults (self-test/offline; the battery is a HouseUpcoming task) ----------
 
     async def _check_faults(self, now):
-        battery = await self._read_float(self.battery_entity)
-        battery_low = battery is not None and battery < self.battery_low_pct
         test_overdue = self.last_self_test_at is None or (now - self.last_self_test_at) > timedelta(days=self.test_overdue_days)
 
         faults = {}
-        if battery_low:
-            faults["battery_low"] = f"Kitchen smoke alarm battery is low ({battery:.0f}%)."
         if test_overdue:
             faults["test_overdue"] = f"Kitchen smoke alarm hasn't self-tested in over {self.test_overdue_days} days."
         if self.phase == "offline":

@@ -407,11 +407,11 @@ class PushTests(unittest.TestCase):
         self.app._on_push_time({})
         drain(self.app)
 
-    def test_one_push_to_mikkel_without_the_conditions_other_apps_push(self):
+    def test_one_push_to_mikkel_with_every_open_condition(self):
         self.push()
         self.assertEqual(len(self.app.notifier.sent), 1)
         sent = self.app.notifier.sent[0]
-        self.assertEqual((sent["title"], sent["message"]), ("Maintenance due", "Rober2 filter, Bathroom door battery"))
+        self.assertEqual((sent["title"], sent["message"]), ("Maintenance due", "Rober2 filter, Kitchen smoke alarm batteries, Bathroom door battery"))
         self.assertEqual((sent["target"], sent["link"]), (["mikkel"], "/dashboard-rooftop/home#now"))
         shown = rows(self.app)
         self.assertEqual(shown["maint:battery:sensor.kitchen_smoke_alarm_battery"]["audience"], "admin")
@@ -428,7 +428,7 @@ class PushTests(unittest.TestCase):
         self.app._on_push_person_home("person.mikkel", None, "not_home", "home", {})
         drain(self.app)
         self.assertEqual([s["message"] for s in self.app.notifier.sent],
-                         ["Rober2 filter, Bedroom thermostat battery, Bathroom door battery"])
+                         ["Rober2 filter, Bedroom thermostat battery, Kitchen smoke alarm batteries +1"])
 
     def test_not_again_for_the_same_episodes(self):
         self.push()
@@ -443,7 +443,7 @@ class PushTests(unittest.TestCase):
         self.app.notifier.deliver = 1
         tick(self.app, 24 * HOUR)
         self.push()
-        self.assertEqual([s["message"] for s in self.app.notifier.sent], ["Rober2 filter, Bathroom door battery"] * 2)
+        self.assertEqual([s["message"] for s in self.app.notifier.sent], ["Rober2 filter, Kitchen smoke alarm batteries, Bathroom door battery"] * 2)
 
     def away(self):
         self.app.states["person.mikkel"] = full("not_home")
@@ -463,7 +463,7 @@ class PushTests(unittest.TestCase):
         self.away()
         self.push()
         self.arrive(self.app.now.replace(hour=17))
-        self.assertEqual([s["message"] for s in self.app.notifier.sent], ["Rober2 filter, Bathroom door battery"])
+        self.assertEqual([s["message"] for s in self.app.notifier.sent], ["Rober2 filter, Kitchen smoke alarm batteries, Bathroom door battery"])
 
     def test_an_arrival_after_push_until_waits_for_the_next_morning(self):
         self.away()
@@ -2309,8 +2309,8 @@ class InventoryTests(unittest.TestCase):
     def test_the_ice_bath_thermometer_is_the_only_wn36_and_asks_for_a_new_sensor_after_two_hours_at_ten_percent(self):
         entity = "sensor.ice_bath_battery"
         model = self.INV["models"]["wn36"]
-        self.assertEqual((model["action"], model["low"], model["days"], model["trend"], model["pushed_by"]),
-                         ("replace", 10, 1, False, None))
+        self.assertEqual((model["action"], model["low"], model["days"], model["trend"]),
+                         ("replace", 10, 1, False))
         self.assertEqual([e for e, device in self.INV["devices"].items() if device["model"] == "wn36"], [entity])
         self.assertEqual(self.INV["devices"][entity]["name"], "Ice bath thermometer")
         self.assertNotIn(f"maint:battery:{entity}", rows(make_app()))
@@ -2334,11 +2334,9 @@ class InventoryTests(unittest.TestCase):
         without = yaml.safe_load(text.replace(lines[0] + "\n", ""))["HouseUpcoming"]["batteries"]
         self.assertEqual(len(maint.parse_inventory(without)["devices"]), len(self.INV["devices"]) - 1)
 
-    def test_one_owner_per_condition_agrees_with_the_owner_apps(self):
+    def test_the_smoke_alarm_task_opens_where_fire_safety_flags_battery_low(self):
         fire_safety = yaml.safe_load((APPS / "safety" / "fire_safety.yaml").read_text())["FireSafety"]
         models = self.INV["models"]
-        self.assertIsNone(models["sq610rfnh"]["pushed_by"])
-        self.assertEqual(models["twinguard"]["pushed_by"], "fire_safety")
         for pct in range(0, 101):
             self.assertEqual(pct <= models["twinguard"]["low"], pct < fire_safety["battery_low_pct"], pct)
 
