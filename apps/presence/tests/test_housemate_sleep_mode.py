@@ -37,6 +37,13 @@ import housemate_sleep_mode as hsm  # noqa: E402
 
 NIGHT = datetime(2026, 8, 12, 22, 30)  # inside the 21:00-10:00 window
 DAY = datetime(2026, 8, 12, 15, 0)
+DOOR = "binary_sensor.kristines_room_door_contact"
+ROOM = "sensor.kristine_ble_room"
+SETTLED = {DOOR: "off", ROOM: "kristines room"}
+
+
+def settle(app, p, entity, state):
+    app._on_settled(entity, "state", None, state, {"person": p["key"]})
 
 
 def make_person(key="kristine", **overrides):
@@ -44,15 +51,15 @@ def make_person(key="kristine", **overrides):
         "key": key,
         "person_entity": f"person.{key}",
         "battery_entity": f"sensor.{key}_battery_state",
-        "pir_entity": f"binary_sensor.{key}s_room_pir_presence",
+        "settled": dict(SETTLED),
         "sleep_entity": f"input_boolean.{key}_sleep_mode",
         "helper_name": f"{key} sleep mode",
         "leave_grace_seconds": 10 * 60,
         "verdict": False,
         "person_state": "home",
         "battery_state": "charging",
-        "pir_state": "off",
-        "last_motion": NIGHT - timedelta(minutes=30),
+        "settled_states": dict(SETTLED),
+        "settled_since": NIGHT - timedelta(minutes=30),
         "battery_off_since": None,
         "away_since": None,
         "rearm_block": False,
@@ -89,10 +96,10 @@ def turn_offs(app):
 
 
 class TurnsOnWhenSettled(unittest.TestCase):
-    """The girls' ON: home + battery Charging/Full + night window + room PIR quiet
+    """The girls' ON: home + battery Charging/Full + night window + room settled
     for >= 10 min."""
 
-    def test_home_charging_night_and_quiet_turns_on(self):
+    def test_home_charging_night_and_settled_turns_on(self):
         p = make_person()
         app = make_app(p)
         app._evaluate(p)
@@ -107,36 +114,56 @@ class TurnsOnWhenSettled(unittest.TestCase):
         app._evaluate(p)
         self.assertEqual(len(turn_ons(app)), 1)
 
-    def test_recent_motion_delays_on_until_the_room_settles(self):
-        p = make_person(last_motion=NIGHT - timedelta(minutes=3))
+    def test_recent_change_delays_on_until_the_room_settles(self):
+        p = make_person(settled_since=NIGHT - timedelta(minutes=3))
         app = make_app(p)
         app._evaluate(p)
         self.assertEqual(turn_ons(app), [])
-        # ...they settled: the same conditions 8 minutes later satisfy the quiet gate.
+        # ...the same conditions 8 minutes later satisfy the settled gate.
         app._clock["now"] = NIGHT + timedelta(minutes=8)
         app._evaluate(p)
         self.assertEqual(len(turn_ons(app)), 1)
 
-    def test_pir_currently_on_blocks_on(self):
-        p = make_person(pir_state="on", last_motion=NIGHT - timedelta(minutes=30))
-        app = make_app(p)
-        app._evaluate(p)
-        self.assertEqual(turn_ons(app), [])
-
-    def test_unknown_room_cannot_establish_quiet_or_sleep(self):
-        for state in ("unknown", "unavailable", None):
-            with self.subTest(state=state):
-                p = make_person(pir_state=state, last_motion=NIGHT - timedelta(hours=3))
-                app = make_app(p)
-                app._evaluate(p)
-                self.assertEqual(turn_ons(app), [])
-
-    def test_unknown_breaks_the_quiet_clock_and_recovery_starts_fresh(self):
+    def test_open_door_blocks_on(self):
         p = make_person()
         app = make_app(p)
-        app._on_pir(p["pir_entity"], "state", "off", "unknown", {"person": p["key"]})
+        settle(app, p, DOOR, "on")
+        app._clock["now"] = NIGHT + timedelta(hours=1)
+        app._tick({})
+        self.assertEqual(turn_ons(app), [])
+
+    def test_phone_in_another_room_blocks_on(self):
+        p = make_person()
+        app = make_app(p)
+        settle(app, p, ROOM, "Living room")
+        app._clock["now"] = NIGHT + timedelta(hours=1)
+        app._tick({})
+        self.assertEqual(turn_ons(app), [])
+
+    def test_required_state_matches_case_insensitively(self):
+        p = make_person(settled_states={**SETTLED, ROOM: "living room"}, settled_since=None)
+        app = make_app(p)
+        settle(app, p, ROOM, "Kristines room")
+        app._clock["now"] = NIGHT + timedelta(seconds=app.quiet_seconds)
+        app._tick({})
+        self.assertEqual(len(turn_ons(app)), 1)
+
+    def test_unknown_room_cannot_establish_settled_or_sleep(self):
+        for state in ("unknown", "unavailable", None):
+            with self.subTest(state=state):
+                p = make_person()
+                app = make_app(p)
+                settle(app, p, DOOR, state)
+                app._clock["now"] = NIGHT + timedelta(hours=3)
+                app._tick({})
+                self.assertEqual(turn_ons(app), [])
+
+    def test_unknown_breaks_the_settled_clock_and_recovery_starts_fresh(self):
+        p = make_person()
+        app = make_app(p)
+        settle(app, p, DOOR, "unknown")
         app._clock["now"] = NIGHT + timedelta(minutes=20)
-        app._on_pir(p["pir_entity"], "state", "unknown", "off", {"person": p["key"]})
+        settle(app, p, DOOR, "off")
         self.assertEqual(turn_ons(app), [])
         app._clock["now"] += timedelta(seconds=app.quiet_seconds - 1)
         app._tick({})
@@ -148,7 +175,7 @@ class TurnsOnWhenSettled(unittest.TestCase):
     def test_unknown_room_does_not_clear_existing_sleep(self):
         p = make_person(verdict=True)
         app = make_app(p)
-        app._on_pir(p["pir_entity"], "state", "off", "unknown", {"person": p["key"]})
+        settle(app, p, DOOR, "unknown")
         app._clock["now"] += timedelta(hours=2)
         app._tick({})
         self.assertTrue(p["verdict"])
@@ -167,7 +194,7 @@ class TurnsOnWhenSettled(unittest.TestCase):
         self.assertEqual(turn_ons(app), [])
 
     def test_daytime_blocks_on(self):
-        p = make_person(last_motion=DAY - timedelta(minutes=30))
+        p = make_person(settled_since=DAY - timedelta(minutes=30))
         app = make_app(p, now=DAY)
         app._evaluate(p)
         self.assertEqual(turn_ons(app), [])
@@ -253,12 +280,11 @@ class ConservativeOff(unittest.TestCase):
         app._evaluate(p)
         self.assertEqual(len(turn_offs(app)), 1)
 
-    def test_pir_activity_never_clears(self):
-        # 2026-08-12 01:23 local: Claudia's PIR fired for 2 min mid-sleep. Motion
-        # is not wake-up evidence at night.
+    def test_door_opening_never_clears(self):
         p = make_person(verdict=True)
         app = make_app(p)
-        app._on_pir(p["pir_entity"], "state", "off", "on", {"person": p["key"]})
+        settle(app, p, DOOR, "on")
+        settle(app, p, ROOM, "Bathroom")
         app._clock["now"] = NIGHT + timedelta(minutes=20)
         app._evaluate(p)
         self.assertEqual(turn_offs(app), [])
@@ -342,13 +368,13 @@ class KristineNightOf20260807(unittest.TestCase):
 
     def test_full_night(self):
         plug_in = datetime(2026, 8, 6, 23, 30)
-        # She is moving right up to plugging the phone in - the quiet clock starts there.
-        p = make_person(battery_state="not charging", last_motion=plug_in)
+        # The door closes as she plugs the phone in - the settled clock starts there.
+        p = make_person(battery_state="not charging", settled_since=plug_in)
         app = make_app(p, now=plug_in)
 
         app._on_battery(p["battery_entity"], "state", "Not Charging", "Charging",
                         {"person": p["key"]})
-        self.assertEqual(turn_ons(app), [])  # room not yet quiet for 10 min
+        self.assertEqual(turn_ons(app), [])  # room not yet settled for 10 min
 
         app._clock["now"] = plug_in + timedelta(minutes=9)
         app._evaluate(p)
@@ -396,7 +422,7 @@ class KristineConfirmedWake(unittest.TestCase):
             self.battery: "Charging",
             self.sleep: "on",
             "person.kristine": "home",
-            "binary_sensor.kristines_room_active": "off",
+            "sensor.kristine_ble_room": "Kristines room",
         }
         self.start()
 
@@ -409,7 +435,9 @@ class KristineConfirmedWake(unittest.TestCase):
             None if kw.get("attribute") else self.states.get(entity)
         )
         self.callbacks = {}
-        self.app.listen_state = lambda fn, entity, **kw: self.callbacks.update({entity: (fn, kw)})
+        self.app.listen_state = lambda fn, entity, **kw: self.callbacks.setdefault(entity, []).append(
+            (fn, kw)
+        )
         self.app.run_in = MagicMock()
         self.app.run_every = MagicMock()
         self.app.initialize()
@@ -417,8 +445,8 @@ class KristineConfirmedWake(unittest.TestCase):
     def change(self, entity, new):
         old = self.states.get(entity)
         self.states[entity] = new
-        fn, kwargs = self.callbacks[entity]
-        fn(entity, "state", old, new, kwargs)
+        for fn, kwargs in self.callbacks[entity]:
+            fn(entity, "state", old, new, kwargs)
 
     def tick_after(self, minutes):
         self.now += timedelta(minutes=minutes)
@@ -555,6 +583,86 @@ class KristineConfirmedWake(unittest.TestCase):
         )
 
 
+    def _claudia_settled_evening(self):
+        self.states.update({
+            "person.claudia": "home",
+            "input_boolean.claudia_sleep_mode": "off",
+            "sensor.claudias_iphone_battery_state": "Charging",
+            "binary_sensor.claudias_room_door_contact": "off",
+            "sensor.claudia_ble_room": "Claudias Room",
+            "light.claudias_room_ceiling_lights": "off",
+            "light.claudias_room_string_lights": "off",
+        })
+        self.start()
+
+    def claudia_ons(self):
+        return [c for c in turn_ons(self.app)
+                if c[1].get("entity_id") == "input_boolean.claudia_sleep_mode"]
+
+    def test_claudia_turns_on_after_ten_settled_minutes(self):
+        self._claudia_settled_evening()
+        self.tick_after(9)
+        self.assertEqual(self.claudia_ons(), [])
+        self.tick_after(1)
+        self.assertEqual(len(self.claudia_ons()), 1)
+
+    def test_claudia_light_on_blocks_and_restarts_the_clock(self):
+        self._claudia_settled_evening()
+        self.tick_after(5)
+        self.change("light.claudias_room_ceiling_lights", "on")
+        self.tick_after(30)
+        self.assertEqual(self.claudia_ons(), [])
+        self.change("light.claudias_room_ceiling_lights", "off")
+        self.tick_after(9)
+        self.assertEqual(self.claudia_ons(), [])
+        self.tick_after(1)
+        self.assertEqual(len(self.claudia_ons()), 1)
+
+    def test_entity_both_wake_signal_and_settled_uses_the_fresh_state(self):
+        self.states[self.sleep] = "off"
+        config = yaml.safe_load(Path(hsm.__file__).with_suffix(".yaml").read_text())
+        kristine = next(c for c in config["HousemateSleepMode"]["people"]
+                        if c["name"] == "kristine")
+        kristine["settled"][self.door] = "off"
+        self.app.args = config["HousemateSleepMode"]
+        self.callbacks.clear()
+        self.app.initialize()
+        self.now += timedelta(minutes=11)
+        self.change(self.door, "on")
+        self.assertEqual(turn_ons(self.app), [])
+
+    def test_state_is_seeded_after_every_listener_is_registered(self):
+        seen = []
+        original = hsm.HousemateSleepMode._seed_person
+
+        def seed(app, p):
+            seen.append(all(e in self.callbacks for e in p["settled"]))
+            original(app, p)
+
+        with patch.object(hsm.HousemateSleepMode, "_seed_person", seed):
+            self.start()
+        self.assertTrue(seen and all(seen))
+
+
+class ElapsedAcrossDst(unittest.TestCase):
+    def test_spring_forward_counts_real_seconds(self):
+        import os
+        import time
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Copenhagen"
+        time.tzset()
+        try:
+            self.assertEqual(
+                hsm._elapsed(datetime(2027, 3, 28, 1, 59), datetime(2027, 3, 28, 3, 0)), 60
+            )
+        finally:
+            if old is None:
+                del os.environ["TZ"]
+            else:
+                os.environ["TZ"] = old
+            time.tzset()
+
+
 class ForeignWritesAdoptedNotFought(unittest.TestCase):
     """Until automation.kristine_sleep_mode_control is disabled at deploy time it
     keeps writing her boolean; humans can too. Last-writer-wins: adopt, never
@@ -575,7 +683,7 @@ class ForeignWritesAdoptedNotFought(unittest.TestCase):
         self.assertFalse(p["verdict"])
         self.assertTrue(p["rearm_block"])
         app._clock["now"] = NIGHT + timedelta(minutes=30)
-        app._evaluate(p)  # home + charging + quiet + night: would turn on, must not
+        app._evaluate(p)  # home + charging + settled + night: would turn on, must not
         self.assertEqual(turn_ons(app), [])
 
     def test_rearm_block_releases_when_an_on_condition_breaks(self):
@@ -589,7 +697,7 @@ class ForeignWritesAdoptedNotFought(unittest.TestCase):
         self.assertFalse(p["rearm_block"])
         # ...and the following evening arms normally.
         p["battery_state"] = "charging"
-        p["last_motion"] = NIGHT + timedelta(days=1) - timedelta(minutes=30)
+        p["settled_since"] = NIGHT + timedelta(days=1) - timedelta(minutes=30)
         app._clock["now"] = NIGHT + timedelta(days=1)
         app._evaluate(p)
         self.assertEqual(len(turn_ons(app)), 1)
@@ -671,7 +779,7 @@ class StartupSeeding(unittest.TestCase):
                 "name": "kristine",
                 "person_entity": "person.kristine",
                 "battery_entity": "sensor.kristine_battery_state",
-                "pir_entity": "binary_sensor.kristines_room_pir_presence",
+                "settled": {DOOR: "off", ROOM: "Kristines room"},
                 "sleep_entity": "input_boolean.kristine_sleep_mode",
                 "helper_name": "Kristine sleep mode",
             }],
@@ -692,7 +800,8 @@ class StartupSeeding(unittest.TestCase):
             "input_boolean.kristine_sleep_mode": "on",
             "person.kristine": "home",
             "sensor.kristine_battery_state": "Charging",
-            "binary_sensor.kristines_room_pir_presence": "off",
+            DOOR: "off",
+            ROOM: "Kristines room",
         })
         self.assertTrue(app._people["kristine"]["verdict"])
         self.assertIsNone(app._people["kristine"]["battery_off_since"])
@@ -703,7 +812,8 @@ class StartupSeeding(unittest.TestCase):
             "person.kristine": "home",
             "sensor.kristine_battery_state": "Not Charging",
             ("sensor.kristine_battery_state", "last_changed"): "2026-08-12T04:38:29+00:00",
-            "binary_sensor.kristines_room_pir_presence": "off",
+            DOOR: "off",
+            ROOM: "Kristines room",
         })
         self.assertIsNotNone(app._people["kristine"]["battery_off_since"])
 
@@ -711,20 +821,34 @@ class StartupSeeding(unittest.TestCase):
         app = self._init_app({
             "person.kristine": "home",
             "sensor.kristine_battery_state": "Charging",
-            "binary_sensor.kristines_room_pir_presence": "off",
+            DOOR: "off",
+            ROOM: "Kristines room",
         })
         self.assertFalse(app._people["kristine"]["verdict"])
 
-    def test_unknown_room_at_startup_does_not_seed_a_quiet_interval(self):
+    def test_unknown_room_at_startup_does_not_seed_a_settled_interval(self):
         app = self._init_app({
             "person.kristine": "home",
             "sensor.kristine_battery_state": "Charging",
-            "binary_sensor.kristines_room_pir_presence": "unknown",
-            ("binary_sensor.kristines_room_pir_presence", "last_changed"): "2020-01-01T00:00:00+00:00",
+            DOOR: "unknown",
+            (DOOR, "last_changed"): "2020-01-01T00:00:00+00:00",
+            ROOM: "Kristines room",
         })
         p = app._people["kristine"]
-        self.assertIsNone(p["last_motion"])
-        self.assertFalse(app._room_quiet(p, NIGHT))
+        self.assertIsNone(p["settled_since"])
+        self.assertFalse(app._room_settled(p, NIGHT))
+
+    def test_settled_clock_seeds_from_the_newest_change(self):
+        app = self._init_app({
+            "person.kristine": "home",
+            "sensor.kristine_battery_state": "Charging",
+            DOOR: "off",
+            (DOOR, "last_changed"): "2026-08-12T20:00:00+00:00",
+            ROOM: "Kristines room",
+            (ROOM, "last_changed"): "2026-08-12T20:25:00+00:00",
+        })
+        p = app._people["kristine"]
+        self.assertEqual(p["settled_since"], hsm._parse_iso_local("2026-08-12T20:25:00+00:00"))
 
 
 if __name__ == "__main__":

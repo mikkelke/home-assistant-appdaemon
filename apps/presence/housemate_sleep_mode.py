@@ -1,8 +1,8 @@
 """
 HousemateSleepMode - server-side per-person sleep booleans for the housemates
 (Kristine, Claudia), derived only from signals HA can see itself: person.*, the
-companion battery sensor and room activity. Kristine also has a bedroom door,
-window and Bermuda phone area for wake confirmation.
+companion battery sensor and the state of her room. Kristine also has a bedroom
+door, window and Bermuda phone area for wake confirmation.
 
 Why this app exists (both confirmed 2026-08-12):
 
@@ -27,10 +27,12 @@ Why this app exists (both confirmed 2026-08-12):
 
 Signals (per person, config-driven):
   ON  when: person state == "home"  AND  battery_state in (Charging, Full)  AND
-      inside the night window (default 21:00-10:00 local)  AND  the room PIR has
-      been quiet for >= quiet_minutes (default 10). "Active then quiet" needs no
-      special case - the quiet clock simply restarts whenever the PIR shows motion,
-      so a person who came home, moved around and settled satisfies it naturally.
+      inside the night window (default 21:00-10:00 local)  AND  the room has been
+      settled for >= quiet_minutes (default 10). "Settled" is a per-person mapping
+      of entity -> required state (door closed, phone in her room, lights off);
+      every entity must match, and the clock restarts on any change of any of
+      them. Radar and PIR are deliberately not used: a radar can hold "present"
+      all night with no target.
   OFF when (deliberately simple and conservative - nothing else clears it):
       unplugged for >= unplug_minutes (default 5) for Claudia, or Not Charging
       with a sustained open bedroom door or shared-room phone presence for Kristine, OR
@@ -39,14 +41,14 @@ Signals (per person, config-driven):
       blip from clearing the night), OR
       person away AND battery observably not charging at once (immediate), OR
       the night window ends (hard morning end).
-      PIR activity alone never clears sleep. Kristine’s wake confirmation needs
+      A settled entity changing never clears sleep. Kristine’s wake confirmation needs
       an observed transition during sleep, so a door already open for ventilation
       or a stationary phone cannot establish a new clock after a restart.
 
 Robustness choices, stated rather than implied:
-- Room activity must explicitly report off for the quiet interval before inferring sleep.
-  Unknown activity breaks the quiet clock; recovery starts a fresh interval. Once sleep is
-  established an activity outage alone never clears it.
+- Every settled entity must explicitly report its required state for the quiet
+  interval. Unknown or unavailable breaks the clock; recovery starts a fresh
+  interval. Once sleep is established an outage alone never clears it.
 - Restart survival needs no state file: the current boolean state IS the verdict at
   init (adopted as-is), and the away/unplug clocks are re-seeded from HA's own
   last_changed timestamps, so an AppDaemon restart mid-night neither clears nor
@@ -98,6 +100,11 @@ def _parse_hhmm(value, fallback):
         return dtime(parts[0], parts[1] if len(parts) > 1 else 0)
     except (ValueError, IndexError, TypeError):
         return fallback
+
+
+def _elapsed(since, now):
+    """Seconds between two naive local datetimes, across DST shifts."""
+    return now.timestamp() - since.timestamp()
 
 
 def _parse_iso_local(s):
@@ -207,7 +214,7 @@ class HousemateSleepMode(hass.Hass):
                 "key": key,
                 "person_entity": cfg["person_entity"],
                 "battery_entity": cfg["battery_entity"],
-                "pir_entity": cfg["pir_entity"],
+                "settled": {e: _norm(v) for e, v in cfg["settled"].items()},
                 "sleep_entity": cfg["sleep_entity"],
                 "helper_name": cfg.get("helper_name"),
                 "leave_grace_seconds": int(
@@ -217,15 +224,14 @@ class HousemateSleepMode(hass.Hass):
                 "verdict": False,
                 "person_state": None,
                 "battery_state": "",
-                "pir_state": None,
-                "last_motion": None,       # naive local dt of disturbance/quiet recovery
+                "settled_states": {},
+                "settled_since": None,     # naive local dt every settled entity matched
                 "battery_off_since": None,  # naive local dt battery left Charging/Full
                 "away_since": None,         # naive local dt person went explicitly away
                 "rearm_block": False,       # set by a foreign OFF; see module docstring
                 "expected_writes": collections.deque(),  # (value, local dt) we wrote
             }
             p = self._people[key]
-            self._seed_person(p)
             if wake_cfg := cfg.get("wake_confirmation"):
                 p["wake_confirmation"] = WakeConfirmation(
                     wake_cfg, self._safe_state(wake_cfg["door_entity"]),
@@ -236,8 +242,11 @@ class HousemateSleepMode(hass.Hass):
                                       person=key, signal=signal)
             self.listen_state(self._on_person, cfg["person_entity"], person=key)
             self.listen_state(self._on_battery, cfg["battery_entity"], person=key)
-            self.listen_state(self._on_pir, cfg["pir_entity"], person=key)
+            for entity in p["settled"]:
+                self.listen_state(self._on_settled, entity, person=key)
             self.listen_state(self._on_sleep_boolean, cfg["sleep_entity"], person=key)
+            # Seed after subscribing so a change between the two is not missed.
+            self._seed_person(p)
 
         # Create-if-missing for the sleep booleans (Claudia's does not exist yet).
         # Deferred so initialize() never blocks on HA being fully up.
@@ -264,16 +273,15 @@ class HousemateSleepMode(hass.Hass):
         now = self._now_local()
         p["person_state"] = self._safe_state(p["person_entity"])
         p["battery_state"] = _norm(self._safe_state(p["battery_entity"]))
-        p["pir_state"] = self._safe_state(p["pir_entity"])
         p["verdict"] = self._safe_state(p["sleep_entity"]) == "on"
-
-        if p["pir_state"] == "off":
-            p["last_motion"] = (
-                _parse_iso_local(self._safe_state(p["pir_entity"], attribute="last_changed"))
-                or now
-            )
-        else:
-            p["last_motion"] = now if p["pir_state"] == "on" else None
+        p["settled_states"] = {e: _norm(self._safe_state(e)) for e in p["settled"]}
+        p["settled_since"] = None
+        if self._all_settled(p):
+            changed = [
+                _parse_iso_local(self._safe_state(e, attribute="last_changed"))
+                for e in p["settled"]
+            ]
+            p["settled_since"] = now if None in changed else max(changed)
         if p["verdict"]:
             if self._explicit_away(p["person_state"]):
                 p["away_since"] = (
@@ -310,6 +318,7 @@ class HousemateSleepMode(hass.Hass):
 
     def _on_wake_signal(self, entity, attribute, old, new, kwargs):
         p = self._people[kwargs["person"]]
+        self._note_settled(p, entity, new)
         p["wake_confirmation"].observe(kwargs["signal"], old, new, p["verdict"],
                                         p["battery_state"], monotonic())
         self._evaluate(p)
@@ -330,15 +339,13 @@ class HousemateSleepMode(hass.Hass):
         except Exception as e:
             self.log(f"HousemateSleepMode battery handler failed for {entity}: {e}", level="ERROR")
 
-    def _on_pir(self, entity, attribute, old, new, kwargs):
+    def _on_settled(self, entity, attribute, old, new, kwargs):
         try:
             p = self._people[kwargs["person"]]
-            p["pir_state"] = new
-            if new != "off" or old != "off":
-                p["last_motion"] = self._now_local()
+            self._note_settled(p, entity, new)
             self._evaluate(p)
         except Exception as e:
-            self.log(f"HousemateSleepMode pir handler failed for {entity}: {e}", level="ERROR")
+            self.log(f"HousemateSleepMode settled handler failed for {entity}: {e}", level="ERROR")
 
     def _on_sleep_boolean(self, entity, attribute, old, new, kwargs):
         """Foreign writes (legacy Kristine automation until it is disabled at deploy
@@ -395,9 +402,9 @@ class HousemateSleepMode(hass.Hass):
                 and _in_window(t, *self.night_window)
                 and p["person_state"] == "home"
                 and p["battery_state"] in self.on_battery_states
-                and self._room_quiet(p, now)
+                and self._room_settled(p, now)
             ):
-                self._write(p, True, "home + charging + night window + room quiet")
+                self._write(p, True, "home + charging + night window + room settled")
             return
 
         if not _in_window(t, *self.night_window):
@@ -409,7 +416,7 @@ class HousemateSleepMode(hass.Hass):
             self._write(p, False, "left home and unplugged")
         elif (
             p["away_since"] is not None
-            and (now - p["away_since"]).total_seconds() >= p["leave_grace_seconds"]
+            and _elapsed(p["away_since"], now) >= p["leave_grace_seconds"]
         ):
             self._write(p, False, f"left home for >={p['leave_grace_seconds'] // 60} min")
         elif wake := p.get("wake_confirmation"):
@@ -417,21 +424,29 @@ class HousemateSleepMode(hass.Hass):
                 self._write(p, False, reason)
         elif (
             p["battery_off_since"] is not None
-            and (now - p["battery_off_since"]).total_seconds() >= self.unplug_seconds
+            and _elapsed(p["battery_off_since"], now) >= self.unplug_seconds
         ):
             self._write(p, False, f"unplugged for >={self.unplug_seconds // 60} min")
 
-    def _room_quiet(self, p, now):
-        if p["pir_state"] != "off":
+    def _note_settled(self, p, entity, new):
+        """Idempotent, so a wake listener on the same entity can apply it first."""
+        if entity not in p["settled"] or p["settled_states"].get(entity) == _norm(new):
+            return
+        p["settled_states"][entity] = _norm(new)
+        p["settled_since"] = self._now_local() if self._all_settled(p) else None
+
+    def _all_settled(self, p):
+        return all(p["settled_states"].get(e) == want for e, want in p["settled"].items())
+
+    def _room_settled(self, p, now):
+        if p["settled_since"] is None or not self._all_settled(p):
             return False
-        if p["last_motion"] is None:
-            return False
-        return (now - p["last_motion"]).total_seconds() >= self.quiet_seconds
+        return _elapsed(p["settled_since"], now) >= self.quiet_seconds
 
     def _maybe_release_rearm(self, p, t):
         """A foreign OFF holds until the next natural boundary: any ON condition
-        breaking (unplugged, left home, window end). PIR is deliberately not a
-        release - the room goes active/quiet many times a night."""
+        breaking (unplugged, left home, window end). The settled entities are
+        deliberately not a release - doors and lights change during a night."""
         if not p["rearm_block"]:
             return
         if (
@@ -454,7 +469,7 @@ class HousemateSleepMode(hass.Hass):
         self.log(
             f"{p['key']}: sleep mode {'ON' if value else 'OFF'} - {reason} "
             f"(person={p['person_state']!r}, battery={p['battery_state']!r}, "
-            f"pir={p['pir_state']!r})",
+            f"settled={p['settled_states']!r})",
             level="INFO",
         )
 

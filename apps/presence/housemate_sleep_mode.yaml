@@ -1,6 +1,6 @@
 # /conf/apps/presence/housemate_sleep_mode.yaml
 # Server-side sleep booleans for the housemates, from signals HA can see itself
-# (person.*, companion battery_state, room PIR) - no phone-side automations: a phone's own
+# (person.*, companion battery_state, room settled states) - no phone-side automations: a phone's own
 # shortcut writing a charging boolean is not reliable. Foreign writes to the booleans are
 # adopted, last-writer-wins.
 #
@@ -8,7 +8,8 @@
 # (create-if-missing via the HA WebSocket API - REST /api/config has no input_boolean
 # route). input_boolean.kristine_sleep_mode already exists.
 #
-# ON:  home + battery Charging/Full + inside 21:00-10:00 + room PIR quiet >= 10 min.
+# ON:  home + battery Charging/Full + inside 21:00-10:00 + every `settled` entity in its
+#      required state for >= 10 min (door, phone BLE room, lights).
 # OFF: Claudia unplugged >= 5 min; Kristine needs wake confirmation while Not Charging.
 # Both: away >= leave-grace, away and unplugged at once, or hard end at 10:00. person.* is
 # UniFi WiFi presence, which can briefly report away; the grace keeps a short blip
@@ -29,7 +30,8 @@ HousemateSleepMode:
     - name: kristine
       person_entity: person.kristine
       battery_entity: sensor.kristine_iphone_2_battery_state
-      pir_entity: binary_sensor.kristines_room_active
+      settled:
+        sensor.kristine_ble_room: "Kristines room"
       sleep_entity: input_boolean.kristine_sleep_mode
       helper_name: "Kristine sleep mode"
       wake_confirmation:
@@ -46,6 +48,10 @@ HousemateSleepMode:
     - name: claudia
       person_entity: person.claudia
       battery_entity: sensor.claudias_iphone_battery_state
-      pir_entity: binary_sensor.claudias_room_active
+      settled:
+        binary_sensor.claudias_room_door_contact: "off"
+        sensor.claudia_ble_room: "Claudias Room"
+        light.claudias_room_ceiling_lights: "off"
+        light.claudias_room_string_lights: "off"
       sleep_entity: input_boolean.claudia_sleep_mode
       helper_name: "Claudia sleep mode"
