@@ -660,7 +660,8 @@ class Loaded(OnThisMachine):
             if len(naps) == 2:
                 log.write_text(self.LINE.format("2026-12-07 02:30:05.000100", "2026-12-07") + "\n")
 
-        with patch.object(R, "AD_LOG", str(log)), patch.object(R.time, "sleep", sleep):
+        clock = types.SimpleNamespace(sleep=sleep, monotonic=R.time.monotonic)
+        with patch.object(R, "AD_LOG", str(log)), patch.object(R, "time", clock):
             self.assertTrue(R.loaded(self.box, "2026-12-07"))
         self.assertEqual(naps, [5, 5])
 
