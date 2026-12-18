@@ -4,6 +4,10 @@ from datetime import datetime
 
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 
+
+TV_STATE_GAPS = ("unavailable", "unknown")
+TV_ACTIVE_STATES = ("on", "playing", "paused", "idle")
+
 class LivingRoomTvControl(hass.Hass):
     def _safe_cancel_timer(self, handle):
         """Cancel a timer only if still running (avoids invalid-handle warnings)."""
@@ -202,8 +206,10 @@ class LivingRoomTvControl(hass.Hass):
         if self.tv_entity and self.lift_select_entity:
             # Listen to all state changes, then debounce in handler
             self.listen_state(self.handle_tv_state_change, self.tv_entity)
-            # Real power-on only: off -> on (avoids playing/on flips from Apple TV remote toggle)
-            self.listen_state(self.handle_tv_power_on, self.tv_entity, old="off", new="on")
+            # Real power-on only: off -> on, or a gap entered from off -> active (deep standby makes
+            # the TV unavailable); see handle_tv_power_on.
+            self._tv_state_before_gap = None
+            self.listen_state(self.handle_tv_power_on, self.tv_entity)
             self.log(f"Listening for state changes on {self.tv_entity} (to 'off'/'on') to control {self.lift_select_entity} and reset speakers")
             # Listen for activity on Apple TV and Hisense to cancel delayed wall moves if viewing continues
             try:
@@ -1180,6 +1186,8 @@ class LivingRoomTvControl(hass.Hass):
 
     def handle_tv_state_change(self, entity, attribute, old, new, kwargs):
         self.log(f"TV state changed: {entity} from '{old}' to '{new}'")
+        if new in TV_STATE_GAPS and old is not None and old not in TV_STATE_GAPS:
+            self._tv_state_before_gap = old
         
         # Debounce "off" state changes to avoid premature lift movement
         if new == "off" and old != "off":
@@ -1320,7 +1328,18 @@ class LivingRoomTvControl(hass.Hass):
             self.error(f"Error executing delayed move to 'Wall': {e}", exc_info=True)
 
     def handle_tv_power_on(self, entity, attribute, old, new, kwargs):
-        """Off -> on only (see listen_state). When power-aware, confirm relay + indicators like the wall-off path."""
+        """Off -> on, or unavailable/unknown -> active when the TV was off before the gap (deep standby).
+        An on -> unavailable -> on blip is a reconnect, not a power-on. When power-aware, confirm
+        relay + indicators like the wall-off path."""
+        from_off = old == "off" and new == "on"
+        from_gap = (
+            old in TV_STATE_GAPS
+            and new in TV_ACTIVE_STATES
+            and getattr(self, "_tv_state_before_gap", None) == "off"
+        )
+        if not (from_off or from_gap):
+            return
+        self._tv_state_before_gap = None
         try:
             self._cancel_delayed_wall_move("TV turned on")
 
@@ -1842,6 +1861,13 @@ class LivingRoomTvControl(hass.Hass):
             hisense_tv_state = self.get_state(self.hisense_tv_entity)
             
             self.log(f"Init check: TV={tv_state}, Lift={lift_state}, Apple TV={apple_tv_state}, Hisense={hisense_tv_state}")
+
+            if (
+                tv_state in TV_STATE_GAPS
+                and self._tv_state_before_gap is None
+                and self._relay_suggests_tv_standby()
+            ):
+                self._tv_state_before_gap = "off"
             
             # Only act if TV is off and lift is not at Wall
             if tv_state != "off":
