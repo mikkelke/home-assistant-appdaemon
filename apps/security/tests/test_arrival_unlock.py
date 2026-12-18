@@ -111,6 +111,8 @@ def make_app(args=None, states=None, away_for=3600, missing=(), drop=(), tz=TZ, 
 
     def get_state(entity, attribute=None, **kw):
         api()
+        if attribute == "all":
+            return {"state": app.states.get(entity), "last_changed": app.attrs.get((entity, "last_changed"))}
         return app.attrs.get((entity, attribute)) if attribute else app.states.get(entity)
 
     def run_in(callback, delay, **kw):

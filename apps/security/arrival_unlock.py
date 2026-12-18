@@ -13,7 +13,7 @@ does not restart it; when the app has seen no such change since it started, last
 STATE. When the app stops while the tracker is away, it writes that absence start to state_file
 (log_file's stem + _state.json). On start it reads and deletes the file and keeps
 the stored start when the file names the same tracker, the tracker is still away and has not changed
-since the app stopped (last_changed no later than the stop), else last_changed is used.
+since the app stopped (last_changed equal to the saved one), else last_changed is used.
 
 WINDOW. Opens on a sighting while armed and no window is open: `landing_area_sensor`, Bermuda's area
 sensor for the phone beacon, changing to landing_area. That moment is the would-be unlock. The area
@@ -155,8 +155,9 @@ class ArrivalUnlock(hass.Hass):
             raise ValueError("ArrivalUnlock: relock_s must be positive and shorter than window_s")
         self._tz = self.get_now().tzinfo
         saved = self._load_state()
-        self._tracker_changed = epoch_of(self.get_state(self.tracker_entity, attribute="last_changed"))
-        if self.get_state(self.tracker_entity) != "home":
+        tracker = self.get_state(self.tracker_entity, attribute="all") or {}
+        self._tracker_changed = epoch_of(tracker.get("last_changed"))
+        if tracker.get("state") != "home":
             self._away_since = self._restored(saved, self._tracker_changed)
 
         self.listen_state(self._on_area, self.area_entity, new=self.landing_area)
