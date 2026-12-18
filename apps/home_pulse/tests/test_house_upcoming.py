@@ -400,7 +400,6 @@ class PushTests(unittest.TestCase):
         states["sensor.rober2_filter_time_left"] = full("-19902")
         states["sensor.bathroom_door_battery"] = full("18")
         states["sensor.kitchen_smoke_alarm_battery"] = full("15")
-        states["sensor.bedroom_thermostat_battery_level"] = full("40")
         self.app = make_app(states)
         tick(self.app, 2 * HOUR)
 
@@ -415,9 +414,21 @@ class PushTests(unittest.TestCase):
         self.assertEqual((sent["title"], sent["message"]), ("Maintenance due", "Rober2 filter, Bathroom door battery"))
         self.assertEqual((sent["target"], sent["link"]), (["mikkel"], "/dashboard-rooftop/home#now"))
         shown = rows(self.app)
-        for entity in ("sensor.kitchen_smoke_alarm_battery", "sensor.bedroom_thermostat_battery_level"):
-            self.assertEqual(shown[f"maint:battery:{entity}"]["audience"], "admin")
+        self.assertEqual(shown["maint:battery:sensor.kitchen_smoke_alarm_battery"]["audience"], "admin")
         self.assertIn("maint:washer:drum", shown)
+
+    def test_a_low_thermostat_battery_waits_for_the_home_digest_like_every_battery(self):
+        fire(self.app, "sensor.bedroom_thermostat_battery_level", full("25"))
+        tick(self.app, 2 * HOUR)
+        self.app.states["person.mikkel"] = full("not_home")
+        self.push()
+        self.assertEqual(self.app.notifier.sent, [])
+        self.app.now = self.app.now.replace(hour=17)
+        self.app.states["person.mikkel"] = full("home")
+        self.app._on_push_person_home("person.mikkel", None, "not_home", "home", {})
+        drain(self.app)
+        self.assertEqual([s["message"] for s in self.app.notifier.sent],
+                         ["Rober2 filter, Bedroom thermostat battery, Bathroom door battery"])
 
     def test_not_again_for_the_same_episodes(self):
         self.push()
@@ -2324,11 +2335,9 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(len(maint.parse_inventory(without)["devices"]), len(self.INV["devices"]) - 1)
 
     def test_one_owner_per_condition_agrees_with_the_owner_apps(self):
-        salus = yaml.safe_load((APPS / "climate" / "salus_health.yaml").read_text())["SalusHealth"]
         fire_safety = yaml.safe_load((APPS / "safety" / "fire_safety.yaml").read_text())["FireSafety"]
         models = self.INV["models"]
-        self.assertEqual(models["sq610rfnh"]["low"], salus["battery_warn_percent"])
-        self.assertEqual(models["sq610rfnh"]["pushed_by"], "salus_health")
+        self.assertIsNone(models["sq610rfnh"]["pushed_by"])
         self.assertEqual(models["twinguard"]["pushed_by"], "fire_safety")
         for pct in range(0, 101):
             self.assertEqual(pct <= models["twinguard"]["low"], pct < fire_safety["battery_low_pct"], pct)

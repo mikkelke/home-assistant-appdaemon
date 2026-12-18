@@ -1,5 +1,5 @@
 # tests/test_salus_health.py - SalusHealth watchdog (connectivity for the Salus thermostats +
-# the wiring centre, and thermostat battery, all on zigbee2mqtt). Same __new__ +
+# and the wiring centre, all on zigbee2mqtt). Same __new__ +
 # monkeypatched-callables harness as the other apps/climate/tests files; async notify
 # bodies are tested directly via IsolatedAsyncioTestCase.
 # Run from repo root: python3 -m unittest discover -s apps/climate/tests -q
@@ -78,12 +78,10 @@ def _base_app():
     app.thermostat_marker = "thermostat"
     app.controller_entity = CONTROLLER
     app.offline_minutes = 10
-    app.battery_warn_percent = 40
     app.notify_target = "mikkel"
     app.exclude_entities = set()
     app._offline_timer_handles = {}
     app._offline_alerted = {}
-    app._battery_alerted_percent = {}
     app.log = MagicMock()
     app.create_task = MagicMock(side_effect=_close_coroutine)
     app._save_state = MagicMock()
@@ -159,54 +157,28 @@ class DiscoverEntities(unittest.TestCase):
             "climate.some_other_hvac": "cool",  # no marker match
             "climate.wiring_centre": "heat",  # not a thermostat
         }
-        thermostats, _ = self._app(climates=climates)._discover_entities()
+        thermostats = self._app(climates=climates)._discover_entities()
         self.assertEqual(thermostats, [THERMOSTAT, "climate.claudias_room_thermostat"])
 
     def test_a_renamed_or_added_thermostat_needs_no_config(self):
-        thermostats, _ = self._app(
+        thermostats = self._app(
             climates={THERMOSTAT: "heat", LIVING_ROOM: "off"}
         )._discover_entities()
         self.assertEqual(thermostats, [THERMOSTAT, LIVING_ROOM])
 
-    def test_finds_thermostat_battery_but_ignores_other_sensors(self):
-        sensors = {
-            THERMOSTAT_BATTERY: "25",
-            "sensor.bedroom_thermostat_battery": "75",  # marker, but not the _battery_level id
-            "sensor.bedroom_thermostat_humidity": "45",  # wrong suffix
-            CONTROLLER: ADDRESS,  # no marker, wrong suffix
-            "sensor.front_door_battery_level": "80",  # right suffix, no marker
-        }
-        _, battery = self._app(sensors=sensors)._discover_entities()
-        self.assertEqual(battery, [THERMOSTAT_BATTERY])
-
     def test_exclude_entities_keeps_the_ac_climate_out(self):
         climates = {THERMOSTAT: "heat", AC: "cool"}
         # The A/C carries the thermostat marker, so only the knob keeps it out.
-        thermostats, _ = self._app(climates=climates)._discover_entities()
+        thermostats = self._app(climates=climates)._discover_entities()
         self.assertEqual(set(thermostats), {THERMOSTAT, AC})
 
-        thermostats, _ = self._app(climates=climates, exclude=[AC])._discover_entities()
+        thermostats = self._app(climates=climates, exclude=[AC])._discover_entities()
         self.assertEqual(thermostats, [THERMOSTAT])
 
-    def test_exclude_entities_drops_a_battery_sensor_too(self):
-        ac_battery = "sensor.air_conditioner_thermostat_battery_level"
-        sensors = {THERMOSTAT_BATTERY: "25", ac_battery: "50"}
-        _, battery = self._app(sensors=sensors, exclude=[ac_battery])._discover_entities()
-        self.assertEqual(battery, [THERMOSTAT_BATTERY])
-
-    def test_a_failing_domain_lookup_does_not_block_the_other(self):
-        app = self._app(sensors={THERMOSTAT_BATTERY: "25"})
-        working = app.get_state
-
-        def get_state(entity=None, **kw):
-            if entity == "climate":
-                raise RuntimeError("boom")
-            return working(entity)
-
-        app.get_state = get_state
-        thermostats, battery = app._discover_entities()
-        self.assertEqual(thermostats, [])
-        self.assertEqual(battery, [THERMOSTAT_BATTERY])
+    def test_a_failing_climate_lookup_is_logged_and_watches_nothing(self):
+        app = self._app()
+        app.get_state = MagicMock(side_effect=RuntimeError("boom"))
+        self.assertEqual(app._discover_entities(), [])
         app.log.assert_called_once()
 
 
@@ -232,16 +204,15 @@ class ShippedConfig(unittest.TestCase):
         self.assertEqual(watched, [THERMOSTAT, CONTROLLER])
         app.run_in.assert_not_called()  # an unavailable A/C would have armed an offline timer
 
-    def test_watches_every_thermostat_battery_and_the_one_controller_and_logs_the_counts(self):
+    def test_watches_every_thermostat_and_the_one_controller_and_logs_the_counts(self):
         app = _initialized_app(self._args(), climates=_house_climates(), sensors=_house_sensors())
         watched = {call.args[1] for call in app.listen_state.call_args_list}
         expected = {CONTROLLER}
         for room in ROOMS:
             expected.add(f"climate.{room}_thermostat")
-            expected.add(f"sensor.{room}_thermostat_battery_level")
         self.assertEqual(watched, expected)
         app.log.assert_called_once_with(
-            "SalusHealth watching 7 thermostat, 1 controller, 7 battery entities", level="INFO"
+            "SalusHealth watching 7 thermostat, 1 controller entities", level="INFO"
         )
 
     def test_an_unavailable_wiring_centre_arms_an_offline_timer(self):
@@ -265,7 +236,6 @@ class RoomLabelAndController(unittest.TestCase):
         self.assertEqual(app._room_label(THERMOSTAT), "Bedroom")
         self.assertEqual(app._room_label("climate.claudias_room_thermostat"), "Claudias Room")
         self.assertEqual(app._room_label(LIVING_ROOM), "Living Room")
-        self.assertEqual(app._room_label(THERMOSTAT_BATTERY), "Bedroom")
 
     def test_only_the_configured_entity_is_the_controller(self):
         app = _base_app()
@@ -539,90 +509,6 @@ class OfflineNotifyWording(unittest.IsolatedAsyncioTestCase):
         )
 
 
-class BatteryAlerting(unittest.TestCase):
-    """The entity's state is a percent (0/10/25/50/75/100); battery_warn_percent
-    (default 40, so 25% alerts and 50% does not) is compared against it, and the
-    percent itself is the once-per-drop hysteresis value kept in
-    _battery_alerted_percent."""
-
-    def _app(self):
-        return _base_app()
-
-    def test_fires_once_at_threshold(self):
-        app = self._app()
-        app._check_battery(THERMOSTAT_BATTERY, "25")
-        app.create_task.assert_called_once()
-        self.assertEqual(app._battery_alerted_percent[THERMOSTAT_BATTERY], 25)
-
-    def test_staying_at_the_same_percent_does_not_renag(self):
-        app = self._app()
-        app._check_battery(THERMOSTAT_BATTERY, "25")
-        app._check_battery(THERMOSTAT_BATTERY, "25")
-        app.create_task.assert_called_once()
-
-    def test_further_drop_alerts_again(self):
-        app = self._app()
-        app._check_battery(THERMOSTAT_BATTERY, "25")
-        app._check_battery(THERMOSTAT_BATTERY, "10")
-        self.assertEqual(app.create_task.call_count, 2)
-        self.assertEqual(app._battery_alerted_percent[THERMOSTAT_BATTERY], 10)
-
-    def test_rise_that_stays_low_keeps_the_lowest_alerted_percent(self):
-        app = self._app()
-        app._check_battery(THERMOSTAT_BATTERY, "10")
-        app._check_battery(THERMOSTAT_BATTERY, "25")  # partial charge, still low
-        app._check_battery(THERMOSTAT_BATTERY, "10")
-        app.create_task.assert_called_once()
-        self.assertEqual(app._battery_alerted_percent[THERMOSTAT_BATTERY], 10)
-
-    def test_above_threshold_never_alerts(self):
-        for percent in ("50", "75", "100"):
-            with self.subTest(percent=percent):
-                app = self._app()
-                app._check_battery(THERMOSTAT_BATTERY, percent)
-                app.create_task.assert_not_called()
-                self.assertEqual(app._battery_alerted_percent, {})
-
-    def test_recovery_above_threshold_clears_and_rearms_for_a_future_drop(self):
-        app = self._app()
-        app._check_battery(THERMOSTAT_BATTERY, "25")  # first low -> alert
-        app._check_battery(THERMOSTAT_BATTERY, "100")  # recharged
-        self.assertEqual(app._battery_alerted_percent, {})
-        app._check_battery(THERMOSTAT_BATTERY, "25")  # drops again later -> alert again
-        self.assertEqual(app.create_task.call_count, 2)
-
-    def test_unknown_unavailable_and_none_never_alert(self):
-        app = self._app()
-        for raw in ("unknown", "unavailable", None):
-            app._check_battery(THERMOSTAT_BATTERY, raw)
-        app.create_task.assert_not_called()
-        self.assertEqual(app._battery_alerted_percent, {})
-
-
-class BatteryNotifyWording(unittest.IsolatedAsyncioTestCase):
-    async def test_message_states_the_percent(self):
-        app = _base_app()
-        app._notifier = FakeNotifier()
-        await app._notify_battery(THERMOSTAT_BATTERY, 25)
-        call = app._notifier.calls[0]
-        self.assertEqual(call["title"], "Thermostat battery low")
-        self.assertEqual(call["message"], "Bedroom thermostat battery is at 25% - charge soon.")
-        self.assertEqual(call["target"], "mikkel")
-
-
-class ParseBatteryLevel(unittest.TestCase):
-    def test_numeric_strings_parse(self):
-        self.assertEqual(sh.SalusHealth._parse_battery_level("25"), 25)
-        self.assertEqual(sh.SalusHealth._parse_battery_level("100"), 100)
-        self.assertEqual(sh.SalusHealth._parse_battery_level("0"), 0)
-
-    def test_unreadable_values_are_none(self):
-        self.assertIsNone(sh.SalusHealth._parse_battery_level(None))
-        self.assertIsNone(sh.SalusHealth._parse_battery_level("unknown"))
-        self.assertIsNone(sh.SalusHealth._parse_battery_level("unavailable"))
-        self.assertIsNone(sh.SalusHealth._parse_battery_level("garbage"))
-
-
 class StatePersistence(unittest.TestCase):
     def _app(self, path):
         app = sh.SalusHealth.__new__(sh.SalusHealth)
@@ -634,19 +520,17 @@ class StatePersistence(unittest.TestCase):
         app = self._app("/nonexistent/dir/salus_health_state.json")
         self.assertEqual(app._load_state(), {})
 
-    def test_save_then_load_round_trips_both_dicts(self):
+    def test_save_then_load_round_trips_the_offline_flags(self):
         fd, path = tempfile.mkstemp(suffix=".json")
         os.close(fd)
         self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
         app = self._app(path)
         app._offline_alerted = {THERMOSTAT: True, CONTROLLER: False}
-        app._battery_alerted_percent = {THERMOSTAT_BATTERY: 10}
         app._save_state()
 
         reloaded = self._app(path)._load_state()
         self.assertEqual(reloaded["offline_alerted"], {THERMOSTAT: True, CONTROLLER: False})
-        self.assertEqual(reloaded["battery_alerted_percent"], {THERMOSTAT_BATTERY: 10})
-        self.assertEqual(set(reloaded), {"offline_alerted", "battery_alerted_percent"})
+        self.assertEqual(set(reloaded), {"offline_alerted"})
 
     def test_save_leaves_no_tmp_file_behind(self):
         fd, path = tempfile.mkstemp(suffix=".json")
@@ -654,7 +538,6 @@ class StatePersistence(unittest.TestCase):
         self.addCleanup(lambda: os.path.exists(path) and os.remove(path))
         app = self._app(path)
         app._offline_alerted = {}
-        app._battery_alerted_percent = {}
         app._save_state()
         self.assertFalse(os.path.exists(path + ".tmp"))
 
@@ -662,32 +545,13 @@ class StatePersistence(unittest.TestCase):
 class RestoredStateOnInitialize(unittest.TestCase):
     """initialize() reading a persisted state file."""
 
-    def test_battery_percent_survives_a_restart(self):
-        path = _write_state_file(self, {"battery_alerted_percent": {THERMOSTAT_BATTERY: 25}})
-        app = _initialized_app({"state_file": path}, sensors={THERMOSTAT_BATTERY: "25"})
-        app.create_task.assert_not_called()
-
-        app._check_battery(THERMOSTAT_BATTERY, "10")  # a further drop still alerts
-        app.create_task.assert_called_once()
-
-    def test_old_0_to_5_battery_state_is_ignored(self):
-        path = _write_state_file(self, {"battery_alerted_level": {THERMOSTAT_BATTERY: 2}})
-        app = _initialized_app({"state_file": path}, sensors={THERMOSTAT_BATTERY: "25"})
-
-        # Read as a percent, a stored 2 would swallow this alert (25 is not below 2).
-        app.create_task.assert_called_once()
-        self.assertEqual(app._battery_alerted_percent, {THERMOSTAT_BATTERY: 25})
-        with open(path) as f:
-            saved = json.load(f)
-        self.assertNotIn("battery_alerted_level", saved)
-        self.assertEqual(saved["battery_alerted_percent"], {THERMOSTAT_BATTERY: 25})
-
-    def test_old_problem_alerted_key_is_ignored_and_not_written_back(self):
+    def test_old_problem_and_battery_keys_are_ignored_and_not_written_back(self):
         path = _write_state_file(
             self,
             {
                 "offline_alerted": {THERMOSTAT: False},
                 "problem_alerted": {"binary_sensor.claudias_room_thermostat_problem": True},
+                "battery_alerted_percent": {THERMOSTAT_BATTERY: 25},
             },
         )
         app = _initialized_app(
@@ -696,11 +560,12 @@ class RestoredStateOnInitialize(unittest.TestCase):
             sensors={THERMOSTAT_BATTERY: "25"},
         )
 
-        app.create_task.assert_called_once()  # the battery alert; no fault-register push
+        app.create_task.assert_not_called()  # no battery or fault-register push
         self.assertFalse(hasattr(app, "_problem_alerted"))
+        app._save_state()
         with open(path) as f:
             saved = json.load(f)
-        self.assertNotIn("problem_alerted", saved)
+        self.assertEqual(set(saved), {"offline_alerted"})
         self.assertEqual(saved["offline_alerted"], {THERMOSTAT: False})
 
     def test_offline_flags_for_entities_no_longer_watched_are_dropped(self):

@@ -157,7 +157,7 @@ HouseUpcoming:
       zg204zk: {cell: LADDA AAA NiMH, action: recharge, low: 20, trend: false}
       # Went offline at 52 % on 12.07.2026.
       parasoll: {cell: 1x LADDA AAA NiMH, action: recharge, trend: false}
-      sq610rfnh: {cell: built-in rechargeable, action: charge, low: 40, pushed_by: salus_health}
+      sq610rfnh: {cell: built-in rechargeable, action: charge, low: 40}
       # The set out on 22.02.2026 read 27 % for ten days and still ran.
       yale: {cell: 4x XTAR AA Li-ion 4150 mWh, action: recharge, low: 30, trend: false}
       blind: {cell: "", action: charge, low: 25}
