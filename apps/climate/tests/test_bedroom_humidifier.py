@@ -55,6 +55,7 @@ HEALTH = "sensor.bedroom_humidifier"
 
 MIN = 60
 H = 3600
+DRY = YAML_ARGS["drying_hours"] * H
 T0 = datetime(2026, 11, 24, 22, 0, tzinfo=bh.HOUSE_TZ).timestamp()
 
 
@@ -508,10 +509,10 @@ class MorningDrying(Base):
         w.tick(5 * MIN + 1)
         self.assertEqual(w.calls[calls:], [DRYING_MODE])
 
-    def test_drying_is_turned_off_after_two_hours_and_not_before(self):
+    def test_drying_is_turned_off_after_the_drying_hours_and_not_before(self):
         w = self.night(38)
         self.morning(w)
-        w.tick_for(2 * H - 10 * MIN)
+        w.tick_for(DRY - 10 * MIN)
         self.assertNotIn(TURN_OFF, w.calls)
         w.tick(10 * MIN)
         self.assertEqual(w.calls[3:], [TURN_OFF])
@@ -519,10 +520,10 @@ class MorningDrying(Base):
         w.tick_for(3 * H)
         self.assertEqual(w.calls[3:], [TURN_OFF], "dried once, not again")
 
-    def test_the_two_hour_timer_is_scheduled(self):
+    def test_the_drying_timer_is_scheduled(self):
         w = self.night(38)
         self.morning(w)
-        self.assertIn(("_tick", 2 * H + 5), w.timers)
+        self.assertIn(("_tick", DRY + 5), w.timers)
 
     def test_a_run_that_ended_before_morning_still_dries_the_wick(self):
         w = self.night(38)
@@ -614,6 +615,28 @@ class MorningDrying(Base):
         w.by_hand("off", "drying_filter")
         w.tick_for(3 * H)
         self.assertNotIn(TURN_OFF, w.calls)
+
+    def test_drying_is_started_again_when_the_device_ends_its_own_cycle_early(self):
+        w = self.night(38)
+        self.morning(w)
+        before = len(w.calls)
+        w.tick_for(110 * MIN)
+        w.by_hand("off", "drying_filter")
+        self.assertEqual(w.calls[before:], [TURN_ON, DRYING_MODE])
+        self.assertEqual(w.device, {"state": "on", "mode": "drying_filter"})
+        w.tick_for(DRY - 110 * MIN - 10 * MIN)
+        self.assertNotIn(TURN_OFF, w.calls)
+        w.tick_for(15 * MIN)
+        self.assertEqual(w.calls[-1], TURN_OFF)
+
+    def test_drying_turned_off_early_in_the_cycle_is_not_started_again(self):
+        w = self.night(38)
+        self.morning(w)
+        before = len(w.calls)
+        w.tick_for(30 * MIN)
+        w.by_hand("off", "drying_filter")
+        w.tick_for(DRY)
+        self.assertEqual(w.calls[before:], [])
 
     def test_drying_changed_by_hand_is_not_turned_off(self):
         w = self.night(38)
@@ -906,7 +929,7 @@ class AutoDry(Base):
         self.assertEqual(w.calls, night + [DRYING_MODE], "dried although the device already reads drying_filter")
         self.assertEqual(w.device, {"state": "on", "mode": "drying_filter"})
         self.assertEqual(w.sensor()[0], "drying")
-        w.tick_for(2 * H + 10 * MIN)
+        w.tick_for(DRY + 10 * MIN)
         self.assertEqual(w.calls, night + [DRYING_MODE, TURN_OFF])
         w.tick_for(6 * H)
         self.assertEqual(len(w.calls), len(night) + 2)
@@ -1364,7 +1387,7 @@ class RestartSurvival(Base):
         w.tick(H)
         w.start()
         self.assertEqual(w.calls[2:], [DRYING_MODE], "no second drying command")
-        w.tick(H - 10)
+        w.tick(DRY - H - 10)
         self.assertNotIn(TURN_OFF, w.calls)
         w.tick(10)
         self.assertEqual(w.calls[3:], [TURN_OFF])
@@ -1373,7 +1396,7 @@ class RestartSurvival(Base):
         w = self.night(38)
         w.tick(5 * H)
         w.sleep(False)
-        w.clock += 3 * H
+        w.clock += DRY + H
         w.start()
         self.assertEqual(w.calls[3:], [TURN_OFF])
 
@@ -1384,7 +1407,7 @@ class RestartSurvival(Base):
         w.tick(H)
         w.timers.clear()
         w.start()
-        self.assertIn(("_tick", H + 5), w.timers)
+        self.assertIn(("_tick", DRY - H + 5), w.timers)
 
     def test_a_first_start_takes_the_current_sleep_mode_as_no_edge(self):
         w = self.world()
@@ -1468,13 +1491,13 @@ class RunLog(Base):
         w = self.night(38)
         w.tick(8 * H)
         w.sleep(False)
-        w.tick(2 * H)
+        w.tick(DRY)
         runs = w.run_log()
         self.assertEqual([r["kind"] for r in runs], ["humidify", "dry"])
         self.assertEqual(runs[0]["stop_reason"], "Sleep mode off")
         self.assertEqual(runs[1]["night"], runs[0]["night"])
         self.assertEqual(runs[1]["stop_reason"], "Drying time over")
-        self.assertEqual(runs[1]["minutes"], 120.0)
+        self.assertEqual(runs[1]["minutes"], DRY / MIN)
 
     def test_a_run_open_across_a_restart_keeps_its_start(self):
         w = self.night(37)
@@ -2017,12 +2040,12 @@ class BeforeBed(Base):
         self.assertEqual(
             (record["phase"], record["minutes"], record["stop_reason"]), ("preload", 270.0, "Before-bed window over"),
         )
-        w.tick_for(2 * H - 5 * MIN)
+        w.tick_for(DRY - 5 * MIN)
         self.assertNotIn(TURN_OFF, w.calls)
         w.tick(5 * MIN)
-        self.assertEqual(w.calls[3:], [TURN_OFF], "dried for two hours, then off")
+        self.assertEqual(w.calls[3:], [TURN_OFF], "dried for the drying hours, then off")
         self.assertEqual([r["phase"] for r in w.run_log()], ["preload", None])
-        w.tick_for(17 * H - 5 * MIN)
+        w.tick_for(19 * H - DRY - 5 * MIN)
         self.assertEqual(w.calls[3:], [TURN_OFF], "35 % all day and night, but the window is over")
         w.tick(5 * MIN)
         self.assertEqual(w.calls[4:], [TURN_ON, HIGH_MODE], "the next 21:00 opens the next evening")
@@ -2050,7 +2073,7 @@ class BeforeBed(Base):
         self.assertEqual(w.calls[2:], [DRYING_MODE])
 
     def test_sleep_mode_turning_off_again_inside_the_window_does_not_start_before_bed_again(self):
-        w = self.evening(at(22, 0), **{PRIMARY: "38.0"})
+        w = self.world(now=at(22, 0), args={"preload_from": "21:00", "drying_hours": 2}, **{PRIMARY: "38.0"})
         w.sleep(True)
         w.tick(30 * MIN)
         w.sleep(False)
@@ -2072,7 +2095,7 @@ class BeforeBed(Base):
         self.assertEqual(w.calls, [])
 
     def test_a_drying_under_way_is_not_interrupted_and_before_bed_follows_it(self):
-        w = self.world(now=at(18, 0), args={"preload_from": "21:00"}, **{PRIMARY: "38.0", SLEEP: "on"})
+        w = self.world(now=at(18, 0), args={"preload_from": "21:00", "drying_hours": 2}, **{PRIMARY: "38.0", SLEEP: "on"})
         w.tick(90 * MIN)
         w.sleep(False)
         self.assertEqual(w.calls, [TURN_ON, SLEEP_MODE, DRYING_MODE], "dries from 19:30 until 21:30")
@@ -2118,7 +2141,7 @@ class Configuration(unittest.TestCase):
         self.assertEqual(YAML_ARGS["health_entity"], HEALTH)
         self.assertEqual(YAML_ARGS["notify_target"], "mikkel")
         self.assertEqual((YAML_ARGS["on_below"], YAML_ARGS["off_at"]), (38, 45))
-        self.assertEqual((YAML_ARGS["run_mode"], YAML_ARGS["drying_mode"], YAML_ARGS["drying_hours"]), ("quiet", "drying_filter", 2))
+        self.assertEqual((YAML_ARGS["run_mode"], YAML_ARGS["drying_mode"], YAML_ARGS["drying_hours"]), ("quiet", "drying_filter", 4))
 
     def test_the_yaml_declares_no_log_stream_and_no_dictionary_values(self):
         self.assertNotIn("log", YAML_ARGS)
@@ -2171,7 +2194,7 @@ class Configuration(unittest.TestCase):
     def test_a_window_inside_one_day_starts_and_ends_on_its_own_times(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)
-        w = World(tmp, now=at(20, 0), args={"preload_from": "20:30", "preload_until": "23:30"})
+        w = World(tmp, now=at(20, 0), args={"preload_from": "20:30", "preload_until": "23:30", "drying_hours": 2})
         self.assertEqual(w.daily, [("_tick", "20:30"), ("_tick", "23:30")])
         w.tick_for(25 * MIN)
         self.assertEqual(w.calls, [])

@@ -109,6 +109,8 @@ MAX_ATTEMPTS = 2
 CALL_TIMEOUT_S = 45
 PUSH_RETRY_S = 600
 AUTO_DRY_S = 3600
+# The SwitchBot ends its own drying_filter run after 110 min; an earlier stop is by hand.
+DEVICE_DRY_CYCLE_S = 100 * 60
 
 WICK_DRY, WICK_WET, WICK_DUE, WICK_DRYING = "dry", "wet", "due", "drying"
 WICKS = (WICK_DRY, WICK_WET, WICK_DUE, WICK_DRYING)
@@ -259,6 +261,7 @@ class BedroomHumidifier(hass.Hass):
         self._tank_kind = None
         self._tank_mark = 0.0
         self._dry_confirmed = self._wick == WICK_DRYING
+        self._dry_cycle_at = self._dry_until - self.drying_s if self._wick == WICK_DRYING else 0.0
         self._want_mode = self.run_mode
         self._attempts = 0
         self._attempt_key = None
@@ -583,7 +586,13 @@ class BedroomHumidifier(hass.Hass):
                 self._dry_confirmed = True
                 self._reason = f"Drying the wick until {_clock(self._dry_until)}"
                 return None
-            elif not self._dry_confirmed:
+            elif self._dry_confirmed:
+                if kind == "off" and now - self._dry_cycle_at >= DEVICE_DRY_CYCLE_S:
+                    self._reason = f"Drying cycle ended, drying the wick until {_clock(self._dry_until)}"
+                    return DRY, "Drying cycle ended before the drying time"
+                self._finish_drying()
+                self.log("BedroomHumidifier: drying ended by hand", level="INFO")
+            else:
                 self._reason = "Drying has not started yet"
                 return DRY, "Drying did not start"
         if kind == "off":
@@ -670,6 +679,8 @@ class BedroomHumidifier(hass.Hass):
         if key == START and self._wick == WICK_DRY:
             self._wick = WICK_WET
         elif key == DRY:
+            self._dry_cycle_at = now
+            self._dry_confirmed = False
             if self._wick == WICK_DUE:
                 self._wick = WICK_DRYING
                 self._dry_until = now + self.drying_s

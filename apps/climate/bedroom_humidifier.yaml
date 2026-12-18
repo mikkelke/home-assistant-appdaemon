@@ -53,7 +53,7 @@ BedroomHumidifier:
   preload_until: "02:00"
   preload_mode: high
   drying_mode: drying_filter
-  drying_hours: 2
+  drying_hours: 4
   # Sleep mode must stay off this long before the morning drying starts.
   awake_minutes: 5
   # Humidifying hours per tank and the most a night uses.
