@@ -123,6 +123,7 @@ class ArrivalUnlock(hass.Hass):
         self._ids = itertools.count(1)
         self._proxy_online = None
         self._away_since = None
+        self._tracker_changed = None
         self._door_opened = None
         self._last_start = None
         self._landing_seen = None
@@ -154,9 +155,9 @@ class ArrivalUnlock(hass.Hass):
             raise ValueError("ArrivalUnlock: relock_s must be positive and shorter than window_s")
         self._tz = self.get_now().tzinfo
         saved = self._load_state()
+        self._tracker_changed = epoch_of(self.get_state(self.tracker_entity, attribute="last_changed"))
         if self.get_state(self.tracker_entity) != "home":
-            changed = epoch_of(self.get_state(self.tracker_entity, attribute="last_changed"))
-            self._away_since = self._restored(saved, changed)
+            self._away_since = self._restored(saved, self._tracker_changed)
 
         self.listen_state(self._on_area, self.area_entity, new=self.landing_area)
         self.listen_state(self._on_online, self.online_entity)
@@ -173,8 +174,8 @@ class ArrivalUnlock(hass.Hass):
     def terminate(self):
         with self._lock:
             self._stopped = True
-            away_since, stopped_at = self._away_since, self._now()
-        self._save_state(away_since, stopped_at)
+            away_since, changed = self._away_since, self._tracker_changed
+        self._save_state(away_since, changed)
         self._close()
 
     def _load_state(self):
@@ -194,24 +195,25 @@ class ArrivalUnlock(hass.Hass):
         return saved if isinstance(saved, dict) else None
 
     def _restored(self, saved, changed):
-        """The saved absence start when it still describes the current absence, else `changed`."""
+        """The saved absence start when the tracker has not changed state since it was saved, else
+        `changed`."""
         if saved is None or saved.get("tracker") != self.tracker_entity or changed is None:
             return changed
-        away_since, stopped_at = saved.get("away_since"), saved.get("stopped_at")
-        numbers = all(type(v) in (int, float) for v in (away_since, stopped_at))
-        if not numbers or not 0 < away_since <= stopped_at <= self._now() or changed > stopped_at:
+        away_since, saved_changed = saved.get("away_since"), saved.get("tracker_changed")
+        numbers = all(type(v) in (int, float) for v in (away_since, saved_changed))
+        if not numbers or not 0 < away_since <= self._now() or saved_changed != changed:
             return changed
         self.log(f"ArrivalUnlock: {self.tracker_entity} away since {self._iso(away_since)}, kept across the "
                  f"restart", level="INFO")
         return away_since
 
-    def _save_state(self, away_since, stopped_at):
+    def _save_state(self, away_since, changed):
         try:
-            if away_since is None:
+            if away_since is None or changed is None:
                 self.state_file.unlink(missing_ok=True)
                 return
             feedback_io.write_json(self.state_file, {"tracker": self.tracker_entity, "away_since": away_since,
-                                                     "stopped_at": stopped_at})
+                                                     "tracker_changed": changed})
         except OSError as e:
             self.log(f"ArrivalUnlock: state not saved to {self.state_file}: {e!a}", level="WARNING")
 
@@ -311,8 +313,10 @@ class ArrivalUnlock(hass.Hass):
                 self._proxy_online = self._now()
 
     def _on_tracker(self, entity, attribute, old, new, kwargs):
+        changed = epoch_of(self.get_state(self.tracker_entity, attribute="last_changed"))
         now = self._now()
         with self._lock:
+            self._tracker_changed = changed
             if new != "home":
                 if old == "home" or self._away_since is None:
                     self._away_since = now

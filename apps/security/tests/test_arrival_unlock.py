@@ -733,7 +733,7 @@ class Restarting(unittest.TestCase):
         advance(app, 100)
         app.terminate()
         self.assertEqual(json.loads(app.state_file.read_text()),
-                         {"tracker": TRACKER, "away_since": T0 - 120, "stopped_at": T0 + 100})
+                         {"tracker": TRACKER, "away_since": T0 - 120, "tracker_changed": T0 - 120})
         self.assertEqual([p.name for p in app.state_file.parent.glob(app.state_file.name + "*")],
                          [app.state_file.name])
 
@@ -768,16 +768,17 @@ class Restarting(unittest.TestCase):
         self.assertFalse(again.state_file.exists())
 
     def test_state_that_does_not_fit_is_ignored(self):
-        cases = {"other tracker": {"tracker": "device_tracker.other", "away_since": T0 - 500, "stopped_at": T0 + 90},
-                 "stopped in the future": {"away_since": T0 - 500, "stopped_at": T0 + 200},
-                 "away after the stop": {"away_since": T0 + 95, "stopped_at": T0 + 90},
-                 "stopped before last_changed": {"away_since": T0 - 500, "stopped_at": T0 + 30},
-                 "not numbers": {"away_since": str(T0 - 500), "stopped_at": T0 + 90},
-                 "booleans": {"away_since": True, "stopped_at": T0 + 90},
-                 "infinite": {"away_since": -math.inf, "stopped_at": T0 + 90},
-                 "not a number": {"away_since": math.nan, "stopped_at": T0 + 90},
-                 "too large to be a float": {"away_since": T0 - 500, "stopped_at": 10 ** 400},
-                 "missing": {"stopped_at": T0 + 90}}
+        cases = {"other tracker": {"tracker": "device_tracker.other", "away_since": T0 - 500, "tracker_changed": T0 + 60},
+                 "tracker changed since the save": {"away_since": T0 - 500, "tracker_changed": T0 + 30},
+                 "away in the future": {"away_since": T0 + 200, "tracker_changed": T0 + 60},
+                 "not numbers": {"away_since": str(T0 - 500), "tracker_changed": T0 + 60},
+                 "booleans": {"away_since": True, "tracker_changed": T0 + 60},
+                 "infinite": {"away_since": -math.inf, "tracker_changed": T0 + 60},
+                 "not a number": {"away_since": math.nan, "tracker_changed": T0 + 60},
+                 "change not a number": {"away_since": T0 - 500, "tracker_changed": math.nan},
+                 "too large to be a float": {"away_since": T0 - 500, "tracker_changed": 10 ** 400},
+                 "missing absence": {"tracker_changed": T0 + 60},
+                 "missing change": {"away_since": T0 - 500}}
         for name, saved in cases.items():
             with self.subTest(name):
                 app = make_app()
@@ -785,7 +786,7 @@ class Restarting(unittest.TestCase):
                 self.assertEqual(again._away_since, T0 + 60)
                 self.assertFalse(again.state_file.exists())
         app = make_app()
-        self.assertEqual(write_state(app, away_since=T0 - 500, stopped_at=T0 + 90)._away_since, T0 - 500)
+        self.assertEqual(write_state(app, away_since=T0 - 500, tracker_changed=T0 + 60)._away_since, T0 - 500)
 
     def test_an_unreadable_state_is_ignored_with_a_warning_and_deleted(self):
         for content in ("{not json", "[1, 2]", "null"):
@@ -808,17 +809,24 @@ class RestartEdges(unittest.TestCase):
         for away_since in (0, -1, -1e300):
             with self.subTest(away_since):
                 app = make_app()
-                self.assertEqual(write_state(app, away_since=away_since, stopped_at=T0 + 90)._away_since, T0 + 60)
+                self.assertEqual(write_state(app, away_since=away_since, tracker_changed=T0 + 60)._away_since, T0 + 60)
 
-    def test_stopped_at_is_taken_under_the_lock_with_the_absence(self):
+    def test_the_saved_tracker_change_follows_the_latest_tracker_event(self):
         app = make_app(away_for=120)
+        wifi_home(app, 30)
+        wifi_away(app, 60)
         advance(app, 100)
-        seen = []
-        real = app._now
-        app._now = lambda: (seen.append(getattr(app._lock, "held", 0)), real())[1]
         app.terminate()
-        self.assertTrue(seen and all(seen))
-        self.assertEqual(json.loads(app.state_file.read_text())["stopped_at"], T0 + 100)
+        self.assertEqual(json.loads(app.state_file.read_text()),
+                         {"tracker": TRACKER, "away_since": T0 + 60, "tracker_changed": T0 + 60})
+
+    def test_a_home_and_away_trip_while_stopped_restarts_the_absence(self):
+        app = make_app(away_for=500)
+        wifi_away(app, 60, old="unavailable")
+        advance(app, 90)
+        app.terminate()
+        again = restart(app, 100, utc(95))
+        self.assertEqual(again._away_since, T0 + 95)
 
     def test_a_sighting_after_terminate_opens_no_window(self):
         app = make_app()
