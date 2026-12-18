@@ -706,7 +706,6 @@ class Restarting(unittest.TestCase):
     def test_the_state_file_sits_beside_the_log_and_is_ignored_by_git(self):
         app = make_app(args={"log_file": "/x/arrival_unlock_claudia_log.jsonl"})
         self.assertEqual(str(app.state_file), "/x/arrival_unlock_claudia_state.json")
-        self.assertEqual(str(make_app(args={"log_file": "/x/a.jsonl", "state_file": "/y/s.json"}).state_file), "/y/s.json")
 
     def test_a_restart_after_a_blip_keeps_the_absence(self):
         app = make_app(away_for=120)
@@ -791,7 +790,7 @@ class Restarting(unittest.TestCase):
                             make_app_with_state("{not json").logged))
 
     def test_a_state_that_cannot_be_written_is_a_warning(self):
-        app = make_app(args={"state_file": os.path.join(_DIR.name, "no", "such", "dir_state.json")})
+        app = make_app(args={"log_file": os.path.join(_DIR.name, "no", "such", "dir_log.jsonl")})
         app.terminate()
         self.assertTrue(any(level == "WARNING" and "not saved" in m for level, m in app.logged))
 
@@ -832,7 +831,7 @@ class Config(unittest.TestCase):
     def test_the_arguments_default_and_override(self):
         app = make_app()
         self.assertEqual((app.away_s, app.window_s, app.landing_area), (600, 180, "Landing"))
-        self.assertEqual(make_app(args={"log_file": None, "state_file": os.path.join(_DIR.name, "d_state.json")}).log_file,
+        self.assertEqual(make_app(args={"log_file": None}).log_file,
                          Path(au.__file__).resolve().parent / "arrival_unlock_log.jsonl")
         app = make_app(args={"away_min": 1, "window_s": 30, "landing_area": "Stairs"}, away_for=59)
         sight(app, 0)

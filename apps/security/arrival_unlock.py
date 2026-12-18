@@ -67,7 +67,6 @@ saving change inside a window cannot skew a duration.
 import itertools
 import json
 import math
-import os
 import threading
 import time
 from datetime import datetime
@@ -138,8 +137,8 @@ class ArrivalUnlock(hass.Hass):
         self.away_s = float(a.get("away_min", 10)) * 60
         self.window_s = float(a.get("window_s", 180))
         self.log_file = Path(a.get("log_file") or Path(__file__).resolve().parent / "arrival_unlock_log.jsonl")
-        self.state_file = Path(a.get("state_file") or self.log_file.with_name(
-            self.log_file.name.removesuffix(".jsonl").removesuffix("_log") + "_state.json"))
+        self.state_file = self.log_file.with_name(
+            self.log_file.name.removesuffix(".jsonl").removesuffix("_log") + "_state.json")
         self.switch_entity = a.get("unlock_switch") or None
         if self.switch_entity is not None:
             self.unlock_entity = a["unlock_lock"]
@@ -173,9 +172,8 @@ class ArrivalUnlock(hass.Hass):
     def terminate(self):
         with self._lock:
             self._stopped = True
-        self._close()
-        with self._lock:
             away_since, stopped_at = self._away_since, self._now()
+        self._close()
         self._save_state(away_since, stopped_at)
 
     def _load_state(self):
@@ -199,8 +197,7 @@ class ArrivalUnlock(hass.Hass):
         if saved is None or saved.get("tracker") != self.tracker_entity or changed is None:
             return changed
         away_since, stopped_at = saved.get("away_since"), saved.get("stopped_at")
-        numbers = all(isinstance(v, (int, float)) and not isinstance(v, bool)
-                      for v in (away_since, stopped_at))
+        numbers = all(type(v) in (int, float) for v in (away_since, stopped_at))
         if not numbers or not 0 < away_since <= stopped_at <= self._now() or changed > stopped_at:
             return changed
         self.log(f"ArrivalUnlock: {self.tracker_entity} away since {self._iso(away_since)}, kept across the "
@@ -215,7 +212,7 @@ class ArrivalUnlock(hass.Hass):
             tmp = self.state_file.with_name(self.state_file.name + ".tmp")
             tmp.write_text(json.dumps({"tracker": self.tracker_entity, "away_since": away_since,
                                        "stopped_at": stopped_at}), encoding="utf-8")
-            os.replace(tmp, self.state_file)
+            tmp.replace(self.state_file)
         except OSError as e:
             self.log(f"ArrivalUnlock: state not saved to {self.state_file}: {e!a}", level="WARNING")
 
