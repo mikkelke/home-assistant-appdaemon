@@ -72,6 +72,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import feedback_io  # apps/appliances - AppDaemon puts every app dir on sys.path
+
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 
 DOOR_GRACE_S = 30
@@ -138,7 +140,7 @@ class ArrivalUnlock(hass.Hass):
         self.window_s = float(a.get("window_s", 180))
         self.log_file = Path(a.get("log_file") or Path(__file__).resolve().parent / "arrival_unlock_log.jsonl")
         self.state_file = self.log_file.with_name(
-            self.log_file.name.removesuffix(".jsonl").removesuffix("_log") + "_state.json")
+            self.log_file.stem.removesuffix("_log") + "_state.json")
         self.switch_entity = a.get("unlock_switch") or None
         if self.switch_entity is not None:
             self.unlock_entity = a["unlock_lock"]
@@ -209,10 +211,8 @@ class ArrivalUnlock(hass.Hass):
             if away_since is None:
                 self.state_file.unlink(missing_ok=True)
                 return
-            tmp = self.state_file.with_name(self.state_file.name + ".tmp")
-            tmp.write_text(json.dumps({"tracker": self.tracker_entity, "away_since": away_since,
-                                       "stopped_at": stopped_at}), encoding="utf-8")
-            tmp.replace(self.state_file)
+            feedback_io.write_json(self.state_file, {"tracker": self.tracker_entity, "away_since": away_since,
+                                                     "stopped_at": stopped_at})
         except OSError as e:
             self.log(f"ArrivalUnlock: state not saved to {self.state_file}: {e!a}", level="WARNING")
 

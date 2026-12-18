@@ -22,6 +22,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "appliances"))
 
 if "appdaemon.plugins.hass.hassapi" not in sys.modules:
     ad = types.ModuleType("appdaemon")
@@ -786,13 +787,12 @@ class Restarting(unittest.TestCase):
                 again = make_app(args={"log_file": str(app.log_file)}, last_changed=utc(60), now=100)
                 self.assertEqual(again._away_since, T0 + 60)
                 self.assertFalse(again.state_file.exists())
-        self.assertTrue(any(level == "WARNING" and "unreadable" in m for level, m in
-                            make_app_with_state("{not json").logged))
+                self.assertEqual(any("unreadable" in m for m in warnings(again)), content == "{not json")
 
     def test_a_state_that_cannot_be_written_is_a_warning(self):
         app = make_app(args={"log_file": os.path.join(_DIR.name, "no", "such", "dir_log.jsonl")})
         app.terminate()
-        self.assertTrue(any(level == "WARNING" and "not saved" in m for level, m in app.logged))
+        self.assertTrue(any("not saved" in m for m in warnings(app)))
 
 
 class RestartEdges(unittest.TestCase):
@@ -815,16 +815,9 @@ class RestartEdges(unittest.TestCase):
     def test_a_sighting_after_terminate_opens_no_window(self):
         app = make_app()
         app.terminate()
-        app.scheduled.clear()
         sight(app, 1)
         self.assertIsNone(app._win)
         self.assertEqual(app.scheduled, [])
-
-
-def make_app_with_state(content):
-    app = make_app()
-    app.state_file.write_text(content, encoding="utf-8")
-    return make_app(args={"log_file": str(app.log_file)}, last_changed=utc(60), now=100)
 
 
 class Config(unittest.TestCase):
