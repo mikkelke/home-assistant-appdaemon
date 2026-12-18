@@ -11,7 +11,7 @@ from home the app saw, so a blip through unavailable or an HA restart, which bot
 does not restart it; when the app has seen no such change since it started, last_changed is used.
 
 STATE. When the app stops while the tracker is away, it writes that absence start to state_file
-(log_file's name with _state.json for _log.jsonl). On start it reads and deletes the file and keeps
+(log_file's stem + _state.json). On start it reads and deletes the file and keeps
 the stored start when the file names the same tracker, the tracker is still away and has not changed
 since the app stopped (last_changed no later than the stop), else last_changed is used.
 
@@ -139,8 +139,7 @@ class ArrivalUnlock(hass.Hass):
         self.away_s = float(a.get("away_min", 10)) * 60
         self.window_s = float(a.get("window_s", 180))
         self.log_file = Path(a.get("log_file") or Path(__file__).resolve().parent / "arrival_unlock_log.jsonl")
-        self.state_file = self.log_file.with_name(
-            self.log_file.stem.removesuffix("_log") + "_state.json")
+        self.state_file = self.log_file.with_name(f"{self.log_file.stem}_state.json")
         self.switch_entity = a.get("unlock_switch") or None
         if self.switch_entity is not None:
             self.unlock_entity = a["unlock_lock"]

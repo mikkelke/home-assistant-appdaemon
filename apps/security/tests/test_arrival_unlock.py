@@ -706,7 +706,7 @@ def write_state(app, **saved):
 class Restarting(unittest.TestCase):
     def test_the_state_file_sits_beside_the_log_and_is_ignored_by_git(self):
         app = make_app(args={"log_file": "/x/arrival_unlock_claudia_log.jsonl"})
-        self.assertEqual(str(app.state_file), "/x/arrival_unlock_claudia_state.json")
+        self.assertEqual(str(app.state_file), "/x/arrival_unlock_claudia_log_state.json")
 
     def test_a_restart_after_a_blip_keeps_the_absence(self):
         app = make_app(away_for=120)
