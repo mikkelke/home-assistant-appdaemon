@@ -738,9 +738,10 @@ class Restarting(unittest.TestCase):
                          [app.state_file.name])
 
     def test_the_absence_is_saved_before_the_open_window_is_closed(self):
-        app = make_app(away_for=120)
+        app = make_app(away_for=900)
         sight(app, 0)
         advance(app, 30)
+        self.assertIsNotNone(app._win)
         app._close = lambda wid=None: self.assertTrue(app.state_file.exists())
         app.terminate()
 
