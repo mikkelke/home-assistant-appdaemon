@@ -171,7 +171,7 @@ def open_door(app, seconds):
 
 def tracker_event(app, old, new):
     """The tracker's attribute="all" callback, carrying the event's own last_changed."""
-    app._on_tracker(TRACKER, "all", {"state": old, "last_changed": utc(-99999)},
+    app._on_tracker(TRACKER, "all", {"state": old},
                     {"state": new, "last_changed": app.attrs.get((TRACKER, "last_changed"))}, {})
 
 
@@ -691,6 +691,7 @@ class Stopping(unittest.TestCase):
         sight(app, 0)
         advance(app, 180)
         wifi_home(app, 1000)
+        self.assertEqual(sum("state not saved" in m for m in warnings(app)), 1)
         self.assertEqual([m.split(",")[0] for m in warnings(app) if "state not saved" not in m],
                          ["ArrivalUnlock: window 1 lost", "ArrivalUnlock: missed record lost"])
         self.assertIsNone(app._win)
@@ -761,19 +762,17 @@ class Restarting(unittest.TestCase):
         app = make_app(away_for=120)
         advance(app, 60)
         app.attrs[(TRACKER, "last_changed")] = utc(90)
-        app._on_tracker(TRACKER, "all", {"state": "unavailable", "last_changed": utc(-120)},
+        app._on_tracker(TRACKER, "all", {"state": "unavailable"},
                         {"state": "not_home", "last_changed": utc(60)}, {})
         self.assertEqual(saved(app)["tracker_changed"], T0 + 60)
         again = restart(app, 100, utc(90))
-        self.assertNotEqual(again._away_since, T0 - 120)
+        self.assertEqual(again._away_since, T0 + 90)
 
     def test_an_attribute_only_update_changes_nothing(self):
         app = make_app(away_for=120)
-        before = app._tracker_changed
-        advance(app, 60)
-        app._on_tracker(TRACKER, "all", {"state": "not_home", "last_changed": utc(-120)},
-                        {"state": "not_home", "last_changed": utc(-120)}, {})
-        self.assertEqual((app._away_since, app._tracker_changed), (T0 - 120, before))
+        app._save_state = MagicMock()
+        tracker_event(app, "not_home", "not_home")
+        app._save_state.assert_not_called()
 
     def test_stopping_while_home_leaves_no_state(self):
         app = make_app(away_for=120)
@@ -829,19 +828,14 @@ class Restarting(unittest.TestCase):
                 self.assertEqual(any("unreadable" in m for m in warnings(again)), content == "{not json")
 
     def test_the_absence_is_saved_when_the_tracker_leaves_without_a_stop(self):
-        app = make_app()
+        app = make_app(away_for=120)
+        self.assertTrue(app.state_file.exists())
         wifi_home(app, 10)
         self.assertFalse(app.state_file.exists())
         wifi_away(app, 20)
         self.assertEqual(saved(app), {"tracker": TRACKER, "away_since": T0 + 20, "tracker_changed": T0 + 20})
         again = make_app(args={"log_file": str(app.log_file)}, last_changed=utc(20), now=40)
         self.assertEqual(again._away_since, T0 + 20)
-
-    def test_the_state_is_removed_when_the_tracker_comes_home(self):
-        app = make_app(away_for=120)
-        self.assertTrue(app.state_file.exists())
-        wifi_home(app, 30)
-        self.assertFalse(app.state_file.exists())
 
     def test_a_state_that_cannot_be_written_is_a_warning(self):
         app = make_app(args={"log_file": os.path.join(_DIR.name, "no", "such", "dir_log.jsonl")})
