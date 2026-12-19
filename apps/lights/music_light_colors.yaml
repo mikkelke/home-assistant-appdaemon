@@ -1,6 +1,6 @@
 # Living-room and island lights take their colour from the album art of the music playing.
-# Adaptive Lighting keeps owning brightness and on/off: only the adapt_color switch of a light is turned off
-# while its zone is coloured, and the app never switches a light on/off or sends brightness.
+# Adaptive Lighting keeps on/off; while coloured, adapt_color and adapt_brightness of a light are off and the light
+# gets brightness_pct once. The app never switches a light on or off.
 # Missing helper input_boolean.music_light_colors counts as on.
 music_light_colors:
   module: music_light_colors
@@ -21,9 +21,13 @@ music_light_colors:
   download_timeout_s: 5
   max_image_bytes: 5000000
   saturation_pct: 100
-  # Lamps step one place through the palette this often while music plays.
-  rotate_every_s: 12
-  rotate_transition_s: 5
+  brightness_pct: 100
+  # Lamps step one place through the palette every beats_per_step beats of the track tempo, clamped.
+  beats_per_step: 16
+  step_min_s: 5
+  step_max_s: 16
+  default_bpm: 110
+  tempo_url: "https://api.reccobeats.com/v1/audio-features"
   palette_max_colors: 4
   palette_min_hue_gap_deg: 30
 
@@ -34,14 +38,17 @@ music_light_colors:
         - light: "light.living_room_corner_light"
           al_main: "switch.adaptive_lighting_living_room_corner_light"
           al_adapt_color: "switch.adaptive_lighting_adapt_color_living_room_corner_light"
+          al_adapt_brightness: "switch.adaptive_lighting_adapt_brightness_living_room_corner_light"
           al_sleep_mode: "switch.adaptive_lighting_sleep_mode_living_room_corner_light"
         - light: "light.living_room_window_light"
           al_main: "switch.adaptive_lighting_living_room_window_light"
           al_adapt_color: "switch.adaptive_lighting_adapt_color_living_room_window_light"
+          al_adapt_brightness: "switch.adaptive_lighting_adapt_brightness_living_room_window_light"
           al_sleep_mode: "switch.adaptive_lighting_sleep_mode_living_room_window_light"
         - light: "light.living_room_wall_lights"
           al_main: "switch.adaptive_lighting_living_room_wall_lights"
           al_adapt_color: "switch.adaptive_lighting_adapt_color_living_room_wall_lights"
+          al_adapt_brightness: "switch.adaptive_lighting_adapt_brightness_living_room_wall_lights"
           al_sleep_mode: "switch.adaptive_lighting_sleep_mode_living_room_wall_lights"
     kitchen:
       speaker: "media_player.kitchen"
@@ -49,4 +56,5 @@ music_light_colors:
         - light: "light.island_lights"
           al_main: "switch.adaptive_lighting_island_lights"
           al_adapt_color: "switch.adaptive_lighting_adapt_color_island_lights"
+          al_adapt_brightness: "switch.adaptive_lighting_adapt_brightness_island_lights"
           al_sleep_mode: "switch.adaptive_lighting_sleep_mode_island_lights"

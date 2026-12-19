@@ -247,6 +247,61 @@ class Activation(unittest.TestCase):
         app.advance(60)
         self.assertEqual(colour_calls(app), [])
 
+    def _bright_tempo_app(self, bpm=None):
+        args = dict(ARGS, brightness_pct=100, beats_per_step=16, step_min_s=5, step_max_s=16,
+                    default_bpm=110, tempo_url="https://tempo")
+        args["zones"] = {
+            name: dict(z, lights=[dict(c, al_adapt_brightness=c["al_adapt_color"].replace("adapt_color", "adapt_brightness"))
+                                  for c in z["lights"]])
+            for name, z in ARGS["zones"].items()
+        }
+        app = make()
+        app.args = args
+        for light in (CORNER, WINDOW, WALL, ISLAND):
+            app.states[adapt(light).replace("adapt_color", "adapt_brightness")] = "on"
+        app._lookup_bpm = lambda track: bpm
+        app.states[(LIVING_SPEAKER, "media_content_id")] = "spotify:track:abc"
+        app.listeners = []
+        app.initialize()
+        return app
+
+    def test_take_sets_high_brightness_once_and_release_gives_it_back(self):
+        app = self._bright_tempo_app()
+        start_living(app)
+        first = colour_calls(app, CORNER)[0]
+        self.assertEqual(first.kwargs["brightness_pct"], 100)
+        ab = adapt(CORNER).replace("adapt_color", "adapt_brightness")
+        self.assertIn(call(ab), app.turn_off.call_args_list)
+        app.states[ab] = "off"
+        app.turn_on.reset_mock()
+        app.advance(20)
+        self.assertTrue(all("brightness_pct" not in c.kwargs for c in colour_calls(app)))
+        app.set(HELPER, "off")
+        self.assertIn(call(ab), app.turn_on.call_args_list)
+
+    def test_person_set_brightness_is_kept(self):
+        app = self._bright_tempo_app()
+        app.states[(main(CORNER), "manual_control_brightness")] = [CORNER]
+        start_living(app)
+        self.assertNotIn("brightness_pct", colour_calls(app, CORNER)[0].kwargs)
+        self.assertEqual(colour_calls(app, WINDOW)[0].kwargs["brightness_pct"], 100)
+
+    def test_step_follows_tempo_and_is_clamped(self):
+        fast = self._bright_tempo_app(bpm=192)
+        start_living(fast)
+        self.assertAlmostEqual(fast._step_s("living"), 5.0)
+        slow = self._bright_tempo_app(bpm=60)
+        start_living(slow)
+        self.assertAlmostEqual(slow._step_s("living"), 16.0)
+        mid = self._bright_tempo_app(bpm=None)
+        start_living(mid)
+        self.assertAlmostEqual(mid._step_s("living"), 16 * 60 / 110)
+        mid.turn_on.reset_mock()
+        mid.advance(9)
+        calls = colour_calls(mid)
+        self.assertEqual(len(calls), 3)
+        self.assertAlmostEqual(calls[0].kwargs["transition"], round(16 * 60 / 110 * 0.8, 1))
+
     def test_tv_audio_does_not_trigger(self):
         app = make()
         app.play(LIVING_SPEAKER, URL, ctype="tvshow")

@@ -2,8 +2,9 @@
 
 Adaptive Lighting (AL) keeps owning brightness and on/off. While a zone shows album colours, only the
 ``adapt_color`` switch of each coloured light is off, so AL stops recolouring but keeps adapting brightness.
-This app never switches a light on or off and never sends brightness: the colour call is ``light.turn_on`` with
-``hs_color`` and a transition only, and only to a light that is already on.
+This app never switches a light on or off. With ``brightness_pct`` set, a light it takes also gets that brightness
+once (its ``adapt_brightness`` switch is off until release) unless a person had set its brightness. Lamps step
+through the palette at a pace from the track tempo (``beats_per_step`` beats per step).
 
 A light is eligible when it is on, its main AL switch is on, its AL sleep mode is off, fire safety is not
 active and nobody chose its colour (it is not in AL's ``manual_control_color``). Release (zone not active for
@@ -81,6 +82,12 @@ class MusicLightColors(hass.Hass):
         self._min_sat = int(a.get("saturation_pct", 100))
         self._rotate_every_s = float(a.get("rotate_every_s", 0))
         self._rotate_transition_s = a.get("rotate_transition_s", 5)
+        self._brightness_pct = a.get("brightness_pct")
+        self._beats_per_step = float(a.get("beats_per_step", 0))
+        self._step_min_s = float(a.get("step_min_s", 5))
+        self._step_max_s = float(a.get("step_max_s", 16))
+        self._default_bpm = float(a.get("default_bpm", 110))
+        self._tempo_url = a.get("tempo_url")
         self._max_colors = int(a.get("palette_max_colors", 4))
         self._min_gap = float(a.get("palette_min_hue_gap_deg", 30))
 
@@ -102,9 +109,12 @@ class MusicLightColors(hass.Hass):
                 "release_timer": None,
                 "rotate_timer": None,
                 "offset": 0,
+                "track": None,
+                "step_s": None,
             }
         self._taken = set()
         self._palette_cache = {}
+        self._tempo_cache = {}
 
         for name, z in self._zones.items():
             for attr in (None, "entity_picture", "media_content_type", "media_title"):
@@ -258,6 +268,11 @@ class MusicLightColors(hass.Hass):
         z = self._zones[zone]
         if self._zone_active(zone):
             self._cancel_release_timer(zone)
+            track = self.get_state(z["speaker"], attribute="media_content_id")
+            if track != z["track"]:
+                z["track"] = track
+                z["step_s"] = None
+                self.run_in(self._tempo_job, 0, zone=zone, track=track)
             pic = self.get_state(z["speaker"], attribute="entity_picture")
             if pic != z["picture"]:
                 z["picture"] = pic
@@ -324,8 +339,64 @@ class MusicLightColors(hass.Hass):
     def _schedule_rotate(self, zone):
         z = self._zones[zone]
         self._cancel_rotate_timer(zone)
-        if self._rotate_every_s > 0 and z["palette"] and len(z["palette"]) > 1:
-            z["rotate_timer"] = self.run_in(self._rotate_cb, self._rotate_every_s, zone=zone)
+        step = self._step_s(zone)
+        if step > 0 and z["palette"] and len(z["palette"]) > 1:
+            z["rotate_timer"] = self.run_in(self._rotate_cb, step, zone=zone)
+
+    def _step_s(self, zone):
+        if self._beats_per_step <= 0:
+            return self._rotate_every_s
+        step = self._zones[zone]["step_s"]
+        if step is None:
+            step = self._step_for_bpm(self._default_bpm)
+        return step
+
+    def _step_for_bpm(self, bpm):
+        return max(self._step_min_s, min(self._step_max_s, self._beats_per_step * 60.0 / bpm))
+
+    def _tempo_job(self, kwargs):
+        zone, track = kwargs["zone"], kwargs["track"]
+        bpm, source = None, "default"
+        try:
+            bpm = self._lookup_bpm(track)
+            if bpm:
+                source = "reccobeats"
+        except Exception as e:
+            self.log(f"tempo lookup failed for {track}: {e}", level="WARNING")
+        with self._lock:
+            z = self._zones[zone]
+            if z["track"] != track:
+                return
+            z["step_s"] = self._step_for_bpm(bpm or self._default_bpm)
+            self.log(f"tempo zone={zone} track={track} bpm={bpm} step={z['step_s']:.1f}s source={source}")
+
+    def _lookup_bpm(self, track):
+        prefix = "spotify:track:"
+        if not self._tempo_url or not track or not str(track).startswith(prefix):
+            return None
+        sid = str(track)[len(prefix):]
+        if sid in self._tempo_cache:
+            return self._tempo_cache[sid]
+        import requests
+
+        resp = requests.get(
+            self._tempo_url,
+            params={"ids": sid},
+            headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
+            timeout=self._download_timeout_s,
+        )
+        resp.raise_for_status()
+        content = resp.json().get("content") or []
+        bpm = float(content[0]["tempo"]) if content and content[0].get("tempo") else None
+        if bpm is not None and not 40 <= bpm <= 250:
+            bpm = None
+        self._tempo_cache[sid] = bpm
+        return bpm
+
+    def _rotate_transition(self, zone):
+        if self._beats_per_step <= 0:
+            return self._rotate_transition_s
+        return round(self._step_s(zone) * 0.8, 1)
 
     def _cancel_rotate_timer(self, zone):
         z = self._zones[zone]
@@ -348,7 +419,7 @@ class MusicLightColors(hass.Hass):
                 z["offset"] = (z["offset"] + 1) % len(palette)
                 for light in z["lights"]:
                     if light in self._taken:
-                        self._colour_light(zone, light, palette, self._rotate_transition_s, quiet=True)
+                        self._colour_light(zone, light, palette, self._rotate_transition(zone), quiet=True)
                 self._schedule_rotate(zone)
         except Exception as e:
             self.log(f"rotate failed for {zone}: {e}", level="ERROR")
@@ -399,10 +470,16 @@ class MusicLightColors(hass.Hass):
         idx = (z["lights"].index(light) + z["offset"]) % len(palette)
         hs = list(palette[idx])
         was_manual_brightness = light in self._al_list(light, "manual_control_brightness")
+        extra = {}
         if light not in self._taken:
             self.turn_off(cfg["al_adapt_color"])
+            if self._brightness_pct and not was_manual_brightness:
+                self.turn_off(cfg["al_adapt_brightness"])
+                extra["brightness_pct"] = self._brightness_pct
             self._taken.add(light)
-        self.turn_on(light, hs_color=hs, transition=self._transition_s if transition is None else transition)
+        self.turn_on(
+            light, hs_color=hs, transition=self._transition_s if transition is None else transition, **extra
+        )
         if not quiet:
             title = self.get_state(z["speaker"], attribute="media_title")
             self.log(f"apply zone={zone} track={title!r} {light} -> hs={hs}")
@@ -432,13 +509,19 @@ class MusicLightColors(hass.Hass):
     def _hand_off(self, light, why):
         """Another owner has the light: give AL colour adaptation back and stop touching it."""
         self._taken.discard(light)
-        self.turn_on(self._cfg[light]["al_adapt_color"])
-        self.log(f"release {light}: {why}, adapt_color back on")
+        self._adapt_back_on(light)
+        self.log(f"release {light}: {why}, AL adaptation back on")
+
+    def _adapt_back_on(self, light):
+        cfg = self._cfg[light]
+        self.turn_on(cfg["al_adapt_color"])
+        if cfg.get("al_adapt_brightness") and self.get_state(cfg["al_adapt_brightness"]) == "off":
+            self.turn_on(cfg["al_adapt_brightness"])
 
     def _release_light(self, light, why):
         cfg = self._cfg[light]
         self._taken.discard(light)
-        self.turn_on(cfg["al_adapt_color"])
+        self._adapt_back_on(light)
         if self._blocked_by_other_owner(light):
             self.log(f"release {light}: {why}, other owner has it, adapt_color back on")
             return
@@ -454,7 +537,7 @@ class MusicLightColors(hass.Hass):
             lights=[light],
             turn_on_lights=False,
         )
-        self.log(f"release {light}: {why}, AL colour restored")
+        self.log(f"release {light}: {why}, AL colour and brightness restored")
 
     def _release_zone(self, zone, why, keep_picture=False):
         z = self._zones[zone]
@@ -474,7 +557,11 @@ class MusicLightColors(hass.Hass):
         """Crash recovery: adapt_color left off by an earlier run is ours; release it unless the zone plays."""
         active = self._zone_active(zone)
         for light in self._zones[zone]["lights"]:
-            if self.get_state(self._cfg[light]["al_adapt_color"]) == "off":
+            cfg = self._cfg[light]
+            adapt_brightness = cfg.get("al_adapt_brightness")
+            if self.get_state(cfg["al_adapt_color"]) == "off" or (
+                adapt_brightness and self.get_state(adapt_brightness) == "off"
+            ):
                 self._taken.add(light)
                 if not active:
                     self._release_light(light, "recovery")
