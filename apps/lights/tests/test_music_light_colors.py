@@ -312,6 +312,14 @@ class Activation(unittest.TestCase):
         start_living(party)
         self.assertAlmostEqual(party._step_s("living"), 1.0)
 
+    def test_energetic_track_cuts_hard(self):
+        app = self._bright_tempo_app(bpm=120, energy=0.9)
+        app._hard_cut_energy = 0.8
+        start_living(app)
+        app.turn_on.reset_mock()
+        app.advance(5)
+        self.assertTrue(all(c.kwargs["transition"] == 0 for c in colour_calls(app)))
+
     def test_tv_audio_does_not_trigger(self):
         app = make()
         app.play(LIVING_SPEAKER, URL, ctype="tvshow")

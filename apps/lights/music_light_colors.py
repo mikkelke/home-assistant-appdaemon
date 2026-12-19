@@ -91,6 +91,7 @@ class MusicLightColors(hass.Hass):
         self._step_max_s = float(a.get("step_max_s", 16))
         self._default_bpm = float(a.get("default_bpm", 110))
         self._tempo_url = a.get("tempo_url")
+        self._hard_cut_energy = float(a.get("hard_cut_energy", 2))
         self._max_colors = int(a.get("palette_max_colors", 4))
         self._min_gap = float(a.get("palette_min_hue_gap_deg", 30))
 
@@ -114,6 +115,7 @@ class MusicLightColors(hass.Hass):
                 "offset": 0,
                 "track": None,
                 "step_s": None,
+                "energy": None,
             }
         self._taken = set()
         self._palette_cache = {}
@@ -275,6 +277,7 @@ class MusicLightColors(hass.Hass):
             if track != z["track"]:
                 z["track"] = track
                 z["step_s"] = None
+                z["energy"] = None
                 self.run_in(self._tempo_job, 0, zone=zone, track=track)
             pic = self.get_state(z["speaker"], attribute="entity_picture")
             if pic != z["picture"]:
@@ -376,6 +379,7 @@ class MusicLightColors(hass.Hass):
             z = self._zones[zone]
             if z["track"] != track:
                 return
+            z["energy"] = energy
             z["step_s"] = self._step_for_bpm(bpm or self._default_bpm, energy)
             self.log(
                 f"tempo zone={zone} track={track} bpm={bpm} energy={energy} step={z['step_s']:.1f}s source={source}"
@@ -410,6 +414,9 @@ class MusicLightColors(hass.Hass):
     def _rotate_transition(self, zone):
         if self._beats_per_step <= 0:
             return self._rotate_transition_s
+        energy = self._zones[zone]["energy"]
+        if energy is not None and energy >= self._hard_cut_energy:
+            return 0
         return round(self._step_s(zone) * 0.8, 1)
 
     def _cancel_rotate_timer(self, zone):

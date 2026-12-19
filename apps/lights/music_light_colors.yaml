@@ -27,6 +27,8 @@ music_light_colors:
   beats_per_step: 8
   energy_beats_per_step: [[0.8, 2], [0.65, 4], [0.5, 8], [0.0, 16]]
   step_min_s: 1
+  # Energetic tracks cut hard between colours instead of fading.
+  hard_cut_energy: 0.8
   step_max_s: 16
   default_bpm: 110
   tempo_url: "https://api.reccobeats.com/v1/audio-features"
