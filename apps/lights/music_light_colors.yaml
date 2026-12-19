@@ -24,8 +24,8 @@ music_light_colors:
   brightness_pct: 100
   # Lamps step one place through the palette every beats_per_step beats of the track tempo, clamped.
   # Track energy (0-1) picks fewer beats per step: calm music stays slow, energetic music gets wild.
-  beats_per_step: 16
-  energy_beats_per_step: [[0.8, 2], [0.65, 4], [0.5, 8]]
+  beats_per_step: 8
+  energy_beats_per_step: [[0.8, 2], [0.65, 4], [0.5, 8], [0.0, 16]]
   step_min_s: 1
   step_max_s: 16
   default_bpm: 110
