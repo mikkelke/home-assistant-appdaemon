@@ -1,0 +1,49 @@
+# Living-room and island lights take their colour from the album art of the music playing.
+# Adaptive Lighting keeps owning brightness and on/off: only the adapt_color switch of a light is turned off
+# while its zone is coloured, and the app never switches a light on/off or sends brightness.
+# Missing helper input_boolean.music_light_colors counts as on.
+music_light_colors:
+  module: music_light_colors
+  class: MusicLightColors
+  log: music_light_colors_log
+
+  enabled_entity: "input_boolean.music_light_colors"
+  fire_safety_entity: "sensor.fire_safety"
+  fire_safety_active_states: ["pre_alarm", "alarm", "hushed"]
+
+  # A zone is released after being not-active this long without a break (track gaps, short pauses).
+  release_after_s: 60
+  # Wait after a light turns on / AL switch flips so AL's own turn-on settles first.
+  recheck_delay_s: 2
+  # Wait after a colour call before clearing the AL brightness manual-control mark our call may have caused.
+  manual_check_delay_s: 3
+  transition_s: 2
+  download_timeout_s: 5
+  max_image_bytes: 5000000
+  min_saturation_pct: 60
+  palette_max_colors: 4
+  palette_min_hue_gap_deg: 30
+
+  zones:
+    living:
+      speaker: "media_player.living_room"
+      lights:
+        - light: "light.living_room_corner_light"
+          al_main: "switch.adaptive_lighting_living_room_corner_light"
+          al_adapt_color: "switch.adaptive_lighting_adapt_color_living_room_corner_light"
+          al_sleep_mode: "switch.adaptive_lighting_sleep_mode_living_room_corner_light"
+        - light: "light.living_room_window_light"
+          al_main: "switch.adaptive_lighting_living_room_window_light"
+          al_adapt_color: "switch.adaptive_lighting_adapt_color_living_room_window_light"
+          al_sleep_mode: "switch.adaptive_lighting_sleep_mode_living_room_window_light"
+        - light: "light.living_room_wall_lights"
+          al_main: "switch.adaptive_lighting_living_room_wall_lights"
+          al_adapt_color: "switch.adaptive_lighting_adapt_color_living_room_wall_lights"
+          al_sleep_mode: "switch.adaptive_lighting_sleep_mode_living_room_wall_lights"
+    kitchen:
+      speaker: "media_player.kitchen"
+      lights:
+        - light: "light.island_lights"
+          al_main: "switch.adaptive_lighting_island_lights"
+          al_adapt_color: "switch.adaptive_lighting_adapt_color_island_lights"
+          al_sleep_mode: "switch.adaptive_lighting_sleep_mode_island_lights"
