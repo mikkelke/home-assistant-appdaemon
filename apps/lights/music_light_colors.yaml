@@ -20,7 +20,10 @@ music_light_colors:
   transition_s: 2
   download_timeout_s: 5
   max_image_bytes: 5000000
-  min_saturation_pct: 60
+  saturation_pct: 100
+  # Lamps step one place through the palette this often while music plays.
+  rotate_every_s: 12
+  rotate_transition_s: 5
   palette_max_colors: 4
   palette_min_hue_gap_deg: 30
 

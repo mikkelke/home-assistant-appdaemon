@@ -24,8 +24,12 @@ import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 _APPDAEMON_CONFIG = "/conf/appdaemon.yaml"
 
 
-def extract_palette(image_bytes, max_colors=4, min_hue_gap_deg=30, min_saturation_pct=60):
-    """Up to ``max_colors`` [hue 0-360, saturation 0-100] colours, most prominent first; [] for greyscale art."""
+def extract_palette(image_bytes, max_colors=4, min_hue_gap_deg=30, min_saturation_pct=100):
+    """Up to ``max_colors`` [hue 0-360, saturation 0-100] colours seeded by the cover; [] for greyscale art.
+
+    Album covers are often muted and warm, which on a lamp reads as Adaptive Lighting's evening orange. The
+    cover gives at most two hues; the rest are spread from the dominant hue so the lamps differ visibly.
+    """
     from PIL import Image
 
     img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
@@ -36,18 +40,30 @@ def extract_palette(image_bytes, max_colors=4, min_hue_gap_deg=30, min_saturatio
     for count, idx in quant.getcolors() or []:
         r, g, b = pal[idx * 3 : idx * 3 + 3]
         h, s, v = colorsys.rgb_to_hsv(r / 255, g / 255, b / 255)
-        if v < 0.2 or s < 0.25 or (v > 0.92 and s < 0.4):
+        if v < 0.12 or s < 0.2:
             continue
-        ranked.append((count * s, h * 360.0, s))
+        ranked.append((count * s, h * 360.0))
+    if not ranked:
+        return []
     ranked.sort(reverse=True)
-    out = []
-    for _score, hue, sat in ranked:
-        if any(min(abs(hue - o[0]), 360 - abs(hue - o[0])) < min_hue_gap_deg for o in out):
-            continue
-        out.append([hue, sat * 100])
-        if len(out) >= max_colors:
+
+    def far(hue, chosen):
+        return all(min(abs(hue - o), 360 - abs(hue - o)) >= min_hue_gap_deg for o in chosen)
+
+    hues = []
+    for _score, hue in ranked:
+        if far(hue, hues):
+            hues.append(hue)
+        if len(hues) >= min(2, max_colors):
             break
-    return [[int(round(h)) % 360, int(max(min_saturation_pct, round(s)))] for h, s in out]
+    seed = hues[0]
+    for offset in (180, 45, -45, 120, -120):
+        if len(hues) >= max_colors:
+            break
+        hue = (seed + offset) % 360
+        if far(hue, hues):
+            hues.append(hue)
+    return [[int(round(h)) % 360, int(min_saturation_pct)] for h in hues[:max_colors]]
 
 
 class MusicLightColors(hass.Hass):
@@ -62,7 +78,9 @@ class MusicLightColors(hass.Hass):
         self._transition_s = a.get("transition_s", 2)
         self._download_timeout_s = float(a.get("download_timeout_s", 5))
         self._max_image_bytes = int(a.get("max_image_bytes", 5_000_000))
-        self._min_sat = int(a.get("min_saturation_pct", 60))
+        self._min_sat = int(a.get("saturation_pct", 100))
+        self._rotate_every_s = float(a.get("rotate_every_s", 0))
+        self._rotate_transition_s = a.get("rotate_transition_s", 5)
         self._max_colors = int(a.get("palette_max_colors", 4))
         self._min_gap = float(a.get("palette_min_hue_gap_deg", 30))
 
@@ -82,6 +100,8 @@ class MusicLightColors(hass.Hass):
                 "picture": None,
                 "palette": None,
                 "release_timer": None,
+                "rotate_timer": None,
+                "offset": 0,
             }
         self._taken = set()
         self._palette_cache = {}
@@ -294,10 +314,44 @@ class MusicLightColors(hass.Hass):
                     return
                 if self._fire_active():
                     return
+                z["offset"] = 0
                 for light in z["lights"]:
                     self._colour_light(zone, light, palette)
+                self._schedule_rotate(zone)
         except Exception as e:
             self.log(f"apply failed for {zone}: {e}", level="ERROR")
+
+    def _schedule_rotate(self, zone):
+        z = self._zones[zone]
+        self._cancel_rotate_timer(zone)
+        if self._rotate_every_s > 0 and z["palette"] and len(z["palette"]) > 1:
+            z["rotate_timer"] = self.run_in(self._rotate_cb, self._rotate_every_s, zone=zone)
+
+    def _cancel_rotate_timer(self, zone):
+        z = self._zones[zone]
+        if z["rotate_timer"] is not None:
+            try:
+                self.cancel_timer(z["rotate_timer"])
+            except Exception:
+                pass
+            z["rotate_timer"] = None
+
+    def _rotate_cb(self, kwargs):
+        zone = kwargs["zone"]
+        try:
+            with self._lock:
+                z = self._zones[zone]
+                z["rotate_timer"] = None
+                palette = z["palette"]
+                if not palette or not self._zone_active(zone) or self._fire_active():
+                    return
+                z["offset"] = (z["offset"] + 1) % len(palette)
+                for light in z["lights"]:
+                    if light in self._taken:
+                        self._colour_light(zone, light, palette, self._rotate_transition_s, quiet=True)
+                self._schedule_rotate(zone)
+        except Exception as e:
+            self.log(f"rotate failed for {zone}: {e}", level="ERROR")
 
     def _fetch_image(self, url):
         import requests
@@ -334,7 +388,7 @@ class MusicLightColors(hass.Hass):
 
     # ---------------------------------------------------------------- colouring
 
-    def _colour_light(self, zone, light, palette):
+    def _colour_light(self, zone, light, palette, transition=None, quiet=False):
         z = self._zones[zone]
         if light in self._taken and self._blocked_by_other_owner(light):
             self._hand_off(light, "other owner")
@@ -342,15 +396,16 @@ class MusicLightColors(hass.Hass):
         if not self._eligible(light):
             return
         cfg = self._cfg[light]
-        idx = z["lights"].index(light) % len(palette)
+        idx = (z["lights"].index(light) + z["offset"]) % len(palette)
         hs = list(palette[idx])
         was_manual_brightness = light in self._al_list(light, "manual_control_brightness")
         if light not in self._taken:
             self.turn_off(cfg["al_adapt_color"])
             self._taken.add(light)
-        self.turn_on(light, hs_color=hs, transition=self._transition_s)
-        title = self.get_state(z["speaker"], attribute="media_title")
-        self.log(f"apply zone={zone} track={title!r} {light} -> hs={hs}")
+        self.turn_on(light, hs_color=hs, transition=self._transition_s if transition is None else transition)
+        if not quiet:
+            title = self.get_state(z["speaker"], attribute="media_title")
+            self.log(f"apply zone={zone} track={title!r} {light} -> hs={hs}")
         self.run_in(
             self._clear_brightness_mark,
             self._manual_check_delay_s,
@@ -404,6 +459,7 @@ class MusicLightColors(hass.Hass):
     def _release_zone(self, zone, why, keep_picture=False):
         z = self._zones[zone]
         self._cancel_release_timer(zone)
+        self._cancel_rotate_timer(zone)
         for light in z["lights"]:
             if light in self._taken:
                 try:

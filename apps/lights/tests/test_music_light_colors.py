@@ -232,6 +232,21 @@ class Activation(unittest.TestCase):
             [c.kwargs["hs_color"] for c in colour_calls(app)], [[10, 90], [200, 90], [10, 90]]
         )
 
+    def test_rotation_steps_colours_through_palette_and_stops_on_release(self):
+        app = make()
+        app.args = dict(ARGS, rotate_every_s=12, rotate_transition_s=5)
+        app.initialize()
+        start_living(app)
+        app.turn_on.reset_mock()
+        app.advance(12)
+        calls = colour_calls(app)
+        self.assertEqual([c.kwargs["hs_color"] for c in calls], [PALETTE[1], PALETTE[2], PALETTE[0]])
+        self.assertTrue(all(c.kwargs["transition"] == 5 for c in calls))
+        app.set(HELPER, "off")
+        app.turn_on.reset_mock()
+        app.advance(60)
+        self.assertEqual(colour_calls(app), [])
+
     def test_tv_audio_does_not_trigger(self):
         app = make()
         app.play(LIVING_SPEAKER, URL, ctype="tvshow")
@@ -522,12 +537,19 @@ class PaletteExtraction(unittest.TestCase):
         for _h, s in palette:
             self.assertGreaterEqual(s, 60)
 
-    def test_close_hues_collapse(self):
-        img = Image.new("RGB", (100, 100), (200, 20, 20))
+    def test_muted_warm_cover_is_spread_into_distinct_vivid_colours(self):
+        img = Image.new("RGB", (100, 100), (209, 186, 156))
         for x in range(50, 100):
             for y in range(100):
-                img.putpixel((x, y), (200, 60, 20))
-        self.assertEqual(len(mlc.extract_palette(self.png(img))), 1)
+                img.putpixel((x, y), (91, 70, 61))
+        palette = mlc.extract_palette(self.png(img))
+        self.assertEqual(len(palette), 4)
+        self.assertTrue(10 <= palette[0][0] <= 40)
+        hues = [h for h, _s in palette]
+        for i, a in enumerate(hues):
+            for b in hues[i + 1:]:
+                self.assertGreaterEqual(min(abs(a - b), 360 - abs(a - b)), 30)
+        self.assertTrue(all(s == 100 for _h, s in palette))
 
     def test_greyscale_cover_gives_nothing(self):
         img = Image.new("RGB", (100, 100), (128, 128, 128))
