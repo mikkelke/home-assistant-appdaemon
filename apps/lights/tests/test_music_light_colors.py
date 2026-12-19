@@ -320,6 +320,12 @@ class Activation(unittest.TestCase):
         app.advance(5)
         self.assertTrue(all(c.kwargs["transition"] == 0 for c in colour_calls(app)))
 
+    def test_spotify_track_id_from_spotify_and_music_assistant(self):
+        rx = mlc._SPOTIFY_TRACK
+        self.assertEqual(rx.search("spotify:track:6Xe9wT5xeZETPwtaP2ynUz").group(1), "6Xe9wT5xeZETPwtaP2ynUz")
+        self.assertEqual(rx.search("spotify--bf5aZpFh://track/6Xe9wT5xeZETPwtaP2ynUz").group(1), "6Xe9wT5xeZETPwtaP2ynUz")
+        self.assertIsNone(rx.search("spotify:playlist:6Xe9wT5xeZETPwtaP2ynUz"))
+
     def test_tv_audio_does_not_trigger(self):
         app = make()
         app.play(LIVING_SPEAKER, URL, ctype="tvshow")

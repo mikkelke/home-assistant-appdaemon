@@ -18,11 +18,14 @@ AL only checks the axes whose adapt switch is on, so our colour call does not ma
 
 import colorsys
 import io
+import re
 import threading
 
 import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 
 _APPDAEMON_CONFIG = "/conf/appdaemon.yaml"
+# spotify:track:<id> (Spotify) or spotify--<instance>://track/<id> (Music Assistant)
+_SPOTIFY_TRACK = re.compile(r"^spotify[^:]*:(?://)?track[:/]([A-Za-z0-9]{22})$")
 
 
 def extract_palette(image_bytes, max_colors=4, min_hue_gap_deg=30, min_saturation_pct=100):
@@ -387,10 +390,10 @@ class MusicLightColors(hass.Hass):
 
     def _lookup_features(self, track):
         """(bpm, energy 0-1) for a Spotify track, either None when unknown."""
-        prefix = "spotify:track:"
-        if not self._tempo_url or not track or not str(track).startswith(prefix):
+        m = _SPOTIFY_TRACK.search(str(track or ""))
+        if not self._tempo_url or not m:
             return None, None
-        sid = str(track)[len(prefix):]
+        sid = m.group(1)
         if sid in self._tempo_cache:
             return self._tempo_cache[sid]
         import requests
