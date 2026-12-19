@@ -247,8 +247,9 @@ class Activation(unittest.TestCase):
         app.advance(60)
         self.assertEqual(colour_calls(app), [])
 
-    def _bright_tempo_app(self, bpm=None):
+    def _bright_tempo_app(self, bpm=None, energy=None):
         args = dict(ARGS, brightness_pct=100, beats_per_step=16, step_min_s=5, step_max_s=16,
+                    energy_beats_per_step=[[0.8, 2], [0.65, 4], [0.5, 8]],
                     default_bpm=110, tempo_url="https://tempo")
         args["zones"] = {
             name: dict(z, lights=[dict(c, al_adapt_brightness=c["al_adapt_color"].replace("adapt_color", "adapt_brightness"))
@@ -259,7 +260,7 @@ class Activation(unittest.TestCase):
         app.args = args
         for light in (CORNER, WINDOW, WALL, ISLAND):
             app.states[adapt(light).replace("adapt_color", "adapt_brightness")] = "on"
-        app._lookup_bpm = lambda track: bpm
+        app._lookup_features = lambda track: (bpm, energy)
         app.states[(LIVING_SPEAKER, "media_content_id")] = "spotify:track:abc"
         app.listeners = []
         app.initialize()
@@ -301,6 +302,15 @@ class Activation(unittest.TestCase):
         calls = colour_calls(mid)
         self.assertEqual(len(calls), 3)
         self.assertAlmostEqual(calls[0].kwargs["transition"], round(16 * 60 / 110 * 0.8, 1))
+
+    def test_energy_makes_steps_wilder(self):
+        calm = self._bright_tempo_app(bpm=120, energy=0.3)
+        start_living(calm)
+        self.assertAlmostEqual(calm._step_s("living"), 8.0)
+        party = self._bright_tempo_app(bpm=120, energy=0.9)
+        party._step_min_s = 1
+        start_living(party)
+        self.assertAlmostEqual(party._step_s("living"), 1.0)
 
     def test_tv_audio_does_not_trigger(self):
         app = make()

@@ -84,6 +84,9 @@ class MusicLightColors(hass.Hass):
         self._rotate_transition_s = a.get("rotate_transition_s", 5)
         self._brightness_pct = a.get("brightness_pct")
         self._beats_per_step = float(a.get("beats_per_step", 0))
+        self._energy_beats = sorted(
+            ([float(e), float(b)] for e, b in (a.get("energy_beats_per_step") or [])), reverse=True
+        )
         self._step_min_s = float(a.get("step_min_s", 5))
         self._step_max_s = float(a.get("step_max_s", 16))
         self._default_bpm = float(a.get("default_bpm", 110))
@@ -351,14 +354,20 @@ class MusicLightColors(hass.Hass):
             step = self._step_for_bpm(self._default_bpm)
         return step
 
-    def _step_for_bpm(self, bpm):
-        return max(self._step_min_s, min(self._step_max_s, self._beats_per_step * 60.0 / bpm))
+    def _step_for_bpm(self, bpm, energy=None):
+        beats = self._beats_per_step
+        if energy is not None:
+            for min_energy, b in self._energy_beats:
+                if energy >= min_energy:
+                    beats = b
+                    break
+        return max(self._step_min_s, min(self._step_max_s, beats * 60.0 / bpm))
 
     def _tempo_job(self, kwargs):
         zone, track = kwargs["zone"], kwargs["track"]
-        bpm, source = None, "default"
+        bpm, energy, source = None, None, "default"
         try:
-            bpm = self._lookup_bpm(track)
+            bpm, energy = self._lookup_features(track)
             if bpm:
                 source = "reccobeats"
         except Exception as e:
@@ -367,13 +376,16 @@ class MusicLightColors(hass.Hass):
             z = self._zones[zone]
             if z["track"] != track:
                 return
-            z["step_s"] = self._step_for_bpm(bpm or self._default_bpm)
-            self.log(f"tempo zone={zone} track={track} bpm={bpm} step={z['step_s']:.1f}s source={source}")
+            z["step_s"] = self._step_for_bpm(bpm or self._default_bpm, energy)
+            self.log(
+                f"tempo zone={zone} track={track} bpm={bpm} energy={energy} step={z['step_s']:.1f}s source={source}"
+            )
 
-    def _lookup_bpm(self, track):
+    def _lookup_features(self, track):
+        """(bpm, energy 0-1) for a Spotify track, either None when unknown."""
         prefix = "spotify:track:"
         if not self._tempo_url or not track or not str(track).startswith(prefix):
-            return None
+            return None, None
         sid = str(track)[len(prefix):]
         if sid in self._tempo_cache:
             return self._tempo_cache[sid]
@@ -387,11 +399,13 @@ class MusicLightColors(hass.Hass):
         )
         resp.raise_for_status()
         content = resp.json().get("content") or []
-        bpm = float(content[0]["tempo"]) if content and content[0].get("tempo") else None
+        row = content[0] if content else {}
+        bpm = float(row["tempo"]) if row.get("tempo") else None
         if bpm is not None and not 40 <= bpm <= 250:
             bpm = None
-        self._tempo_cache[sid] = bpm
-        return bpm
+        energy = float(row["energy"]) if row.get("energy") is not None else None
+        self._tempo_cache[sid] = (bpm, energy)
+        return bpm, energy
 
     def _rotate_transition(self, zone):
         if self._beats_per_step <= 0:
