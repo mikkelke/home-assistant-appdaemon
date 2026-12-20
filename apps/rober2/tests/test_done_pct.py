@@ -22,4 +22,5 @@ class DonePctTests(unittest.TestCase):
     def test_kitchen_counts_as_done_at_the_peak_it_reaches(self):
         r = control.Rober2Control.__new__(control.Rober2Control)
         self.assertEqual(r._done_pct("kitchen"), 80)
+        self.assertEqual(r._done_pct("kitchen_2"), 65)
         self.assertEqual(r._done_pct("living_room"), 90)

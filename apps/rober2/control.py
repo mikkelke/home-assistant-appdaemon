@@ -524,7 +524,7 @@ class Rober2Control(hass.Hass):
 
     # Peak progress (%) at which a room counts as cleaned (default 90). Progress is cleaned area over the
     # room's map area; in Claudia's and Kristine's rooms the lidar sees floor the robot cannot reach.
-    ROOM_DONE_PCT = {"claudias_room": 50, "kristines_room": 80, "kitchen": 80}
+    ROOM_DONE_PCT = {"claudias_room": 50, "kristines_room": 80, "kitchen": 80, "kitchen_2": 65}
 
     def _done_pct(self, room_name) -> int:
         return self.ROOM_DONE_PCT.get(room_name, 90)
