@@ -1,13 +1,14 @@
 # Living-room and island lights take their colour from the album art of the music playing.
 # Adaptive Lighting keeps on/off; while coloured, adapt_color and adapt_brightness of a light are off and the light
 # gets brightness_pct once. The app never switches a light on or off.
-# Missing helper input_boolean.music_light_colors counts as on.
 music_light_colors:
   module: music_light_colors
   class: MusicLightColors
   log: music_light_colors_log
 
   enabled_entity: "input_boolean.music_light_colors"
+  # Opt-in per session: the helper turns itself off once the music has stopped everywhere and the lights are released.
+  auto_off_after_session: true
   fire_safety_entity: "sensor.fire_safety"
   fire_safety_active_states: ["pre_alarm", "alarm", "hushed"]
 

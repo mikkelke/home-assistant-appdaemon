@@ -95,6 +95,7 @@ class MusicLightColors(hass.Hass):
         self._default_bpm = float(a.get("default_bpm", 110))
         self._tempo_url = a.get("tempo_url")
         self._hard_cut_energy = float(a.get("hard_cut_energy", 2))
+        self._auto_off = bool(a.get("auto_off_after_session", False))
         self._max_colors = int(a.get("palette_max_colors", 4))
         self._min_gap = float(a.get("palette_min_hue_gap_deg", 30))
 
@@ -307,8 +308,21 @@ class MusicLightColors(hass.Hass):
                 self._zones[zone]["release_timer"] = None
                 if not self._zone_active(zone):
                     self._release_zone(zone, "music stopped")
+                    self._auto_off_if_idle()
         except Exception as e:
             self.log(f"release failed for {zone}: {e}", level="ERROR")
+
+    def _auto_off_if_idle(self):
+        """Music lighting is opt-in per session: once no zone plays music and no light is ours, the helper goes off."""
+        if not self._auto_off or not self._enabled_entity or self._taken:
+            return
+        for name in self._zones:
+            state, ctype, _pic = self._speaker_attrs(name)
+            if state == "playing" and ctype == "music":
+                return
+        if self.get_state(self._enabled_entity) == "on":
+            self.turn_off(self._enabled_entity)
+            self.log("music stopped everywhere, music lighting switched off until next time")
 
     def _palette_job(self, kwargs):
         zone, pic = kwargs["zone"], kwargs["picture"]

@@ -326,6 +326,22 @@ class Activation(unittest.TestCase):
         self.assertEqual(rx.search("spotify--bf5aZpFh://track/6Xe9wT5xeZETPwtaP2ynUz").group(1), "6Xe9wT5xeZETPwtaP2ynUz")
         self.assertIsNone(rx.search("spotify:playlist:6Xe9wT5xeZETPwtaP2ynUz"))
 
+    def test_helper_switches_itself_off_after_the_session(self):
+        app = make()
+        app.args = dict(ARGS, auto_off_after_session=True)
+        app.listeners = []
+        app.initialize()
+        app.turn_off.reset_mock()
+        start_living(app)
+        app.play(KITCHEN_SPEAKER, URL)
+        app.advance(0)
+        app.set(LIVING_SPEAKER, "paused")
+        app.advance(61)
+        self.assertNotIn(call(HELPER), app.turn_off.call_args_list)
+        app.set(KITCHEN_SPEAKER, "idle")
+        app.advance(61)
+        self.assertIn(call(HELPER), app.turn_off.call_args_list)
+
     def test_tv_audio_does_not_trigger(self):
         app = make()
         app.play(LIVING_SPEAKER, URL, ctype="tvshow")
