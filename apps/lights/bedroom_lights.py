@@ -67,13 +67,14 @@ class BedroomLights(hass.Hass):
       - No effective occupancy -> all lights OFF
       - Occupied + bright -> bed + ceiling OFF
       - Occupied + dark + Close-again wake snooze -> no auto-on or light transfer
-      - Occupied + dark + bed session active + ceiling already on -> ceiling OFF, bed ON
+      - Occupied + dark + bed session starts + ceiling already on -> ceiling OFF, bed ON
         (applies even under sleep mode / blind closed below - an ALREADY-LIT room
         follows you to bed; this re-points existing light, it never conjures new
         light in a dark/private room - see _evaluate_lights)
       - Occupied + dark + sleep mode -> no auto-on
       - Occupied + dark + blind at/above ``blind_closed_threshold`` -> no auto-on
-      - Occupied + dark + bed session active -> bed ON, ceiling OFF
+      - Occupied + dark + ongoing bed session + ceiling on -> preserve both lights
+      - Occupied + dark + bed session active + ceiling off -> bed ON
       - Occupied + dark + bed session ended -> ceiling ON, bed OFF
 
     Manual wall switch and remote are unchanged.
@@ -592,15 +593,11 @@ class BedroomLights(hass.Hass):
             if snoozing:
                 return
 
-            # An already-lit ceiling always follows you to bed once the session is
-            # active - this re-points EXISTING light, it doesn't conjure new light in
-            # a dark/private room, so it applies even though the gates below would
-            # otherwise block a fresh auto-on. Fixes the case where sleep mode
-            # auto-arms in the same instant a body sensor starts the session (e.g.
-            # phone already charging at bedtime): the ceiling was on from getting
-            # ready, and simply stranding it there instead of following you to the
-            # bed light is never what's wanted (user-reported 2026-08-20).
+            # Transfer existing light once, even under sleep mode or closed blinds.
+            # A ceiling lit later in the session is a manual choice.
             if self._session and self.get_state(self.ceiling_lights) == "on":
+                if trigger != "SESSION_ON":
+                    return
                 self.log("Bedroom: Ceiling -> Bed (in bed, ceiling was already on)", level="INFO")
                 self.turn_off(self.ceiling_lights)
                 if self.get_state(self.bed_lights) != "on":
@@ -615,9 +612,6 @@ class BedroomLights(hass.Hass):
                 return
 
             if self._session:
-                if self.get_state(self.ceiling_lights) == "on":
-                    self.log("Bedroom: Ceiling OFF (bed-light session active)", level="INFO")
-                    self.turn_off(self.ceiling_lights)
                 if self.get_state(self.bed_lights) != "on":
                     self.log("Bedroom: Bed lights ON (dark + occupied, bed session)", level="INFO")
                     self.turn_on(self.bed_lights)
