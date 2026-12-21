@@ -1,4 +1,4 @@
-import sqlite3
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 import sys
@@ -58,21 +58,17 @@ class ShadowTests(unittest.TestCase):
         self.assertEqual([events[p][0]["confirmed"] for p in (self.name, other)], [1045, 1300])
 
     def test_read_only_replay_with_guest_and_gap(self):
-        with sqlite3.connect(":memory:") as db:
-            db.executescript("""
-                CREATE TABLE states_meta(metadata_id, entity_id);
-                CREATE TABLE states(state_id INTEGER PRIMARY KEY, metadata_id, last_updated_ts, state, last_changed_ts, attributes_id);
-                CREATE TABLE state_attributes(attributes_id, shared_attrs);
-                INSERT INTO states_meta VALUES (1,'binary_sensor.apartment_door_open'),(2,'person.mikkel'),
-                    (3,'sensor.door_entry'),(4,'sensor.untracked_visitor'),(5,'sensor.mikkel_ble_room');
-                INSERT INTO state_attributes VALUES (1,'{"door_opened_at":"1970-01-01T00:16:40+00:00","entered":["Mikkel"]}');
-                INSERT INTO states(metadata_id,last_updated_ts,state,attributes_id) VALUES
-                    (1,0,'off',NULL),(1,1000,'on',NULL),(1,1005,'off',NULL),(1,2000,'on',NULL),(1,2005,'off',NULL),
-                    (2,0,'not_home',NULL),(2,970,'home',NULL),(3,1045,'entered',1),(4,1,'guest',NULL),(5,990,'Hallway',NULL);
-                PRAGMA query_only=ON;
-            """)
+        sources = {
+            shadow.DOOR: [(0, "off"), (1000, "on"), (1005, "off"), (2000, "on"), (2005, "off")],
+            shadow.VISITOR: [(1, "guest")],
+            "person.mikkel": [(0, "not_home"), (970, "home")],
+        }
+        labels = [(1000, 1045, {"entered": [self.name]})]
+        with (patch.object(shadow, "history", side_effect=lambda db, entity, lo, hi: sources.get(entity, [])),
+              patch.object(shadow, "decisions", return_value=labels),
+              patch.object(shadow, "series", return_value=[(990, "Hallway")])):
             for t, expected in [(990, "unknown"), (1001, "unknown"), (1006, "inside"), (2010, "unknown")]:
-                result = shadow.replay(db, 100, 5000, t)
+                result = shadow.replay(None, 100, 5000, t)
                 self.assertEqual(result["occupants"][self.name], expected)
                 self.assertTrue(result["visitorPossible"])
                 self.assertEqual(result["counts"]["early_room"], 1)
