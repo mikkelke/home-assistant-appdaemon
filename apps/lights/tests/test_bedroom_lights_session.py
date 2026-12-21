@@ -448,7 +448,9 @@ class LightDecision(unittest.TestCase):
         app.turn_on.assert_called_once_with(CEILING)
         app._enter_session("withings in-bed")
         app.states[(CEILING, None)] = "on"
-        app.states[(CEILING, "last_changed")] = _fresh_computed_at()
+        app.states[(CEILING, "last_changed")] = (
+            datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(seconds=4)
+        ).isoformat()
         app._evaluate_lights("BATHROOM_DOOR")
         app.turn_off.assert_called_once_with(CEILING)
 

@@ -9,6 +9,7 @@ import room_active_read  # apps/presence - AppDaemon puts every app dir on sys.p
 import room_state_darkness
 
 OFF_VERIFY_SEC = 3
+CEILING_REPORT_SEC = 5
 
 
 class BedroomLights(hass.Hass):
@@ -562,7 +563,7 @@ class BedroomLights(hass.Hass):
             self.log(f"Bedroom: room_state push: {e}", level="ERROR")
 
     def _auto_ceiling_on(self):
-        self._ceiling_requested_until = time.time() + OFF_VERIFY_SEC
+        self._ceiling_requested_until = time.time() + CEILING_REPORT_SEC
         self.turn_on(self.ceiling_lights)
 
     def _capture_ceiling(self):
