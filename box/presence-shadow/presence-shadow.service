@@ -1,0 +1,8 @@
+[Unit]
+Description=Compare door crossings with Wi-Fi without changing Home Assistant
+
+[Service]
+Type=oneshot
+StandardInput=file:%h/.local/lib/presence-shadow/presence_shadow.py
+ExecStart=/usr/bin/ssh -T -o BatchMode=yes -o ConnectTimeout=10 rooftop python3 - --hours 24
+TimeoutStartSec=90
