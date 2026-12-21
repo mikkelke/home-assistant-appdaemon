@@ -1,0 +1,3 @@
+KitchenRelay:
+  module: kitchen_relay
+  class: KitchenRelay
