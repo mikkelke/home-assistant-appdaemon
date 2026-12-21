@@ -1,0 +1,9 @@
+[Unit]
+Description=Recheck the last day of door crossings every hour
+
+[Timer]
+OnCalendar=*-*-* *:17:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
