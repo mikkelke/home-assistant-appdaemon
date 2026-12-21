@@ -1,6 +1,6 @@
 # Door passage shadow
 
-Run from the repository root on Acer. This script uses the existing Rooftop SSH alias and reads Home Assistant Recorder in a single read-only snapshot. It generates no HA events and changes no person, room or device. A run re-evaluates the trailing window, so later evidence can revise a prior result. Do not sum overlapping reports.
+Run from the repository root on Acer with Python 3.10 or later on Rooftop. This script uses the existing Rooftop SSH alias and reads Home Assistant Recorder in a single read-only snapshot. It generates no HA events and changes no person, room or device. A run re-evaluates the trailing window, so later evidence can revise a prior result. Do not sum overlapping reports.
 
 ```sh
 ssh rooftop 'python3 - --hours 720' < scripts/presence_shadow.py
@@ -15,7 +15,7 @@ Install after review on Acer, then compare the journal against a fresh replay. R
 
 ```sh
 install -Dm600 scripts/presence_shadow.py ~/.local/lib/presence-shadow/presence_shadow.py
-install -m644 box/presence-shadow/presence-shadow.{service,timer} ~/.config/systemd/user/
+install -m644 box/presence-shadow/presence-shadow.service box/presence-shadow/presence-shadow.timer ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now presence-shadow.timer
 systemctl --user start presence-shadow.service

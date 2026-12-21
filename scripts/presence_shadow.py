@@ -156,12 +156,17 @@ def replay(db, start, end, as_of=None):
     add_gaps(events, openings, phones, door, begin)
     counts, lags = Counter(), []
     timeline = {}
+    unknown_seconds = 0
     for name in RESIDENTS:
         timeline[name] = []
         seed = next((e for e in reversed(events[name]) if e["opened"] < start), None)
+        last, known = start, False
         for e in events[name]:
             if e["opened"] < start and e is not seed:
                 continue
+            if not known:
+                unknown_seconds += max(0, e["opened"] - last)
+            last, known = max(start, e["opened"]), e["status"] == "confirmed"
             row = {k + "At": round(e[k] * 1000) if e[k] is not None else None
                    for k in ("opened", "closed", "wifi", "confirmed")}
             timeline[name].append(dict(row, status=e["status"], direction=e["direction"]))
@@ -172,13 +177,15 @@ def replay(db, start, end, as_of=None):
             if e["direction"] == "entered":
                 rooms = series(db, "sensor." + name.lower() + "_ble_room", e["opened"] - 45, e["opened"])
                 if any(s not in (*UNKNOWN, "Landing", "not_home") for _, s in rooms):
-                    counts["early_room"] += 1
+                    counts["indoor_room_change_45s_before_entry"] += 1
             if e["status"] == "confirmed":
                 lag = e["wifi"] - e["opened"]
                 if e["direction"] == "left":
                     lags.append(lag)
                 elif lag < 0:
                     counts["early_wifi"] += 1
+        if not known:
+            unknown_seconds += end - last
     for t, _, _, people in openings:
         if t >= start:
             counts["openings"] += 1
@@ -189,7 +196,9 @@ def replay(db, start, end, as_of=None):
         raise ValueError("Lookup outside replay interval")
     state, visitor_possible = occupants(query, events, visitor, door)
     counts["unknown_at_lookup"] = sum(s == "unknown" for s in state.values())
-    return dict(start=start, end=end, counts=counts, medianAwaySeconds=median(lags) if lags else None,
+    return dict(start=start, end=end, counts=counts, doorHistoryFrom=door[0][0] if door else None,
+                unknownTimelinePercent=round(100 * unknown_seconds / ((end - start) * len(RESIDENTS)), 2),
+                medianWifiDisconnectLagSeconds=median(lags) if lags else None,
                 lookupAt=round(query * 1000), occupants=state, visitorPossible=visitor_possible, timeline=timeline)
 
 

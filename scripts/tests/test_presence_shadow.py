@@ -69,8 +69,9 @@ class ShadowTests(unittest.TestCase):
               patch.object(shadow, "series", return_value=[(990, "Hallway")])):
             for t, expected in [(990, "unknown"), (1001, "unknown"), (1006, "inside"), (2010, "unknown")]:
                 result = shadow.replay(None, 100, 5000, t)
+                self.assertEqual(result["unknownTimelinePercent"], round(100 * (1 - 1000 / (3 * 4900)), 2))
                 self.assertEqual(result["occupants"][self.name], expected)
                 self.assertTrue(result["visitorPossible"])
-                self.assertEqual(result["counts"]["early_room"], 1)
+                self.assertEqual(result["counts"]["indoor_room_change_45s_before_entry"], 1)
                 self.assertEqual(result["timeline"][self.name][-1]["direction"], "unknown")
                 self.assertEqual(next(e["confirmedAt"] for e in result["timeline"][self.name] if e["direction"] == "entered"), 1045000)
