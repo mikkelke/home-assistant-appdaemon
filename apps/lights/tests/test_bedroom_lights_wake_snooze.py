@@ -42,9 +42,9 @@ class CloseAgainSnooze(unittest.TestCase):
                 app.turn_off.assert_not_called()
 
     def test_snooze_blocks_ceiling_to_bed_transfer_as_well_as_new_light(self):
-        app = make_app()
+        app = make_app(session=False)
         app.states[(CEILING, None)] = "on"
-        app._evaluate_lights("BATHROOM_PIR_CHANGE")
+        app._enter_session("withings in-bed")
         app.turn_on.assert_not_called()
         app.turn_off.assert_not_called()
 

@@ -9,6 +9,7 @@ import room_active_read  # apps/presence - AppDaemon puts every app dir on sys.p
 import room_state_darkness
 
 OFF_VERIFY_SEC = 3
+CEILING_REPORT_SEC = 5
 
 
 class BedroomLights(hass.Hass):
@@ -67,13 +68,14 @@ class BedroomLights(hass.Hass):
       - No effective occupancy -> all lights OFF
       - Occupied + bright -> bed + ceiling OFF
       - Occupied + dark + Close-again wake snooze -> no auto-on or light transfer
-      - Occupied + dark + bed session active + ceiling already on -> ceiling OFF, bed ON
+      - Occupied + dark + bed session + original ceiling still on -> ceiling OFF, bed ON
         (applies even under sleep mode / blind closed below - an ALREADY-LIT room
         follows you to bed; this re-points existing light, it never conjures new
         light in a dark/private room - see _evaluate_lights)
       - Occupied + dark + sleep mode -> no auto-on
       - Occupied + dark + blind at/above ``blind_closed_threshold`` -> no auto-on
-      - Occupied + dark + bed session active -> bed ON, ceiling OFF
+      - Occupied + dark + ongoing bed session + newly lit ceiling -> preserve both lights
+      - Occupied + dark + bed session active + ceiling off -> bed ON
       - Occupied + dark + bed session ended -> ceiling ON, bed OFF
 
     Manual wall switch and remote are unchanged.
@@ -120,6 +122,8 @@ class BedroomLights(hass.Hass):
 
         self._last_off_is_dark: bool | None = None
         self._session = False
+        self._transfer_from = None
+        self._ceiling_requested_until = 0.0
         self._session_exit_timer = None
         self._vacancy_grace_timer = None
         self._door_entry_timer = None
@@ -309,6 +313,8 @@ class BedroomLights(hass.Hass):
         if on == self._session:
             return
         self._session = on
+        if on:
+            self._capture_ceiling()
         try:
             self.call_service(
                 "input_boolean/turn_on" if on else "input_boolean/turn_off",
@@ -424,6 +430,8 @@ class BedroomLights(hass.Hass):
             want = clear_for is not None and clear_for < self.session_exit_debounce_sec
         else:
             want = False
+        if want and not self._session and not persisted:
+            self._capture_ceiling()
         self._session = want
         # Same reasoning as _enter_session: if the rebuilt session starts with presence
         # already not present, no future off-edge will ever arrive to arm the exit timer on
@@ -517,7 +525,7 @@ class BedroomLights(hass.Hass):
                 self._door_entry_expire, self.door_entry_grace_sec, sequence=self._door_entry_sequence
             )
             self.log("Bedroom: Ceiling ON (bedroom door opened)", level="INFO")
-            self.turn_on(self.ceiling_lights)
+            self._auto_ceiling_on()
         except Exception as e:
             self.log(f"Error in bedroom door handler: {e}", level="ERROR")
 
@@ -553,6 +561,30 @@ class BedroomLights(hass.Hass):
             self._evaluate_lights(attribute or "state")
         except Exception as e:
             self.log(f"Bedroom: room_state push: {e}", level="ERROR")
+
+    def _auto_ceiling_on(self):
+        self._ceiling_requested_until = time.time() + CEILING_REPORT_SEC
+        self.turn_on(self.ceiling_lights)
+
+    def _capture_ceiling(self):
+        self._transfer_from = None
+        if self.get_state(self.ceiling_lights) == "on":
+            self._transfer_from = self.get_state(self.ceiling_lights, attribute="last_changed")
+            self._ceiling_requested_until = 0.0
+
+    def _ceiling_due_for_transfer(self):
+        # last_changed identifies one continuous on period, even across dimming updates.
+        changed = self.get_state(self.ceiling_lights, attribute="last_changed")
+        if self._ceiling_requested_until:
+            # An automatic turn-on can reach HA after the bed sensor.
+            deadline = self._ceiling_requested_until
+            self._ceiling_requested_until = 0.0
+            try:
+                if datetime.datetime.fromisoformat(str(changed)).timestamp() <= deadline:
+                    self._transfer_from = changed
+            except ValueError:
+                pass
+        return changed is not None and changed == self._transfer_from
 
     def _evaluate_lights(self, trigger="UNKNOWN"):
         try:
@@ -592,15 +624,9 @@ class BedroomLights(hass.Hass):
             if snoozing:
                 return
 
-            # An already-lit ceiling always follows you to bed once the session is
-            # active - this re-points EXISTING light, it doesn't conjure new light in
-            # a dark/private room, so it applies even though the gates below would
-            # otherwise block a fresh auto-on. Fixes the case where sleep mode
-            # auto-arms in the same instant a body sensor starts the session (e.g.
-            # phone already charging at bedtime): the ceiling was on from getting
-            # ready, and simply stranding it there instead of following you to the
-            # bed light is never what's wanted (user-reported 2026-08-20).
             if self._session and self.get_state(self.ceiling_lights) == "on":
+                if not self._ceiling_due_for_transfer():
+                    return
                 self.log("Bedroom: Ceiling -> Bed (in bed, ceiling was already on)", level="INFO")
                 self.turn_off(self.ceiling_lights)
                 if self.get_state(self.bed_lights) != "on":
@@ -615,9 +641,6 @@ class BedroomLights(hass.Hass):
                 return
 
             if self._session:
-                if self.get_state(self.ceiling_lights) == "on":
-                    self.log("Bedroom: Ceiling OFF (bed-light session active)", level="INFO")
-                    self.turn_off(self.ceiling_lights)
                 if self.get_state(self.bed_lights) != "on":
                     self.log("Bedroom: Bed lights ON (dark + occupied, bed session)", level="INFO")
                     self.turn_on(self.bed_lights)
@@ -627,7 +650,7 @@ class BedroomLights(hass.Hass):
                     self.turn_off(self.bed_lights)
                 if self.get_state(self.ceiling_lights) != "on":
                     self.log("Bedroom: Ceiling ON (dark + occupied, session ended)", level="INFO")
-                    self.turn_on(self.ceiling_lights)
+                    self._auto_ceiling_on()
 
         except Exception as e:
             self.log(f"Error in light evaluation: {e}", level="ERROR")
