@@ -86,10 +86,13 @@ def make_session_app(session=False, dark=True, session_exit_timer=None):
     app.manual_override_entity = None
     app.log_level = "normal"
     app._session = session
+    app._transfer_from = None
+    app._ceiling_requested_until = 0.0
     app._session_exit_timer = session_exit_timer
     app._last_off_is_dark = None
 
     app.states = {
+        (CEILING, "last_changed"): _fresh_computed_at(),
         (ROOM_ACTIVE, None): "off",
         (ROOM_ACTIVE, "computed_at"): _fresh_computed_at(),
         (LEFT, None): "off",
@@ -400,16 +403,60 @@ class LightDecision(unittest.TestCase):
                 app = make_session_app(session=True, dark=True)
                 app.states[(CEILING, None)] = "on"
                 app.states[(BED, None)] = bed
+                app.states[(ROOM_ACTIVE, None)] = "on"
+                app._session = False
+                app._initial_check()
                 app._on_bathroom_door_change(BATH_DOOR, "state", "off", "on", {})
-                for trigger in ("BATHROOM_PIR_CHANGE", "PRESENCE_ON", "INITIAL_CHECK"):
+                for trigger in ("BATHROOM_PIR_CHANGE", "PRESENCE_ON"):
                     app._evaluate_lights(trigger)
                 app.turn_off.assert_not_called()
                 app.turn_on.assert_not_called()
 
+                app.states[(ROOM_ACTIVE, None)] = "off"
+                app._on_presence_change_session(ROOM_ACTIVE, "state", "on", "off", {})
+                app._session_exit_fire({})
+                self.assertFalse(app._session)
+                app.turn_off.assert_any_call(CEILING)
+                app.turn_off.assert_any_call(BED)
+                self.assertIsNotNone(app._off_verify_timer)
+
+    def test_new_session_discovered_on_reload_transfers_existing_ceiling(self):
+        app = make_session_app()
+        app.states[(CEILING, None)] = "on"
+        app.states[(LEFT, None)] = "on"
+        app._reconcile_session()
+        app.states[(SESSION, None)] = "on"
+        app._initial_check()
+        app.turn_off.assert_called_once_with(CEILING)
+
+    def test_retry_only_while_original_ceiling_still_on(self):
+        app = make_session_app()
+        app.states[(CEILING, None)] = "on"
+        app.turn_off.return_value = {"success": False}
+        app._enter_session("withings in-bed")
+        app._evaluate_lights("PRESENCE_ON")
+        self.assertEqual(app.turn_off.call_count, 2)
+        app.states[(CEILING, "last_changed")] = _fresh_computed_at()
+        app._evaluate_lights("BATHROOM_DOOR")
+        self.assertEqual(app.turn_off.call_count, 2)
+
+    def test_delayed_automatic_ceiling_report_transfers(self):
+        app = make_session_app()
+        app.states[(ROOM_ACTIVE, None)] = "on"
+        app.states[(CEILING, None)] = "off"
+        app._evaluate_lights("PRESENCE_ON")
+        app.turn_on.assert_called_once_with(CEILING)
+        app._enter_session("withings in-bed")
+        app.states[(CEILING, None)] = "on"
+        app.states[(CEILING, "last_changed")] = _fresh_computed_at()
+        app._evaluate_lights("BATHROOM_DOOR")
+        app.turn_off.assert_called_once_with(CEILING)
+
     def test_session_start_turns_bed_on_ceiling_off(self):
         app = make_session_app(session=False, dark=True)
         app.states[(CEILING, None)] = "on"
-        app._enter_session("withings in-bed")
+        app.states[(ROOM_ACTIVE, None)] = "on"
+        app._on_withings_in_bed_on(LEFT, "state", "off", "on", {})
         app.turn_off.assert_called_once_with(CEILING)
         app.turn_on.assert_called_once_with(BED)
 
@@ -445,7 +492,8 @@ class LightDecision(unittest.TestCase):
         app = make_session_app(session=False, dark=True)
         app.states[(CEILING, None)] = "on"
         app.states[(SLEEP, None)] = "on"
-        app._enter_session("withings in-bed")
+        app.states[(ROOM_ACTIVE, None)] = "on"
+        app._on_withings_in_bed_on(LEFT, "state", "off", "on", {})
         app.turn_off.assert_called_once_with(CEILING)
         app.turn_on.assert_called_once_with(BED)
 
@@ -453,7 +501,8 @@ class LightDecision(unittest.TestCase):
         app = make_session_app(session=False, dark=True)
         app.states[(CEILING, None)] = "on"
         app.states[(BLIND, "current_position")] = 100
-        app._enter_session("withings in-bed")
+        app.states[(ROOM_ACTIVE, None)] = "on"
+        app._on_withings_in_bed_on(LEFT, "state", "off", "on", {})
         app.turn_off.assert_called_once_with(CEILING)
         app.turn_on.assert_called_once_with(BED)
 
@@ -480,7 +529,8 @@ class LightDecision(unittest.TestCase):
         app.states[(CEILING, None)] = "on"
         app.states[(BED, None)] = "on"
         app.states[(SLEEP, None)] = "on"
-        app._enter_session("withings in-bed")
+        app.states[(ROOM_ACTIVE, None)] = "on"
+        app._on_withings_in_bed_on(LEFT, "state", "off", "on", {})
         app.turn_off.assert_called_once_with(CEILING)
         app.turn_on.assert_not_called()
 
