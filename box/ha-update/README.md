@@ -18,7 +18,7 @@ Then it checks the configuration (`check_config`), copies the compose file to `d
 | core | `RUNNING`, and the armed version if `--core` was given |
 | repairs | none created since the restart, no `restart_required` left |
 | z2m | `binary_sensor.zigbee2mqtt_bridge_connection_state` is `on` |
-| AppDaemon | reconnected, apps re-initialised, no ERROR line after that |
+| AppDaemon | reconnected, apps re-initialised, no ERROR line after that; the report gives the full count and keeps the first 20 messages, without traceback frames |
 | touched domains | every enabled config entry `loaded` |
 | HA log | no ERROR/CRITICAL line from a touched domain |
 

@@ -500,6 +500,18 @@ class AppDaemonReconnect(unittest.TestCase):
         self.assertEqual(got["initialized"], 1)
         self.assertEqual(len(got["errors"]), 1)
 
+    def test_counts_errors_without_log_frames(self):
+        block = ["2026-11-25 12:32:00.000000 ERROR AppDaemon: " + "-" * 60,
+                 "2026-11-25 12:32:00.000000 ERROR AppDaemon: Unexpected error during utility()",
+                 "2026-11-25 12:32:00.000000 ERROR AppDaemon: " + "-" * 60,
+                 "2026-11-25 12:32:00.000000 ERROR AppDaemon: Traceback (most recent call last):",
+                 "TypeError: boom",
+                 "2026-11-25 12:32:00.000000 ERROR AppDaemon: " + "-" * 60]
+        lines = ["2026-11-25 12:31:00.000000 INFO AppDaemon: Processing restart for plugin namespace 'default'"]
+        got = hur.ad_summary(lines + block * 39, self.START)
+        self.assertEqual((got["error_count"], len(got["errors"])), (39, 20))
+        self.assertTrue(all("Unexpected error" in l for l in got["errors"]))
+
     def test_nothing_yet(self):
         self.assertFalse(hur.ad_summary(["2026-11-25 12:00:00.000000 INFO old"], self.START)["namespace_restart"])
 

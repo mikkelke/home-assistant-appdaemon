@@ -565,9 +565,11 @@ def ad_summary(lines, started):
     if start_i is None:
         return {"connected": connected, "namespace_restart": False}
     after = tail[start_i:]
+    errors = [l for l in after if re.search(r" (ERROR|CRITICAL) ", l)
+              and not re.search(r": (-{20,}|Traceback \(most recent call last\):)$", l)]
     return {"connected": connected, "namespace_restart": True,
             "initialized": sum("Calling initialize()" in l for l in after),
-            "errors": [l[:300] for l in after if re.search(r" (ERROR|CRITICAL) ", l)][:20]}
+            "error_count": len(errors), "errors": [l[:300] for l in errors[:20]]}
 
 
 def ad_after(started):
@@ -614,7 +616,7 @@ def verify(armed, started, pre_repair_ids):
     elif not ad.get("namespace_restart"):
         failures.append("AppDaemon did not re-initialise its apps")
     elif ad.get("errors"):
-        failures.append(f"AppDaemon errors: {len(ad['errors'])}")
+        failures.append(f"AppDaemon errors after reconnect: {ad['error_count']}, first: {ad['errors'][0]}")
     errors = ha_errors(touched)
     if errors:
         failures.append(f"HA log errors from touched domains: {len(errors)}")
