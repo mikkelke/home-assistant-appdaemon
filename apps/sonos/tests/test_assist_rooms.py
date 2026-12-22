@@ -36,7 +36,7 @@ HALLWAY = "assist_satellite.hallway"
 ANSWER = "binary_sensor.bathroom_bathroom_display_answer_playing"
 MASTER = "input_select.sonos_master_speaker"
 SESSIONS = "sensor.music_sessions"
-RADIO = "dr_podcasts://radio/p3"
+RADIO = "dr_lyd://radio/p3"
 HOST = "192.0.2.10"
 BEDROOM_HOST = "10.21.0.160"
 

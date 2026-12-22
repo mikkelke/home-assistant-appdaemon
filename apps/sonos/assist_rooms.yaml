@@ -47,4 +47,4 @@ AssistRooms:
     living_room: !include /conf/living-room-sonos-host.yaml
 
   master_select: input_select.sonos_master_speaker
-  radio: dr_podcasts://radio/p3
+  radio: dr_lyd://radio/p3

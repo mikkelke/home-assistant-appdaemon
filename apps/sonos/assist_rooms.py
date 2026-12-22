@@ -256,7 +256,7 @@ class AssistRooms(hass.Hass):
         self.duck_hosts = self.args.get("duck_hosts", {})
         self.master_select = self.args.get("master_select", "input_select.sonos_master_speaker")
         self.sessions_sensor = self.args.get("sessions_sensor", "sensor.music_sessions")
-        self.radio = self.args.get("radio", "dr_podcasts://radio/p3")
+        self.radio = self.args.get("radio", "dr_lyd://radio/p3")
         self._activity = {
             entity: ((area,), ("listening", "processing"))
             for entity, area in self.args.get("satellites", {}).items()

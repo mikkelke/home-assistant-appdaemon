@@ -2020,7 +2020,7 @@ class SleepTests(unittest.TestCase):
 class PlayButtonTests(unittest.TestCase):
     GROUP = [SPEAKER, "media_player.kitchen"]
     PLAY_RADIO = ("media_player/play_media",
-                  {"entity_id": SPEAKER, "media_content_id": "dr_podcasts://radio/p3", "media_content_type": "music"})
+                  {"entity_id": SPEAKER, "media_content_id": "dr_lyd://radio/p3", "media_content_type": "music"})
 
     def app(self, state, members=None, **args):
         attributes = {} if members is None else {"group_members": members}
@@ -3383,7 +3383,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual((CONFIG["rssi_rise_min"], CONFIG["rssi_rise_db"]), (-80, 6))
         self.assertEqual((app.play_event, app.speaker, app.radio), (bd.PLAY_EVENT, bd.SPEAKER, bd.RADIO))
         self.assertEqual((CONFIG["play_event"], CONFIG["speaker"], CONFIG["radio"]),
-                         ("esphome.bathroom_display_play", "media_player.bathroom", "dr_podcasts://radio/p3"))
+                         ("esphome.bathroom_display_play", "media_player.bathroom", "dr_lyd://radio/p3"))
         self.assertEqual((app.washer_entity, app.dryer_entity), (bd.WASHER, bd.DRYER))
         self.assertEqual((CONFIG["washer_entity"], CONFIG["dryer_entity"]), ("sensor.washer_state", "sensor.dryer_state"))
         self.assertEqual((app.delivery_entity, CONFIG["delivery_entity"]), (bd.DELIVERY, "sensor.home_delivery"))

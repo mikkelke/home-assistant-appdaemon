@@ -51,7 +51,7 @@ BathroomDisplay:
   # when it is grouped with another speaker.
   play_event: esphome.bathroom_display_play
   speaker: media_player.bathroom
-  radio: "dr_podcasts://radio/p3"
+  radio: "dr_lyd://radio/p3"
   # The scale claims a weighing for Mikkel only while his phone is in the bathroom, and then updates these
   # three together. measured_entity changing to a moment at most 120 s old while the room is active
   # identifies him for the visit and shows the weighing card for 90 s: weight and fat, then the change in

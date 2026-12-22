@@ -144,7 +144,7 @@ call (with a timeout of FETCH_TIMEOUT_S), leaves the result in a hand-over and h
 The play button: the display fires the HA event play_event (esphome.bathroom_display_play) when its round
 button is tapped. The app then reads the speaker (media_player.bathroom) afresh and play_action() decides: a
 speaker that is playing is paused and one that is paused plays on; anything else (idle, off, standby,
-unavailable, unreadable) starts `radio` (dr_podcasts://radio/p3) as music, and a speaker whose group_members
+unavailable, unreadable) starts `radio` (dr_lyd://radio/p3) as music, and a speaker whose group_members
 holds more than one member first leaves its group (media_player/unjoin) and starts the radio a second later
 (RADIO_DELAY_S). A tap logs one line, and a service call that fails logs a warning.
 
@@ -206,7 +206,7 @@ CLOCK_FROM_MIN = 60
 ICON_MAX = 80
 PLAY_EVENT = "esphome.bathroom_display_play"
 SPEAKER = "media_player.bathroom"
-RADIO = "dr_podcasts://radio/p3"
+RADIO = "dr_lyd://radio/p3"
 RADIO_TYPE = "music"
 RADIO_DELAY_S = 1
 WEIGH_FRESH = timedelta(seconds=120)

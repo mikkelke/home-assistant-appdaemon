@@ -94,7 +94,7 @@ class PersonalListeningTests(unittest.TestCase):
 
     def test_kitchen_followup_does_not_play_bathroom_suggestion(self):
         self.app.kitchen_run = ("kitchen-run", monotonic())
-        choice = {"show": "Title", "title": "Episode", "uri": "dr_podcasts://podcast_episode/1"}
+        choice = {"show": "Title", "title": "Episode", "uri": "dr_lyd://podcast_episode/1"}
         self.app.pending = {"bathroom": (choice, monotonic())}
         self.app._mikkel = Mock(return_value=True)
         self.app._play = Mock(return_value=True)
@@ -140,7 +140,7 @@ class PersonalListeningTests(unittest.TestCase):
 
     def test_excludes_listened_and_unavailable_and_interleaves_shows(self):
         def episode(name, item_id, **values):
-            return {"name": name, "uri": f"dr_podcasts://podcast_episode/{item_id}", "duration": 1200, **values}
+            return {"name": name, "uri": f"dr_lyd://podcast_episode/{item_id}", "duration": 1200, **values}
 
         candidates = pl.available_episodes([
             ("First", [episode("Played", "1"), episode("Unavailable", "2", available=False),
@@ -159,7 +159,7 @@ class PersonalListeningTests(unittest.TestCase):
         self.assertEqual(self.app.fire_event.call_args.kwargs["result"]["status"], "unknown_listener")
 
     def test_followup_plays_the_suggested_episode_without_reranking(self):
-        choice = {"show": "Title", "title": "Episode", "uri": "dr_podcasts://podcast_episode/1"}
+        choice = {"show": "Title", "title": "Episode", "uri": "dr_lyd://podcast_episode/1"}
         self.app.pending = {"bathroom": (choice, monotonic())}
         self.app._mikkel = Mock(return_value=True)
         self.app._play = Mock(return_value=True)

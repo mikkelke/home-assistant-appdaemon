@@ -207,7 +207,7 @@ class AssistPersonalListening(hass.Hass):
         # Keep the listening profile out of requests to media providers.
         terms = list(dict.fromkeys([" ".join(query.split())[:80], *interests[:3]]))
         searches = [pool.submit(self._ma, "music/search", search_query=term,
-                                media_types=["podcast"], providers=["dr_podcasts"], limit=4)
+                                media_types=["podcast"], providers=["dr_lyd"], limit=4)
                     for term in terms if term]
         prefs = [{"provider": x.get("provider"), "item_id": x.get("item_id"), "name": x.get("name")}
                  for x in library.result()]
