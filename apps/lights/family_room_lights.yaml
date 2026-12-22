@@ -131,6 +131,8 @@ FamilyRoomLights:
     kitchen: [ "light.kitchen_counter_lights" ]
     island: [ "light.island_lights" ]
     hallway: [ "light.hallway_lights" ]
+    # On together with the island when someone is awake here while others sleep. Must also be in `all`.
+    some_sleeping: [ "switch.christmas_tree_light" ]
     all:    [ "light.living_room_corner_light"
              , "light.living_room_window_light"
              , "light.living_room_wall_lights"
@@ -141,7 +143,7 @@ FamilyRoomLights:
              , "switch.family_room_plant_lights"
              , "switch.christmas_tree_light" ]
 
-  # Sleep modes (if any of these are "on", on-trigger only island_lights).
+  # Sleep modes (if any of these are "on", on-trigger only island_lights and light_map.some_sleeping).
   # house_night_mode is the load-bearing one (2026-08-12): it LATCHES for the whole night,
   # so one person leaving their bed - the 2026-08-07 04:14 incident, nine full-brightness
   # cycles for a bathroom trip - no longer flips the family room to "no one sleeping".

@@ -804,6 +804,10 @@ class FamilyRoomLights(hass.Hass):
         """light_map['all'] with island as the single group entity."""
         return list(self.light_map.get("all") or [])
 
+    def _some_sleeping_lights(self):
+        """Lights that join the island when someone is awake here while others sleep."""
+        return list(self.light_map.get("some_sleeping") or [])
+
     def _island_entity_set(self):
         return set(self._island_light_entities())
 
@@ -1556,11 +1560,15 @@ class FamilyRoomLights(hass.Hass):
 
         if not context['island_light_on']:
             iset = self._island_entity_set()
+            some_sleeping = self._some_sleeping_lights()
             for light in self._all_light_entities():
                 if light in iset:
                     continue
                 if self._safe_get_state(light, default="off", timeout_warning=False) == "on":
                     context['current_lights_on'] = True
+                    # On by our own some-sleeping rule, so not a sign that a person chose more light.
+                    if light in some_sleeping:
+                        continue
                     context['other_lights_on'] = True
                     break
 
@@ -1921,7 +1929,8 @@ class FamilyRoomLights(hass.Hass):
                         return {
                             'action': 'turn_on_island_only',
                             'reason': 'family_presence_dark_some_sleeping',
-                            'details': f"Family presence, dark, some sleeping ({', '.join(context['sleep_status']['people_sleeping'])}) - sleep mode reduces lighting to island only"
+                            'with_lights': self._some_sleeping_lights(),
+                            'details': f"Family presence, dark, some sleeping ({', '.join(context['sleep_status']['people_sleeping'])}) - sleep mode reduces lighting to island and some_sleeping lights"
                         }
                     else:
                         return {
@@ -2026,7 +2035,7 @@ class FamilyRoomLights(hass.Hass):
             elif action_type == 'turn_on_all':
                 self._turn_on_all_lights()
             elif action_type == 'turn_on_island_only':
-                self._turn_on_island_only()
+                self._turn_on_island_only(action.get('with_lights', ()))
             elif action_type == 'preserve_living_room_only':
                 self._preserve_living_room_only()
             elif action_type == 'preserve_current_state':
@@ -2099,8 +2108,8 @@ class FamilyRoomLights(hass.Hass):
             except Exception as e:
                 self.log(f"Error turning on {light}: {e}", level="ERROR")
 
-    def _turn_on_island_only(self):
-        """Turn on island light only (standby mode)"""
+    def _turn_on_island_only(self, with_lights=()):
+        """Turn on the island light plus ``with_lights``, everything else off (standby mode)"""
         if "island" not in self.light_map or not self.light_map["island"]:
             self.log("ERROR: Island light not configured in light_map!", level="ERROR")
             return
@@ -2111,7 +2120,7 @@ class FamilyRoomLights(hass.Hass):
         for light in self._all_light_entities():
             if light in iset:
                 continue
-            if light in exempt:
+            if light in exempt or light in with_lights:
                 continue
             try:
                 current_state = self._safe_get_state(light, default="off", timeout_warning=False)
@@ -2132,6 +2141,13 @@ class FamilyRoomLights(hass.Hass):
                     self.log(f"Island light ({island_light}) already on", level="DEBUG")
             except Exception as e:
                 self.log(f"Error turning on island light {island_light}: {e}", level="ERROR")
+
+        for light in with_lights:
+            try:
+                if self._safe_get_state(light, default="off", timeout_warning=False) == "off":
+                    self._ad_turn_on(light)
+            except Exception as e:
+                self.log(f"Error turning on {light}: {e}", level="ERROR")
 
     def _preserve_living_room_only(self):
         """Turn off all lights except living room lights"""
