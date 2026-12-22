@@ -8,10 +8,9 @@ what the readers cannot: that an order ended (kept KEEP_ENDED_S) and that one we
 case its source blinked).
 
 A parcel is listed only when it matters today: out for delivery, registered or in transit with an expected time
-that falls today, or delivered. Everything else the aggregator holds (days away, at a pickup point, returning,
+that falls today, or delivered. Everything else the aggregator holds (days away, for or at a pickup point, returning,
 a problem, an unmapped status, old parcels) stays out of the deliveries and is published as upcoming. The
-aggregator's parcel has no stops-away or live ETA, only planned_from and planned_to: both with planned_from
-before planned_to is a window, planned_from alone is an ETA.
+aggregator's parcel has no stops-away or live ETA, only planned_from and planned_to, read by planned_times.
 
 The carrier integrations poll slowly, so a street-door ring in sensor.intercom_visit while door_courier is a parcel
 makes the app press that carrier's refresh button (the refresh_buttons arg, source -> button entity) REFRESH_AFTER_S
@@ -37,7 +36,8 @@ attributes:
                   first, each group by ETA or window start
   upcoming        [{id, source, title, status, planned_from, planned_to}]: the parcels the aggregator holds as
                   incoming that deliveries leaves out (not out for delivery, not expected today, not delivered).
-                  id, source and title are built as in deliveries; status is the aggregator's own status word;
+                  id, source and title are built as in deliveries; status is the aggregator's own status word,
+                  or to_pickup_point for one on its way to a pickup point;
                   planned_from and planned_to are ISO local times when the carrier gives them. Soonest planned
                   first, then as given
   next            the first active entry
@@ -45,8 +45,8 @@ attributes:
   courier_expected  an active delivery is on its way, near its ETA or inside its window
   food_courier_expected  the same, for food deliveries only
   door_courier_kind  food|groceries|parcel: what a ring at the door most likely is, for the doorbell wording. Food
-                  counts whenever food_courier_expected; groceries and parcels when one is out for delivery
-                  (on_the_way or arriving). Food first, then groceries, then parcels
+                  counts whenever food_courier_expected; groceries when out for delivery (on_the_way
+                  or arriving), parcels when out for delivery and parcel_plausible now. Food first, then groceries, then parcels
   door_courier    the entry whose courier a ring at the door most likely is (the first of door_courier_kind
                   counted above), None when door_courier_kind is None
   spoken          one short English answer for voice, food first
@@ -66,7 +66,7 @@ import re
 import time
 import uuid
 from dataclasses import dataclass, replace
-from datetime import datetime
+from datetime import datetime, time as clock_time, timedelta
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
@@ -89,6 +89,9 @@ PARCELS_DELIVERED = "sensor.parcel_aggregator_delivered_parcels"
 AIRMEE_PARCEL_PREFIX = "sensor.airmee_parcel_"
 PARCEL_NOT_YET_OUT = ("registered", "in_transit")
 PARCEL_ARRIVING_S = 900
+# PostNord's one time is the latest it comes, not when: its couriers come any time from 08:00 up to it.
+DEADLINE_SOURCES = ("postnord",)
+DEADLINE_FROM_HOUR = 8
 CARRIER_BRANDS = {"posten_bring": "Bring"}
 AMAZON = "amazon"
 AMAZON_ORDER = re.compile(r"\d{3}-\d{7}-\d{7}")
@@ -102,7 +105,6 @@ LANDING_WATCH_S = 600
 TELL_AGAIN_AFTER_S = 1800
 APARTMENT_USED_S = 60
 PLAUSIBLE_WINDOW_MARGIN_S = 1800
-PLAUSIBLE_ETA_MARGIN_S = 2700
 PLAUSIBLE_HOURS = range(8, 18)
 SPEAKERS_APP = "SonosNotifier"
 PHONE_APP = "MobileNotifier"
@@ -466,25 +468,69 @@ def airmee_etas(states):
     return etas
 
 
+def ends_the_day(at):
+    return (datetime.fromtimestamp(at, HOUSE_TZ) + timedelta(seconds=1)).time() == clock_time.min
+
+
+def planned_times(source, start, end):
+    """(eta, window_start, window_end) a parcel's planned_from and planned_to really tell. The integrations fill in
+    23:59:59 when the carrier names one moment, or only a day (from 00:00): that end says nothing, and a bare day gives
+    no time at all. The one moment of a DEADLINE_SOURCES carrier closes a window from DEADLINE_FROM_HOUR."""
+    if start is None:
+        return None, None, None
+    if end is not None and start < end and not ends_the_day(end):
+        return None, start, end
+    moment = datetime.fromtimestamp(start, HOUSE_TZ)
+    if moment.time() == clock_time.min:
+        return None, None, None
+    if source in DEADLINE_SOURCES:
+        opens = moment.replace(hour=DEADLINE_FROM_HOUR, minute=0, second=0, microsecond=0).timestamp()
+        return (None, opens, start) if opens < start else (None, None, None)
+    return start, None, None
+
+
+def still_out(lists, out_on, now):
+    """The aggregator's lists with a parcel that was out for delivery earlier today kept out for delivery: PostNord sets
+    one back to in transit while its courier is still on the round. One since given a new time on another day has been
+    postponed and is not. `out_on` ({(source, barcode): (day, planned_from)}) is updated."""
+    today = local_day(now)
+    result = []
+    for parcels in lists:
+        kept = []
+        for parcel in parcels:
+            identity = parcel_identity(parcel)
+            if identity is not None:
+                key, status, planned = identity[1:], parcel.get("status"), epoch(parcel.get("planned_from"))
+                day, planned_then = out_on.get(key, (None, None))
+                if status == "out_for_delivery":
+                    out_on[key] = (today, planned)
+                elif status == "in_transit" and day == today \
+                        and (planned in (None, planned_then) or local_day(planned) == today):
+                    parcel = {**parcel, "status": "out_for_delivery"}
+            kept.append(parcel)
+        result.append(kept)
+    for key in [key for key, (day, _) in out_on.items() if day != today]:
+        del out_on[key]
+    return result
+
+
 def parcel_delivery(parcel, now, etas=None):
-    """The Delivery for one Parcel Aggregator parcel; None unless it matters today: out for delivery, registered
-    or in transit with an expected time today, or delivered. `etas` gives the carrier's own ETA by barcode,
-    kept next to the window. Arriving means the expected time (that ETA, else the window's start) is within
-    PARCEL_ARRIVING_S or past. A delivered parcel ends when its carrier says; the ledger dates it otherwise."""
+    """The Delivery for one Parcel Aggregator parcel; None unless it comes to the flat and matters today: out for
+    delivery, registered or in transit with an expected time today, or delivered. One for a pickup point never comes
+    to the flat. `etas` gives the carrier's own ETA by barcode, kept next to the window. Arriving means the ETA is
+    within PARCEL_ARRIVING_S or past. A delivered parcel ends when its carrier says; the ledger dates it otherwise."""
     identity = parcel_identity(parcel)
-    if identity is None:
+    if identity is None or parcel.get("pickup") is True:
         return None
     carrier, source, barcode = identity
-    start, end = epoch(parcel.get("planned_from")), epoch(parcel.get("planned_to"))
-    window = start is not None and end is not None and start < end
-    times = {"window_start": start, "window_end": end} if window else {"eta": start}
-    eta = (etas or {}).get(barcode)
-    if eta is not None:
-        times["eta"] = eta
+    start = epoch(parcel.get("planned_from"))
+    eta, window_start, window_end = planned_times(source, start, epoch(parcel.get("planned_to")))
+    if start is not None and local_day(start) != local_day(now):
+        eta = window_start = window_end = None
+    times = {"eta": (etas or {}).get(barcode, eta), "window_start": window_start, "window_end": window_end}
     status, ended_at = parcel.get("status"), None
     if status == "out_for_delivery":
-        expected = times.get("eta") or start
-        soon = expected is not None and expected - now <= PARCEL_ARRIVING_S
+        soon = times["eta"] is not None and times["eta"] - now <= PARCEL_ARRIVING_S
         stage = "arriving" if soon else "on_the_way"
     elif status in PARCEL_NOT_YET_OUT and start is not None and local_day(start) == local_day(now):
         stage = "preparing"
@@ -522,7 +568,14 @@ def upcoming_parcels(parcels, listed):
             continue
         seen.add(id_)
         start, end = epoch(parcel.get("planned_from")), epoch(parcel.get("planned_to"))
+        eta, window_start, window_end = planned_times(source, start, end)
+        if eta is not None:
+            start, end = eta, None
+        elif window_start is not None:
+            start, end = window_start, window_end
         status = parcel.get("status")
+        if parcel.get("pickup") is True and status in (*PARCEL_NOT_YET_OUT, "out_for_delivery"):
+            status = "to_pickup_point"
         planned = start if start is not None else end
         found.append((math.inf if planned is None else planned,
                       {"id": id_, "source": source, "title": tidy(parcel.get("sender")) or carrier,
@@ -600,17 +653,31 @@ def courier_expected(active, now):
     return False, None
 
 
+def parcel_plausible(parcel, now):
+    """True when the courier of a parcel out for delivery may be at the door at `now`: from COURIER_BEFORE_S before its
+    ETA until COURIER_AFTER_S after it, or, as a passed ETA was wrong, until its window has closed; without an ETA
+    inside its window; both ends of a window are widened by PLAUSIBLE_WINDOW_MARGIN_S. With no times at all, in the
+    house's PLAUSIBLE_HOURS."""
+    start, end = parcel.window_start, parcel.window_end
+    closes = end + PLAUSIBLE_WINDOW_MARGIN_S if end is not None else -math.inf
+    if parcel.eta is not None:
+        return parcel.eta - COURIER_BEFORE_S <= now <= max(parcel.eta + COURIER_AFTER_S, closes)
+    if start is not None and end is not None:
+        return start - PLAUSIBLE_WINDOW_MARGIN_S <= now <= closes
+    return datetime.fromtimestamp(now, HOUSE_TZ).hour in PLAUSIBLE_HOURS
+
+
 def door_courier(active, now):
     """The delivery a ring at the door most likely brings: the first food order while its courier is expected,
-    else the first groceries, else the first parcel out for delivery; None when no courier is expected."""
+    else the first groceries, else the first parcel out for delivery whose courier is plausible now, one near its
+    ETA before one with only a window or no time; None when no courier is expected."""
     food = [delivery for delivery in active if delivery.kind == "food"]
     if courier_expected(food, now)[0]:
         return food[0]
-    for kind in ("groceries", "parcel"):
-        for delivery in active:
-            if delivery.kind == kind and delivery.stage in OUT:
-                return delivery
-    return None
+    out = [delivery for delivery in active if delivery.stage in OUT]
+    groceries = [delivery for delivery in out if delivery.kind == "groceries"]
+    parcels = [delivery for delivery in out if delivery.kind == "parcel" and parcel_plausible(delivery, now)]
+    return next(iter(groceries + sorted(parcels, key=lambda parcel: parcel.eta is None)), None)
 
 
 def clock(at, whole=False):
@@ -766,18 +833,8 @@ def carrier_name(deliveries, source):
 
 
 def courier_plausible(parcels, now):
-    """True when a carrier's courier may be at the door at `now`, going by its parcels out for delivery: when any has
-    a window, inside one of the windows, each widened by PLAUSIBLE_WINDOW_MARGIN_S either side; else, when any has an
-    ETA, within PLAUSIBLE_ETA_MARGIN_S of one; else, with no times at all, in the house's PLAUSIBLE_HOURS."""
-    windows = [(parcel.window_start, parcel.window_end) for parcel in parcels
-               if parcel.window_start is not None and parcel.window_end is not None]
-    if windows:
-        return any(start - PLAUSIBLE_WINDOW_MARGIN_S <= now <= end + PLAUSIBLE_WINDOW_MARGIN_S
-                   for start, end in windows)
-    etas = [parcel.eta for parcel in parcels if parcel.eta is not None]
-    if etas:
-        return any(abs(now - eta) <= PLAUSIBLE_ETA_MARGIN_S for eta in etas)
-    return datetime.fromtimestamp(now, HOUSE_TZ).hour in PLAUSIBLE_HOURS
+    """True when a carrier's courier may be at the door at `now`, going by its parcels out for delivery."""
+    return any(parcel_plausible(parcel, now) for parcel in parcels)
 
 
 def refresh_sources(deliveries, now, buttons):
@@ -886,6 +943,7 @@ class HomeDelivery(hass.Hass):
         self._wolt = {}
         self._wolt_ok = True
         self._incoming = []
+        self._out_on = {}
         self._stages = {}
         self._refreshed = False
         self._deliveries = []
@@ -1062,7 +1120,7 @@ class HomeDelivery(hass.Hass):
         for entity_id in (PARCELS_INCOMING, PARCELS_DELIVERED):
             parcels = attributes(self.get_state(entity_id, attribute="all")).get("parcels")
             lists.append(parcels if isinstance(parcels, list) else [])
-        lists = without_amazon_copies(lists)
+        lists = still_out(without_amazon_copies(lists), self._out_on, now)
         self._incoming = lists[0]
         sensors = self.get_state("sensor")
         return parcel_deliveries(lists, now, airmee_etas(sensors if isinstance(sensors, dict) else {}))

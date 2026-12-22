@@ -689,19 +689,19 @@ class ParcelStageTests(unittest.TestCase):
         self.assertEqual(self.one(start=at(120), end=at(180)).stage, "on_the_way")
         self.assertEqual(self.one(start=at(120)).stage, "on_the_way")
 
-    def test_it_is_arriving_once_the_expected_time_is_within_fifteen_minutes(self):
-        for start, end, stage in ((at(15.5), at(60), "on_the_way"), (at(15), at(60), "arriving"), (at(1), at(60), "arriving"),
-                                  (at(-30), at(30), "arriving"), (at(-90), at(-30), "arriving"),
+    def test_it_is_arriving_once_the_eta_is_within_fifteen_minutes_and_never_by_a_window(self):
+        for start, end, stage in ((at(1), at(60), "on_the_way"), (at(-30), at(30), "on_the_way"),
+                                  (at(-90), at(-30), "on_the_way"),
                                   (at(15.5), None, "on_the_way"), (at(15), None, "arriving"), (at(-5), None, "arriving")):
             with self.subTest(start=start, end=end):
-                self.assertEqual(self.one(start=start, end=end).stage, stage)
+                self.assertEqual(self.one(carrier="GLS", start=start, end=end).stage, stage)
 
     def test_registered_or_in_transit_with_an_expected_time_today_is_preparing(self):
         for status in ("registered", "in_transit"):
             with self.subTest(status=status):
                 d = self.one(status=status, start=at(60), end=at(180))
                 self.assertEqual((d.stage, d.eta, d.window_start, d.window_end), ("preparing", None, at(60), at(180)))
-                d = self.one(status=status, start=at(120))
+                d = self.one(carrier="GLS", status=status, start=at(120))
                 self.assertEqual((d.stage, d.eta, d.window_start, d.window_end), ("preparing", at(120), None, None))
 
     def test_today_is_the_house_calendar_day_of_the_expected_time(self):
@@ -743,10 +743,10 @@ class ParcelStageTests(unittest.TestCase):
     def test_a_window_needs_both_ends_in_order_and_one_time_is_an_eta(self):
         d = self.one(start=at(60), end=at(120))
         self.assertEqual((d.eta, d.window_start, d.window_end), (None, at(60), at(120)))
-        d = self.one(start=at(60))
+        d = self.one(carrier="GLS", start=at(60))
         self.assertEqual((d.eta, d.window_start, d.window_end), (at(60), None, None))
         for end in (at(60), at(30)):
-            d = self.one(start=at(60), end=end)
+            d = self.one(carrier="GLS", start=at(60), end=end)
             self.assertEqual((d.eta, d.window_start, d.window_end), (at(60), None, None))
         d = self.one(end=at(60))
         self.assertEqual((d.eta, d.window_start, d.window_end, d.stage), (None, None, None, "on_the_way"))
@@ -755,7 +755,7 @@ class ParcelStageTests(unittest.TestCase):
         z = self.one(planned_from="2026-11-10T17:00:00Z", planned_to="2026-11-10T19:00:00Z")
         self.assertEqual((z.window_start, z.window_end), (datetime(2026, 11, 10, 17, tzinfo=timezone.utc).timestamp(),
                                                          datetime(2026, 11, 10, 19, tzinfo=timezone.utc).timestamp()))
-        local = self.one(planned_from="2026-11-10T18:30:00+01:00")
+        local = self.one(carrier="GLS", planned_from="2026-11-10T18:30:00+01:00")
         self.assertEqual(local.eta, datetime(2026, 11, 10, 17, 30, tzinfo=timezone.utc).timestamp())
         for value in ("2026-11-10T18:30:00", "2026-11-10", "tomorrow", "", 12, [], {}):
             with self.subTest(value=value):
@@ -922,7 +922,7 @@ class AirmeeEtaTests(unittest.TestCase):
         [d] = hd.parcel_deliveries([[airmee]], NOW, {"86f26ce6": at(10)})
         self.assertEqual(d.stage, "arriving")
         [d] = hd.parcel_deliveries([[airmee]], NOW)
-        self.assertEqual((d.eta, d.stage), (None, "arriving"))
+        self.assertEqual((d.eta, d.stage), (None, "on_the_way"))
 
     def test_speech_gives_the_eta_before_the_window(self):
         airmee = parcel(carrier="Airmee", barcode="b", start=local_time(10, 17), end=local_time(10, 22))
@@ -943,7 +943,7 @@ class ParcelUpcomingTests(unittest.TestCase):
     def test_planned_times_are_local_iso_each_kept_as_the_carrier_gave_it(self):
         [found] = self.upcoming(parcel(status="registered", start=local_time(12, 14), end=local_time(12, 18)))
         self.assertEqual((found["planned_from"], found["planned_to"]), ("2026-11-12T14:00:00+01:00", "2026-11-12T18:00:00+01:00"))
-        [found] = self.upcoming(parcel(status="registered", start=local_time(12, 14)))
+        [found] = self.upcoming(parcel(carrier="GLS", status="registered", start=local_time(12, 14)))
         self.assertEqual((found["planned_from"], found["planned_to"]), ("2026-11-12T14:00:00+01:00", None))
         [found] = self.upcoming(parcel(status="registered", planned_from="2026-11-12T14:00:00", planned_to="soon"))
         self.assertEqual((found["planned_from"], found["planned_to"]), (None, None))
@@ -1006,7 +1006,7 @@ class ParcelPublishedTests(unittest.TestCase):
         self.assertEqual(entry, {"id": "postnord:TESTPN0001", "source": "postnord", "kind": "parcel", "title": "Test Shop",
                                  "stage": "on_the_way", "eta": None, "window_start": "2026-11-10T18:48:00+01:00",
                                  "window_end": "2026-11-10T19:48:00+01:00", "minutes_left": None, "item_count": None})
-        d = hd.parcel_delivery(parcel(start=at(25)), NOW)
+        d = hd.parcel_delivery(parcel(carrier="GLS", start=at(25)), NOW)
         entry = hd.snapshot([d], NOW)["attributes"]["deliveries"][0]
         self.assertEqual((entry["eta"], entry["minutes_left"], entry["window_start"]), ("2026-11-10T18:13:00+01:00", 25, None))
 
@@ -1053,7 +1053,7 @@ class ParcelPublishedTests(unittest.TestCase):
                 self.assertEqual(hd.courier_expected([d], at(minutes)), (True, "inside its window") if expected else (False, None))
 
     def test_a_parcel_eta_counts_from_twenty_minutes_before_to_thirty_after(self):
-        d = hd.parcel_delivery(parcel(status="registered", start=at(120)), NOW)
+        d = hd.parcel_delivery(parcel(carrier="GLS", status="registered", start=at(120)), NOW)
         for offset, expected in ((-1201, False), (-1200, True), (0, True), (1800, True), (1801, False)):
             with self.subTest(offset=offset):
                 self.assertEqual(hd.courier_expected([d], at(120) + offset)[0], expected)
@@ -1084,25 +1084,25 @@ class ParcelSpokenTests(unittest.TestCase):
                          "A PostNord parcel is out for delivery, expected between 2 and 4 PM.")
 
     def test_out_for_delivery_with_an_eta_or_nothing(self):
-        self.assertEqual(self.say(self.parcel(start=local_time(10, 18, 30))),
-                         "A PostNord parcel is out for delivery, expected around 6:30 PM.")
-        self.assertEqual(self.say(self.parcel(start=local_time(10, 19))),
-                         "A PostNord parcel is out for delivery, expected around 7 PM.")
+        self.assertEqual(self.say(self.parcel(carrier="GLS", start=local_time(10, 18, 30))),
+                         "A GLS parcel is out for delivery, expected around 6:30 PM.")
+        self.assertEqual(self.say(self.parcel(carrier="GLS", start=local_time(10, 19))),
+                         "A GLS parcel is out for delivery, expected around 7 PM.")
         self.assertEqual(self.say(self.parcel()), "A PostNord parcel is out for delivery.")
 
     def test_a_late_courier_should_be_there_any_moment(self):
-        self.assertEqual(self.say(self.parcel(start=at(-6))), "A PostNord parcel should be there any moment now.")
-        self.assertEqual(self.say(self.parcel(start=NOW)), "A PostNord parcel should be there any moment now.")
+        self.assertEqual(self.say(self.parcel(carrier="GLS", start=at(-6))), "A GLS parcel should be there any moment now.")
+        self.assertEqual(self.say(self.parcel(carrier="GLS", start=NOW)), "A GLS parcel should be there any moment now.")
         self.assertEqual(self.say(self.parcel(start=at(-60), end=NOW)), "A PostNord parcel should be there any moment now.")
-        self.assertEqual(self.say(self.parcel(start=at(0.5))), "A PostNord parcel is out for delivery, expected around 5:48 PM.")
+        self.assertEqual(self.say(self.parcel(carrier="GLS", start=at(0.5))), "A GLS parcel is out for delivery, expected around 5:48 PM.")
         self.assertEqual(self.say(self.parcel(start=at(-60), end=at(-6))), "A PostNord parcel should be there any moment now.")
         self.assertEqual(self.say(self.parcel(start=at(-60), end=at(30))), "A PostNord parcel is out for delivery, expected between 4:48 and 6:18 PM.")
 
     def test_preparing(self):
         self.assertEqual(self.say(self.parcel(status="in_transit", start=local_time(10, 18), end=local_time(10, 20))),
                          "A PostNord parcel is expected between 6 and 8 PM.")
-        self.assertEqual(self.say(self.parcel(status="registered", start=local_time(10, 18, 30))),
-                         "A PostNord parcel is expected around 6:30 PM.")
+        self.assertEqual(self.say(self.parcel(carrier="GLS", status="registered", start=local_time(10, 18, 30))),
+                         "A GLS parcel is expected around 6:30 PM.")
         d = delivery(source="postnord", kind="parcel", carrier="PostNord", stage="preparing")
         self.assertEqual(self.say(d), "A PostNord parcel is expected today.")
 
@@ -1123,13 +1123,13 @@ class ParcelSpokenTests(unittest.TestCase):
                          "A Bring parcel is expected around 6:30 PM.")
 
     def test_more_deliveries_are_counted_in_the_same_sentence_after_a_parcel(self):
-        first = self.parcel(start=local_time(10, 18, 30))
-        second = self.parcel(barcode="TESTPN0002", start=local_time(10, 19))
+        first = self.parcel(carrier="GLS", start=local_time(10, 18, 30))
+        second = self.parcel(carrier="GLS", barcode="TESTGL0002", start=local_time(10, 19))
         third = self.parcel(barcode="TESTPN0003", carrier="Airmee", start=local_time(10, 20))
-        self.assertEqual(self.say(first, second), "A PostNord parcel is out for delivery, expected around 6:30 PM, and 1 more.")
-        self.assertEqual(self.say(first, second, third), "A PostNord parcel is out for delivery, expected around 6:30 PM, and 2 more.")
+        self.assertEqual(self.say(first, second), "A GLS parcel is out for delivery, expected around 6:30 PM, and 1 more.")
+        self.assertEqual(self.say(first, second, third), "A GLS parcel is out for delivery, expected around 6:30 PM, and 2 more.")
         self.assertEqual(self.say(first, delivery(id="nemlig", source="nemlig", kind="groceries", title="Nemlig", eta=at(300))),
-                         "A PostNord parcel is out for delivery, expected around 6:30 PM, and 1 more.")
+                         "A GLS parcel is out for delivery, expected around 6:30 PM, and 1 more.")
 
     def test_a_parcel_after_another_source_keeps_the_existing_phrasing(self):
         wolt_order = delivery(eta=at(8))
@@ -1140,19 +1140,19 @@ class ParcelSpokenTests(unittest.TestCase):
         self.assertEqual(self.say(self.parcel(status="delivered", delivered_at=at(-2))), "There's no delivery on the way.")
 
     def test_food_is_answered_before_a_delivery_that_is_due_sooner(self):
-        out = self.parcel(start=at(10))
+        out = self.parcel(carrier="GLS", start=at(10))
         self.assertEqual(self.say(out, delivery(eta=at(30))),
                          "In about 30 minutes, around 6:18 PM. There's one more after that.")
         self.assertEqual(self.say(out, delivery(eta=at(30)), self.parcel(barcode="TESTPN0002", start=at(20))),
                          "In about 30 minutes, around 6:18 PM. There are 2 more after that.")
 
     def test_without_food_the_next_delivery_is_said_generically(self):
-        self.assertEqual(self.say(self.parcel(start=at(10))), "A PostNord parcel is out for delivery, expected around 5:58 PM.")
-        self.assertEqual(self.say(delivery(stage="delivered"), self.parcel(start=at(10))),
-                         "A PostNord parcel is out for delivery, expected around 5:58 PM.")
+        self.assertEqual(self.say(self.parcel(carrier="GLS", start=at(10))), "A GLS parcel is out for delivery, expected around 5:58 PM.")
+        self.assertEqual(self.say(delivery(stage="delivered"), self.parcel(carrier="GLS", start=at(10))),
+                         "A GLS parcel is out for delivery, expected around 5:58 PM.")
 
     def test_a_preparing_food_order_is_still_the_answer_to_where_is_the_food(self):
-        self.assertEqual(self.say(self.parcel(start=at(10)), delivery(stage="preparing", eta=at(40))),
+        self.assertEqual(self.say(self.parcel(carrier="GLS", start=at(10)), delivery(stage="preparing", eta=at(40))),
                          f"{KITCHEN} is still making it. Wolt expects it around 6:28 PM. There's one more after that.")
 
     def test_window_text_can_be_linked_with_and(self):
@@ -1750,10 +1750,8 @@ class ParcelAppTests(unittest.TestCase):
         self.assertEqual((state, attrs["next"]["stage"], attrs["courier_expected"]), ("1", "on_the_way", True))
         self.assertEqual(attrs["spoken"], "A PostNord parcel is out for delivery, expected between 7 and 9 PM.")
 
-        h.tick(26 * 60)
+        h.tick(90 * 60)
         self.assertEqual(h.last[1]["next"]["stage"], "on_the_way")
-        h.tick(2 * 60)
-        self.assertEqual(h.last[1]["next"]["stage"], "arriving")
 
         h.states[AGGREGATOR_INCOMING] = aggregator()
         h.states[AGGREGATOR_DELIVERED] = aggregator(parcel(status="delivered", delivered_at=h.now))
@@ -1767,7 +1765,7 @@ class ParcelAppTests(unittest.TestCase):
         self.assertEqual(h.last[1]["deliveries"], [])
         self.assertEqual([message for _, message in h.logs if message.startswith("postnord:")],
                          ["postnord:TESTPN0001: new -> preparing", "postnord:TESTPN0001: preparing -> on_the_way",
-                          "postnord:TESTPN0001: on_the_way -> arriving", "postnord:TESTPN0001: arriving -> delivered"])
+                          "postnord:TESTPN0001: on_the_way -> delivered"])
 
     def test_a_carrier_that_gives_no_delivery_time_is_dated_by_when_it_was_first_seen_delivered(self):
         h = Harness({AGGREGATOR_INCOMING: aggregator(parcel(carrier="Airmee", barcode="TESTAM0001"))})
@@ -2093,10 +2091,10 @@ class CourierPlausibleTests(unittest.TestCase):
         self.assertTrue(self.plausible(morning, evening, now=at(-250)))
         self.assertTrue(self.plausible(morning, evening, now=at(100)))
 
-    def test_an_eta_reaches_three_quarters_of_an_hour_to_either_side(self):
+    def test_an_eta_reaches_from_twenty_minutes_before_to_thirty_after(self):
         eta = carrier_parcel(start=at(60))
-        for moment, expected in ((at(15) - 1, False), (at(15), True), (at(60), True), (at(105), True),
-                                 (at(105) + 1, False)):
+        for moment, expected in ((at(40) - 1, False), (at(40), True), (at(60), True), (at(90), True),
+                                 (at(90) + 1, False)):
             with self.subTest(moment=moment - NOW):
                 self.assertEqual(self.plausible(eta, now=moment), expected)
 
@@ -2127,16 +2125,101 @@ class CourierPlausibleTests(unittest.TestCase):
         self.assertTrue(self.plausible(no_times, now=summer(17, 59)))
         self.assertFalse(self.plausible(no_times, now=summer(18, 0)))
 
-    def test_the_more_precise_time_decides_whatever_the_carriers_other_parcels_say(self):
+    def test_each_parcel_is_judged_by_its_own_times(self):
         over = carrier_parcel(barcode="TESTAM0001", start=at(-300), end=at(-240))
         eta_now = carrier_parcel(barcode="TESTAM0002", start=at(10))
         eta_far = carrier_parcel(barcode="TESTAM0003", start=at(300))
-        no_times = carrier_parcel(barcode="TESTAM0004")
-        self.assertTrue(self.plausible(no_times))
-        self.assertFalse(self.plausible(over, no_times))
-        self.assertFalse(self.plausible(over, eta_now))
-        self.assertFalse(self.plausible(eta_far, no_times))
-        self.assertTrue(self.plausible(eta_now, no_times))
+        self.assertFalse(self.plausible(over, eta_far))
+        self.assertTrue(self.plausible(over, eta_now))
+        self.assertTrue(self.plausible(eta_far, carrier_parcel(barcode="TESTAM0004")))
+
+    def test_an_eta_inside_a_window_decides_until_it_has_passed_then_the_window_does(self):
+        [d] = hd.parcel_deliveries([[parcel(carrier="Airmee", barcode="b", start=at(-48), end=at(252))]], NOW, {"b": at(60)})
+        for minutes, expected in ((-40, False), (39, False), (40, True), (91, True), (282, True), (283, False)):
+            with self.subTest(minutes=minutes):
+                self.assertEqual(self.plausible(d, now=at(minutes)), expected)
+
+
+class PlannedTimesTests(unittest.TestCase):
+    END_OF_DAY = datetime(2026, 11, 10, 23, 59, 59, tzinfo=hd.HOUSE_TZ).timestamp()
+
+    def test_postnords_one_time_is_the_latest_whether_or_not_the_day_end_is_filled_in(self):
+        for end in (None, self.END_OF_DAY):
+            with self.subTest(end=end):
+                self.assertEqual(hd.planned_times("postnord", local_time(10, 18), end),
+                                 (None, local_time(10, 8), local_time(10, 18)))
+        self.assertEqual(hd.planned_times("postnord", local_time(10, 7), None), (None, None, None))
+
+    def test_another_carriers_one_time_is_its_eta(self):
+        self.assertEqual(hd.planned_times("gls", local_time(10, 18), self.END_OF_DAY), (local_time(10, 18), None, None))
+
+    def test_a_bare_day_gives_no_time_but_is_still_expected_today(self):
+        self.assertEqual(hd.planned_times("amazon", local_time(10, 0), self.END_OF_DAY), (None, None, None))
+        d = hd.parcel_delivery(parcel(carrier="Amazon", status="in_transit", start=local_time(10, 0), end=self.END_OF_DAY), NOW)
+        self.assertEqual((d.stage, d.eta, d.window_start), ("preparing", None, None))
+
+    def test_a_real_window_is_kept(self):
+        self.assertEqual(hd.planned_times("postnord", local_time(10, 18), local_time(10, 20)),
+                         (None, local_time(10, 18), local_time(10, 20)))
+
+    def test_a_parcel_out_today_but_planned_for_another_day_has_no_times(self):
+        d = hd.parcel_delivery(parcel(start=local_time(12, 21)), NOW)
+        self.assertEqual((d.stage, d.eta, d.window_start, d.window_end), ("on_the_way", None, None, None))
+
+
+class PickupPointTests(unittest.TestCase):
+    def test_a_parcel_for_a_pickup_point_is_never_a_delivery(self):
+        for status in ("in_transit", "out_for_delivery", "delivered"):
+            with self.subTest(status=status):
+                self.assertIsNone(hd.parcel_delivery(parcel(status=status, start=at(60), pickup=True,
+                                                            delivered_at=at(-1)), NOW))
+
+    def test_it_is_upcoming_as_on_its_way_to_the_pickup_point(self):
+        for status, word in (("registered", "to_pickup_point"), ("out_for_delivery", "to_pickup_point"),
+                             ("at_pickup_point", "at_pickup_point"), ("returning", "returning")):
+            with self.subTest(status=status):
+                [found] = hd.upcoming_parcels([parcel(status=status, pickup=True)], set())
+                self.assertEqual(found["status"], word)
+
+
+class StillOutTests(unittest.TestCase):
+    def status(self, status, out_on, now=NOW):
+        return hd.still_out([[parcel(status=status)]], out_on, now)[0][0]["status"]
+
+    def test_a_parcel_set_back_to_in_transit_stays_out_for_the_day(self):
+        out_on = {}
+        self.assertEqual(self.status("in_transit", out_on), "in_transit")
+        self.assertEqual(self.status("out_for_delivery", out_on), "out_for_delivery")
+        self.assertEqual(self.status("in_transit", out_on), "out_for_delivery")
+        self.assertEqual(self.status("at_pickup_point", out_on), "at_pickup_point")
+        self.assertEqual(self.status("delivered", out_on), "delivered")
+        self.assertEqual(self.status("in_transit", out_on, at(24 * 60)), "in_transit")
+        self.assertEqual(out_on, {})
+
+    def test_a_postponed_parcel_does_not_stay_out_but_one_ahead_of_its_day_does(self):
+        def later(planned):
+            out_on = {}
+            hd.still_out([[parcel(start=planned[0])]], out_on, NOW)
+            return hd.still_out([[parcel(status="in_transit", start=planned[1])]], out_on, NOW)[0][0]["status"]
+        today, tomorrow = local_time(10, 18), local_time(11, 18)
+        self.assertEqual(later((today, tomorrow)), "in_transit")
+        self.assertEqual(later((tomorrow, tomorrow)), "out_for_delivery")
+        self.assertEqual(later((today, None)), "out_for_delivery")
+
+
+class DoorCourierTimingTests(unittest.TestCase):
+    def door(self, now, *deliveries):
+        return hd.snapshot(list(deliveries), now)["attributes"]["door_courier"]
+
+    def test_a_ring_long_before_the_eta_is_not_the_courier(self):
+        [d] = hd.parcel_deliveries([[parcel(carrier="Airmee", barcode="b", start=local_time(10, 17), end=local_time(10, 22))]],
+                                   local_time(10, 18), {"b": local_time(10, 21)})
+        self.assertIsNone(self.door(local_time(10, 19), d))
+        self.assertEqual(self.door(local_time(10, 20, 45), d)["id"], "airmee:b")
+
+    def test_a_parcel_near_its_eta_is_named_before_one_with_an_open_window(self):
+        near = hd.parcel_delivery(parcel(carrier="Airmee", barcode="b", start=at(5)), NOW)
+        self.assertEqual(self.door(NOW, hd.parcel_delivery(parcel(start=local_time(10, 18)), NOW), near)["id"], "airmee:b")
 
 
 class RefreshSourcesTests(unittest.TestCase):
@@ -2144,8 +2227,8 @@ class RefreshSourcesTests(unittest.TestCase):
         return hd.refresh_sources(list(deliveries), NOW, buttons)
 
     def test_every_carrier_with_a_parcel_out_for_delivery_is_named_in_the_order_of_the_parcels(self):
-        soon = carrier_parcel("PostNord", "TESTPN0001", start=at(5))
-        later = carrier_parcel("Airmee", "TESTAM0001", start=at(40))
+        soon = carrier_parcel("PostNord", "TESTPN0001", start=at(5), end=at(65))
+        later = carrier_parcel("Airmee", "TESTAM0001", start=at(15))
         for deliveries in ([later, soon], [soon, later]):
             with self.subTest(order=[d.source for d in deliveries]):
                 self.assertEqual(self.sources(*deliveries), ["postnord", "airmee"])
@@ -2169,7 +2252,7 @@ class RefreshSourcesTests(unittest.TestCase):
         self.assertEqual(self.sources(parcel_out, delivery(stage="preparing")), ["airmee"])
 
     def test_a_carrier_whose_courier_is_not_plausible_now_is_not_named(self):
-        later = carrier_parcel("PostNord", "TESTPN0001", start=at(120))
+        later = carrier_parcel("PostNord", "TESTPN0001", start=at(120), end=at(180))
         windowed = carrier_parcel("Airmee", "TESTAM0001", start=at(25), end=at(85))
         self.assertEqual(self.sources(later, windowed), ["airmee"])
         self.assertEqual(self.sources(later), [])
@@ -2347,8 +2430,8 @@ class LandingWatchAppTests(unittest.TestCase):
         "inside the window": airmee_out(start=at(-30), end=at(30)),
         "shortly before the window": airmee_out(start=at(25), end=at(85)),
         "shortly after the window": airmee_out(start=at(-80), end=at(-20)),
-        "near the ETA": airmee_out(start=at(40)),
-        "a little past the ETA": airmee_out(start=at(-30)),
+        "near the ETA": airmee_out(start=at(15)),
+        "a little past the ETA": airmee_out(start=at(-20)),
         "no times in the daytime": airmee_out(),
     }
 
@@ -2530,8 +2613,8 @@ class LandingWatchAppTests(unittest.TestCase):
 
     def test_the_carriers_are_named_in_the_order_of_their_parcels(self):
         h = self.make(states={AGGREGATOR_INCOMING: aggregator(
-            parcel(carrier="PostNord", barcode="TESTPN0001", start=at(5)),
-            parcel(carrier="Airmee", barcode="TESTAM0001", start=at(40)))})
+            parcel(carrier="PostNord", barcode="TESTPN0001", start=at(5), end=at(65)),
+            parcel(carrier="Airmee", barcode="TESTAM0001", start=at(15), end=at(75)))})
         self.assertEqual(h.last[1]["door_courier"]["source"], "postnord")
         self.visit(h)
         self.assertEqual([said["message"] for said in self.told(h)[0]],

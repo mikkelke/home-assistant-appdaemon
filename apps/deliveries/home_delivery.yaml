@@ -6,7 +6,9 @@
 # for the published contract.
 #
 # The doorbell and intercom wording follows door_courier_kind: food while its courier is expected,
-# Nemlig and parcels once one is out for delivery, whoever is home.
+# Nemlig once out for delivery, a parcel once out for delivery and near its ETA (inside its window when the
+# carrier gives no ETA, 08:00 to 18:00 when it gives neither), whoever is home. Parcels for a pickup point
+# never count.
 #
 # Nemlig's login lives in /data/appdaemon/secrets.yaml on the box (nemlig_user, nemlig_pass); drop
 # the two nemlig_* lines to track Wolt only. No `log:` key on purpose: a named log stream must be
