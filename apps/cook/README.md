@@ -23,7 +23,12 @@ respected) only while the owner's `person.*` is `home`. The owner is cleared whe
 
 ## Safe default
 
-A probe cook starts by itself when the probe reads, with no target. Nothing arms a pull alarm until
+A probe that merely reads is `probe_phase: reading`, not a cook: `sensor.cook_state` stays `off`, and
+nothing is pushed or logged. `probe_place` is `fridge` (core up to 10°) or `freezer` (up to -5°) after a
+steady minute. A cook starts when any needle or the handle has been at 45° for a minute, or at once when a preset,
+step or hold is set. A cook without a plan returns to a reading after ten minutes with everything below 45°.
+
+A cook started by heat has no target. Nothing arms a pull alarm until
 an agent sets one. Once the probe is in meat, the owner gets one push "Probe in the meat · no target
 set" and `sensor.cook_state` shows `next_kind: no_target`, `next_label: No target set`, and no
 `probe_target`, `probe_pull` or `probe_serve`.

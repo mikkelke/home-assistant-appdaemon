@@ -200,12 +200,21 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(again.app._tracker.bath["minutes"], 150)
 
     def test_unset_probe_pushes_no_target_to_mikkel_by_default(self):
-        self.fake.probe(30, 100)
-        self.fake.tick(30)
-        self.fake.probe(30, 100)
+        for _ in range(4):
+            self.fake.probe(30, 100)
+            self.fake.tick(30)
         self.assertEqual([(push["title"], push["target"]) for push in self.fake.pushes],
                          [("Probe in the meat · no target set", ["mikkel"])])
         self.assertEqual(self.fake.published["sensor.cook_state"]["attributes"]["next_label"], "No target set")
+
+    def test_fridge_reading_is_no_cook_and_leaves_no_ledger_or_curve(self):
+        self.fake.probe(7, 7)
+        self.fake.tick(60)
+        self.fake.probe(7.1, 7)
+        entity = self.fake.published["sensor.cook_state"]
+        self.assertEqual((entity["state"], entity["attributes"]["probe_phase"], entity["attributes"]["probe_place"],
+                          entity["attributes"]["next_kind"]), ("off", "reading", "fridge", ""))
+        self.assertEqual((self.fake.pushes, self.fake.app._records, self.fake.app._curves), ([], [], {}))
 
     def test_uncommanded_cook_goes_to_the_only_kitchen_occupant(self):
         start = datetime.fromtimestamp(self.fake.now - 600, timezone.utc).isoformat()
@@ -214,9 +223,9 @@ class AdapterTests(unittest.TestCase):
             [{"type": "cooking", "start": start, "end": None, "who": [],
               "facts": {"kitchen_occupants": ["Kristine"]}}]
             if entity == "sensor.house_scenarios" else (self.fake.states.get(entity) or {}).get("state"))
-        self.fake.probe(30, 100)
-        self.fake.tick(30)
-        self.fake.probe(30, 100)
+        for _ in range(4):
+            self.fake.probe(30, 100)
+            self.fake.tick(30)
         self.assertEqual(self.fake.pushes[-1]["target"], ["kristine"])
 
     def test_caller_becomes_owner_and_steps_announce_only_while_owner_home(self):
@@ -280,6 +289,7 @@ class AdapterTests(unittest.TestCase):
         self.assertTrue(any("Sous vide done" in push["title"] for push in again.pushes))
 
     def test_locked_needle_outage_survives_restart_even_when_min_sensor_is_numeric(self):
+        self.fake.command("probe_preset", {"key": "beef"})
         self.fake.probe(51, 100, [54, 51, 55, 56])
         self.fake.tick(30)
         self.fake.probe(51, 100, [54, 51, 55, 56])

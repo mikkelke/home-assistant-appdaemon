@@ -204,6 +204,7 @@ class ProbeTests(unittest.TestCase):
 
     def test_no_target_never_arms_a_pull_and_pushes_once_in_meat(self):
         tracker = Tracker()
+        probe(tracker, T - 60, 51, 100)
         effects = probe(tracker, T, 51, 100)
         self.assertEqual((tracker.probe["phase"], tracker.probe["preset"], tracker.probe["pull"]),
                          ("tracking", None, None))
@@ -361,7 +362,67 @@ class ProbeTests(unittest.TestCase):
         tracker.tick(T + 630)
         probe(tracker, T + 631)
         self.assertEqual((tracker.probe["phase"], tracker.probe["preset"], tracker.probe["steps"]),
-                         ("tracking", None, []))
+                         ("reading", None, []))
+
+    def test_fridge_probe_is_a_reading_without_pushes_or_record(self):
+        tracker = Tracker()
+        effects = []
+        for second in range(0, 1200, 10):
+            effects += probe(tracker, T + second, 38 if second < 90 else 20, 43 if second < 90 else 24)
+        self.assertEqual((tracker.probe["phase"], tracker.probe["place"]), ("reading", None))
+        for second in range(1200, 2400, 10):
+            effects += probe(tracker, T + second, 7, 7.3, [7, 7, 7, 7])
+        self.assertEqual((tracker.probe["phase"], tracker.probe["place"]), ("reading", "fridge"))
+        probe(tracker, T + 2400, 11, 11)
+        self.assertEqual(tracker.probe["place"], "fridge")
+        probe(tracker, T + 2410, 12.5, 12.5)
+        self.assertIsNone(tracker.probe["place"])
+        probe(tracker, T + 2420, -18, -18, [-18] * 4)
+        self.assertIsNone(tracker.probe["place"])
+        probe(tracker, T + 2480, -18, -18, [-18] * 4)
+        self.assertEqual(tracker.probe["place"], "freezer")
+        self.assertEqual(tracker.probe["shadow"], [])
+        effects += tracker.probe_reading(T + 2490, None, None, None)
+        effects += tracker.tick(T + 2660) + tracker.tick(T + 3100)
+        self.assertEqual((effects, tracker.probe["phase"]), ([], "off"))
+
+    def test_reading_becomes_a_cook_on_steady_heat(self):
+        tracker = Tracker()
+        probe(tracker, T, 7, 20)
+        first = tracker.probe["id"]
+        probe(tracker, T + 10, 7, 60)
+        probe(tracker, T + 40, 7, 40, [7, 7, 7, 7])
+        probe(tracker, T + 50, 7, 60)
+        probe(tracker, T + 109, 7, 60)
+        self.assertEqual(tracker.probe["phase"], "reading")
+        probe(tracker, T + 110, 7, 60)
+        self.assertEqual((tracker.probe["phase"], tracker.probe["start"], tracker.probe["place"]),
+                         ("tracking", T + 110, None))
+        self.assertNotEqual(tracker.probe["id"], first)
+
+    def test_target_turns_a_reading_into_a_cook_at_once(self):
+        for op, data in (("probe_preset", {"key": "beef"}), ("probe_hold", {"guest_push": "x"}),
+                         ("probe_steps", {"steps": [{"id": "a", "core": 30, "push": "x"}]})):
+            tracker = Tracker()
+            probe(tracker, T, 7, 7)
+            tracker.command("probe_steps", {"steps": []}, T + 1)
+            self.assertEqual(tracker.probe["phase"], "reading")
+            tracker.command(op, data, T + 2, owner="claudia")
+            self.assertEqual((tracker.probe["phase"], tracker.probe["owner"]), ("tracking", "claudia"))
+            for second in range(10, 1500, 10):
+                probe(tracker, T + second, 7, 7, [7] * 4)
+            self.assertEqual(tracker.probe["phase"], "tracking")
+
+    def test_untargeted_cook_that_cools_returns_to_a_reading(self):
+        tracker = Tracker()
+        for second in range(0, 70, 10):
+            probe(tracker, T + second, 50, 100)
+        self.assertEqual(tracker.probe["phase"], "tracking")
+        effects = []
+        for second in range(70, 740, 10):
+            effects += probe(tracker, T + second, 7, 7, [7] * 4)
+        self.assertEqual([effect["type"] for effect in effects if effect["type"] == "closed"], ["closed"])
+        self.assertEqual((tracker.probe["phase"], tracker.probe["place"]), ("reading", "fridge"))
 
     def test_plan_set_before_the_probe_goes_in_carries_into_the_cook(self):
         tracker = Tracker()

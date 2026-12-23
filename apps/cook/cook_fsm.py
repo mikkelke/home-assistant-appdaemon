@@ -15,11 +15,15 @@ PRESETS = [
     {"key": "custom", "serve": 54, "pull": 51, "rest": 15},
 ]
 BATH_PHASES = ("off", "heating", "too_hot", "ready", "cooking", "done", "chilling", "chilled", "interrupted")
-PROBE_PHASES = ("off", "tracking", "near", "pull", "resting", "carve")
+PROBE_PHASES = ("off", "reading", "tracking", "near", "pull", "resting", "carve")
 PLAN_KEYS = ("preset", "serve", "pull", "rest", "steps", "hold")
 STEP_ID = re.compile(r"^[a-z0-9_-]{1,32}$")
 MAX_STEPS = 10
 PLAN_KEEP_S = 6 * 3600
+COOK_HEAT_C = 45
+HEAT_ON_S = 60
+HEAT_OFF_S = 600
+PLACE_STEADY_S = 60
 BATH_OPS = ("bath_start", "bath_stop", "silence", "bag_in", "bath_extend", "chill", "bath_clear")
 
 
@@ -32,6 +36,14 @@ def _probe():
     return {"phase": "off", "preset": None, "serve": None, "pull": None, "rest": None,
             "in_meat": False, "lost": False, "steps": [], "hold": None, "fired": [], "_samples": [],
             "_rest_samples": [], "_pushed": [], "shadow": [], "_suppressed": False}
+
+
+def _place(core, previous):
+    if core <= -5:
+        return "freezer"
+    if core <= (12 if previous == "fridge" else 10):
+        return "fridge"
+    return None
 
 
 def _text(value, limit):
@@ -138,12 +150,45 @@ class Tracker:
         if armed is not None and now - armed <= PLAN_KEEP_S:
             for key in PLAN_KEYS + ("owner",):
                 self.probe[key] = copy.deepcopy(old.get(key))
-        self.probe.update(id=f"probe{int(now * 1000)}", start=now, phase="tracking")
+        self.probe.update(id=f"probe{int(now * 1000)}", start=now, phase="reading")
+        self._start_planned(now)
+
+    def _has_plan(self):
+        return self.probe["pull"] is not None or bool(self.probe["steps"]) or bool(self.probe["hold"])
+
+    def _start_planned(self, now):
+        if self.probe["phase"] == "reading" and self._has_plan():
+            self._start_cook(now)
+
+    def _start_cook(self, now):
+        self.probe.update(id=f"probe{int(now * 1000)}", start=now, phase="tracking", place=None, _heat_since=None)
+
+    def _heat(self, now, values):
+        """A powered probe is a cook once something is hot or a plan is set, and stops being one when both are gone."""
+        probe = self.probe
+        if probe["phase"] not in ("reading", "tracking") or self._has_plan():
+            probe["_heat_since"] = None
+            return []
+        hot = max(value for value in values if value is not None) >= COOK_HEAT_C
+        if hot == (probe["phase"] == "tracking"):
+            probe["_heat_since"] = None
+            return []
+        if probe.get("_heat_since") is None:
+            probe["_heat_since"] = now
+        if now - probe["_heat_since"] < (HEAT_ON_S if hot else HEAT_OFF_S):
+            return []
+        if hot:
+            self._start_cook(now)
+            return []
+        effects = self._close("probe", now)
+        self._new_probe(now)
+        return effects
 
     def _close(self, kind, now):
         lane = getattr(self, kind)
         if lane["phase"] == "off":
             return []
+        was_reading = lane["phase"] == "reading"
         record = {key: copy.deepcopy(value) for key, value in lane.items() if not key.startswith("_")}
         record.update(kind=kind, end=now, outcome=lane["phase"])
         if kind == "bath":
@@ -161,7 +206,7 @@ class Tracker:
             if "_missing_since" in lane:
                 self.probe["_missing_since"] = lane["_missing_since"]
             self.probe["_suppressed"] = True
-        return [{"type": "closed", "record": record}]
+        return [] if was_reading else [{"type": "closed", "record": record}]
 
     def bath_reading(self, now, climate_state, temp, target, low_water):
         bath = self.bath
@@ -245,12 +290,14 @@ class Tracker:
             if probe["phase"] != "off":
                 probe.setdefault("stale_since", now)
                 probe["_meat_since"] = None
+                probe["_heat_since"] = None
                 probe["_rest_samples"] = []
                 probe["eta"] = None
             return self.tick(now)
         previous_reading = probe.get("_reading_at")
         if previous_reading is not None and now - previous_reading > 90:
             probe["_meat_since"] = None
+            probe["_heat_since"] = None
             probe["_samples"] = []
             probe["_rest_samples"] = []
         missing_since = probe.pop("_missing_since", None)
@@ -270,7 +317,15 @@ class Tracker:
             probe["_meat_since"] = None
             probe["_samples"] = []
             probe["_rest_samples"] = []
+        effects += self._heat(now, [core, ambient, *needles])
+        probe = self.probe
         probe.update(core=core, ambient=ambient, needle=needles, _reading_at=now)
+        if probe["phase"] == "reading":
+            place = _place(core, probe.get("place"))
+            if place != probe.get("_place_seen"):
+                probe.update(_place_seen=place, _place_since=now)
+            if place is None or now - probe["_place_since"] >= PLACE_STEADY_S:
+                probe["place"] = place
         if probe["phase"] in ("tracking", "near", "pull"):
             valid = [(value, index) for index, value in enumerate(needles) if value is not None]
             probe["core_index"] = min(valid)[1] if valid else None
@@ -351,7 +406,8 @@ class Tracker:
         bath, probe = self.bath, self.probe
         if self.timer is not None and now >= self.timer["end_at"]:
             timer, self.timer = self.timer, None
-            core = probe.get("core") if probe["phase"] != "off" and probe.get("stale_since") is None else None
+            cooking = probe["phase"] not in ("off", "reading") and probe.get("stale_since") is None
+            core = probe.get("core") if cooking else None
             effect = {"type": "push", "kind": "timer", "id": timer["id"], "title": timer["push"],
                       "message": f"Core {core:.1f}°" if core is not None else "", "owner": timer.get("owner"),
                       "actions": [], "wake": True}
@@ -398,7 +454,7 @@ class Tracker:
                 if not probe.get("_reported"):
                     probe["_reported"] = True
                     effects.append({"type": "report", "text": f"Roast rested · peaked {probe['peak']:.1f}°"})
-        if probe["phase"] != "off" and now - probe.get("_shadow_at", now - 60) >= 60:
+        if probe["phase"] not in ("off", "reading") and now - probe.get("_shadow_at", now - 60) >= 60:
             probe["shadow"].append({"at": now, "core": probe.get("core"), "eta": probe.get("eta")})
             probe["_shadow_at"] = now
         return effects
@@ -459,7 +515,7 @@ class Tracker:
         if op == "bath_clear":
             return self._close("bath", now) if bath["phase"] != "off" else ignored
         if op == "probe_preset":
-            if probe["phase"] not in ("off", "tracking", "near"):
+            if probe["phase"] not in ("off", "reading", "tracking", "near"):
                 return ignored
             preset = next((preset for preset in PRESETS if preset["key"] == data.get("key")), None)
             if preset is None:
@@ -473,6 +529,7 @@ class Tracker:
             probe.update(preset=preset["key"], serve=preset["serve"], pull=preset["pull"], rest=preset["rest"])
             if probe["phase"] == "off":
                 probe["_armed"] = now
+            self._start_planned(now)
             return effects
         if op == "probe_steps":
             steps = parse_steps(data.get("steps"))
@@ -481,6 +538,7 @@ class Tracker:
             probe["steps"] = steps
             if probe["phase"] == "off":
                 probe["_armed"] = now
+            self._start_planned(now)
             return effects + self._plan(now)
         if op == "probe_hold":
             if data.get("cancel") is True:
@@ -492,6 +550,7 @@ class Tracker:
             probe["hold"] = hold
             if probe["phase"] == "off":
                 probe["_armed"] = now
+            self._start_planned(now)
             return effects + self._plan(now)
         if op == "timer_start":
             minutes, push, say = number(data.get("minutes")), data.get("push", "Kitchen timer done"), data.get("say")

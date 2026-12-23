@@ -365,7 +365,7 @@ class CookAssistant(hass.Hass):
         self._ensure_curves(now)
         for lane in (bath, probe):
             cook_id = lane.get("id")
-            if lane.get("phase") == "off" or not cook_id:
+            if lane.get("phase") in ("off", "reading") or not cook_id:
                 continue
             curve = self._curves[cook_id]
             rows = curve["samples"]
@@ -385,7 +385,7 @@ class CookAssistant(hass.Hass):
     def _ensure_curves(self, now):
         for lane in (self._tracker.bath, self._tracker.probe):
             cook_id = lane.get("id")
-            if lane.get("phase") == "off" or not cook_id or cook_id in self._curves:
+            if lane.get("phase") in ("off", "reading") or not cook_id or cook_id in self._curves:
                 continue
             curve = self._read(self.media_dir / f"{cook_id}.json", {})
             curve = curve if isinstance(curve, dict) else {}
@@ -406,7 +406,7 @@ class CookAssistant(hass.Hass):
 
     def _record_active(self):
         for kind, lane in (("bath", self._tracker.bath), ("probe", self._tracker.probe)):
-            if lane.get("id") and lane.get("phase") != "off":
+            if lane.get("id") and lane.get("phase") not in ("off", "reading"):
                 record = {key: value for key, value in lane.items() if not key.startswith("_")}
                 record.update(kind=kind)
                 self._upsert(record)

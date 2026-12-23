@@ -139,7 +139,7 @@ def _moment(bath, probe, now, timer=None):
 def state_entity(bath, probe, now, timer=None):
     bath, probe = bath or {}, probe or {}
     bath_active = bath.get("phase", "off") != "off" or bool(bath.get("low_water"))
-    probe_active = probe.get("phase", "off") != "off"
+    probe_active = probe.get("phase", "off") not in ("off", "reading")
     state = "both" if bath_active and probe_active else "bath" if bath_active else "probe" if probe_active else "off"
     kind, at, label = _moment(bath, probe, now, timer)
     attrs = {"bath_phase": bath.get("phase", "off"), "probe_phase": probe.get("phase", "off"),
@@ -158,6 +158,7 @@ def state_entity(bath, probe, now, timer=None):
             digits = 3 if key in ("rate", "slope") else 0 if key == "core_index" else 1
             attrs[f"{lane_name}_{key}"] = num(lane.get(key), digits)
     attrs["bath_low_water"] = "1" if bath.get("low_water") else None
+    attrs["probe_place"] = probe.get("place") if probe.get("stale_since") is None else None
     attrs["probe_in_meat"] = "1" if probe.get("in_meat") else None
     attrs["probe_preset"] = probe.get("preset")
     attrs["probe_target"] = "1" if probe.get("pull") is not None else None
