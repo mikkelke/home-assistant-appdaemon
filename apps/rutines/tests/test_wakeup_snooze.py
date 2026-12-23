@@ -38,7 +38,6 @@ class WakeSession(unittest.TestCase):
         app.turn_off = MagicMock()
         app.master_player = "media_player.bedroom"
         app.join_players = ["media_player.bathroom"]
-        app.watchdog_players = ["media_player.bedroom_2", "media_player.bathroom_2"]
         app.bedroom_cover = "cover.bedroom_blind"
         app.bathroom_cover = "cover.bathroom_blind"
         app.closed_is_100 = True
@@ -78,8 +77,7 @@ class WakeSession(unittest.TestCase):
             app._session_status = "ringing"
         app._radio_playing = True
         app.notifier = types.SimpleNamespace(notify=AsyncMock(), clear_notification=AsyncMock())
-        app.watchdog = types.SimpleNamespace(suppress_restart=MagicMock())
-        app.get_app = lambda name: app.notifier if name == "MobileNotifier" else app.watchdog if name == "RadioWatchdog" else None
+        app.get_app = lambda name: app.notifier if name == "MobileNotifier" else None
         app.tasks = []
         app.create_task = lambda task: app.tasks.append(task)
         self.addCleanup(lambda: [task.close() for task in app.tasks if hasattr(task, "close")])
@@ -133,7 +131,6 @@ class WakeSession(unittest.TestCase):
             "manual_control": False,
         })
         self.assertFalse(app.volume_active)
-        app.watchdog.suppress_restart.assert_called_once_with(app.watchdog_players)
         self.drain_notifications(app)
         app.notifier.clear_notification.assert_awaited_once_with(tag="wake_alarm", target=["mikkel"])
 
@@ -176,7 +173,6 @@ class WakeSession(unittest.TestCase):
         self.assertEqual([service for service, kw in app.services], ["adaptive_lighting/set_manual_control"])
         app.services.clear()
         self.assertTrue(app.volume_active)
-        app.watchdog.suppress_restart.assert_not_called()
         app._volume_tick(current)
         self.assertEqual(app.services, [("volume", {"entity_id": app.master_player, "level": 0.25})])
         self.drain_notifications(app)

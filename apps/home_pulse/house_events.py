@@ -62,8 +62,7 @@ EMITTER CONTRACT (user feedback 2026-07-16, after phantom lift entries): a repor
 ride an ACTION ACTUALLY TAKEN on a GENUINE transition - never an init/startup/heal/
 periodic-verify path re-asserting a state that already holds (track your state and skip;
 see bedroom_tv_control's initial_state_check). Health/self-maintenance chatter does not
-belong in this feed unless something user-visible actually happened (radio_watchdog's
-restart qualifies; its silent checks do not). When the acting HUMAN is knowable, name
+belong in this feed unless something user-visible actually happened. When the acting HUMAN is knowable, name
 them: watch the raw ``state_changed`` event (listen_state drops HA's context), resolve
 ``context.user_id`` through person entities, and fall back to neutral wording rather
 than guessing (see manual_override_timeout).

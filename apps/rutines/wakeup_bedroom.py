@@ -81,7 +81,6 @@ class WakeupRoutine(hass.Hass):
 
         self.master_player = A["media_master"]
         self.join_players = list(A["media_join"])
-        self.watchdog_players = list(A.get("watchdog_players", [self.master_player] + self.join_players))
         self.stream_id = A["media_content_id"]
         self.stream_type = A["media_content_type"]
         # Optional fallback URL for failover
@@ -1250,8 +1249,7 @@ class WakeupRoutine(hass.Hass):
             )
             if not self._media_fallback_reported:
                 self._media_fallback_reported = True
-                # Waking to a different stream than configured is house behavior worth
-                # explaining (same reasoning as radio_watchdog's restart entry).
+                # Waking to a different stream than configured is house behavior worth explaining.
                 try:
                     self.fire_event(
                         "house_events_report",
@@ -2050,14 +2048,6 @@ class WakeupRoutine(hass.Hass):
             except Exception:
                 pass
         self.volume_timer = None
-        try:
-            watchdog = self.get_app("RadioWatchdog")
-            if watchdog is not None:
-                watchdog.suppress_restart(getattr(self, "watchdog_players", [self.master_player] + self.join_players))
-        except Exception as e:
-            if not getattr(self, "_watchdog_suppress_failed", False):
-                self._watchdog_suppress_failed = True
-                self.log(f"[wake] Radio watchdog suppression unavailable: {e}", level="WARNING", log=self.user_log)
         for e in set([self.master_player] + self.join_players):
             try:
                 self.call_service("media_player/media_stop", entity_id=e)
