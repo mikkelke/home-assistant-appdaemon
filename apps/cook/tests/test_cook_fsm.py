@@ -424,6 +424,20 @@ class ProbeTests(unittest.TestCase):
         self.assertEqual([effect["type"] for effect in effects if effect["type"] == "closed"], ["closed"])
         self.assertEqual((tracker.probe["phase"], tracker.probe["place"]), ("reading", "fridge"))
 
+    def test_unchanged_values_are_judged_on_ticks(self):
+        tracker = Tracker()
+        probe(tracker, T, 7, 7, [7] * 4)
+        tracker.tick(T + 60)
+        self.assertEqual(tracker.probe["place"], "fridge")
+        probe(tracker, T + 70, 50, 100)
+        tracker.tick(T + 130)
+        self.assertEqual(tracker.probe["phase"], "tracking")
+        for second in range(140, 740, 100):
+            probe(tracker, T + second, 7 + second / 1000, 7, [7] * 4)
+        tracker.tick(T + 740)
+        tracker.tick(T + 800)
+        self.assertEqual((tracker.probe["phase"], tracker.probe["place"]), ("reading", "fridge"))
+
     def test_plan_set_before_the_probe_goes_in_carries_into_the_cook(self):
         tracker = Tracker()
         tracker.command("probe_preset", {"key": "chicken_thigh"}, T - 5, owner="claudia")

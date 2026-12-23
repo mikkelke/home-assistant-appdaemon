@@ -163,12 +163,14 @@ class Tracker:
     def _start_cook(self, now):
         self.probe.update(id=f"probe{int(now * 1000)}", start=now, phase="tracking", place=None, _heat_since=None)
 
-    def _heat(self, now, values):
+    def _heat(self, now):
         """A powered probe is a cook once something is hot or a plan is set, and stops being one when both are gone."""
         probe = self.probe
         if probe["phase"] not in ("reading", "tracking") or self._has_plan():
             probe["_heat_since"] = None
             return []
+        latest = {key: probe.get(key) for key in ("core", "ambient", "needle")}
+        values = [latest["core"], latest["ambient"], *(latest["needle"] or [])]
         hot = max(value for value in values if value is not None) >= COOK_HEAT_C
         if hot == (probe["phase"] == "tracking"):
             probe["_heat_since"] = None
@@ -182,7 +184,16 @@ class Tracker:
             return []
         effects = self._close("probe", now)
         self._new_probe(now)
+        self.probe.update(latest)
         return effects
+
+    def _settle_place(self, now):
+        probe = self.probe
+        place = _place(probe["core"], probe.get("place"))
+        if place != probe.get("_place_seen"):
+            probe.update(_place_seen=place, _place_since=now)
+        if place is None or now - probe["_place_since"] >= PLACE_STEADY_S:
+            probe["place"] = place
 
     def _close(self, kind, now):
         lane = getattr(self, kind)
@@ -297,7 +308,6 @@ class Tracker:
         previous_reading = probe.get("_reading_at")
         if previous_reading is not None and now - previous_reading > 90:
             probe["_meat_since"] = None
-            probe["_heat_since"] = None
             probe["_samples"] = []
             probe["_rest_samples"] = []
         missing_since = probe.pop("_missing_since", None)
@@ -317,15 +327,7 @@ class Tracker:
             probe["_meat_since"] = None
             probe["_samples"] = []
             probe["_rest_samples"] = []
-        effects += self._heat(now, [core, ambient, *needles])
-        probe = self.probe
         probe.update(core=core, ambient=ambient, needle=needles, _reading_at=now)
-        if probe["phase"] == "reading":
-            place = _place(core, probe.get("place"))
-            if place != probe.get("_place_seen"):
-                probe.update(_place_seen=place, _place_since=now)
-            if place is None or now - probe["_place_since"] >= PLACE_STEADY_S:
-                probe["place"] = place
         if probe["phase"] in ("tracking", "near", "pull"):
             valid = [(value, index) for index, value in enumerate(needles) if value is not None]
             probe["core_index"] = min(valid)[1] if valid else None
@@ -433,6 +435,11 @@ class Tracker:
         elif bath["phase"] == "heating" and bath.get("_missing_since") is None:
             effects += self._bath_temperature(now)
         missing = probe.get("_missing_since")
+        if missing is None and probe.get("core") is not None:
+            effects += self._heat(now)
+            probe = self.probe
+            if probe["phase"] == "reading":
+                self._settle_place(now)
         if missing is not None and now - missing >= 600:
             effects += self._close("probe", missing + 600)
             self.probe["_suppressed"] = False

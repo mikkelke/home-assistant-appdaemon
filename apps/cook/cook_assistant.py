@@ -378,7 +378,7 @@ class CookAssistant(hass.Hass):
 
     def _sample_row(self, at):
         bath, probe = self._tracker.bath, self._tracker.probe
-        fresh = probe.get("phase") != "off" and probe.get("stale_since") is None
+        fresh = probe.get("phase") not in ("off", "reading") and probe.get("stale_since") is None
         return {"at": at, "bath": bath.get("temp") if self._state(self.climate_entity) == "heat" else None,
                 "core": probe.get("core") if fresh else None, "ambient": probe.get("ambient") if fresh else None}
 
