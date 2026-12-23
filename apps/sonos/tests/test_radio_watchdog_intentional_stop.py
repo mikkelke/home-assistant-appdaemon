@@ -3,7 +3,7 @@ import unittest
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 
-from test_radio_watchdog_seeding import make_app
+from test_radio_watchdog_seeding import make_app, rw
 
 
 BEDROOM = "media_player.bedroom_2"
@@ -87,3 +87,9 @@ class IntentionalStop(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_music_assistant_stream_is_not_radio():
+    assert not rw.looks_like_radio(
+        "x-rincon-mp3radio://http://10.21.0.5:8097/single/a/RINCON_1/b/RINCON_1.mp3")
+    assert rw.looks_like_radio("x-rincon-mp3radio://http://live-icy.dr.dk/A/A05H.mp3")

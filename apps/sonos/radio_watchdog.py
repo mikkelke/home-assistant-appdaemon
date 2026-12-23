@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 
 import appdaemon.plugins.hass.hassapi as hass
 
-RADIO_MARKERS = ("x-sonosapi-hls", "x-sonosapi-stream", "x-rincon-mp3radio",
+RADIO_MARKERS = ("x-sonosapi-hls", "x-sonosapi-stream",
                  "dr.dk", "akamaized")
 
 
