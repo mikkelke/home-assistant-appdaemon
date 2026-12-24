@@ -879,6 +879,26 @@ class AmazonCopiesTests(unittest.TestCase):
                       start=at(-17 * 60), end=at(7 * 60 - 1))
         self.assertEqual(self.barcodes([[mine, airmee], []]), [["86f26ce6"], []])
 
+    @staticmethod
+    def attempted():
+        return parcel(carrier="Airmee", barcode="AM031200165", sender=None,
+                      raw_status="Delivery attempted - Front door / Driveway was not accessible",
+                      url="https://www.amazon.de/-/en/progress-tracker/package?orderId=028-0000001-0000001")
+
+    def test_a_failed_delivery_hides_behind_the_carriers_postponed_parcel(self):
+        airmee = parcel(carrier="Airmee", barcode="3946320c", sender="Amazon", status="unknown", raw_status="Postponed",
+                        start=at(60 * 80), end=at(60 * 85))
+        self.assertEqual(self.barcodes([[airmee, self.attempted()], []]), [["3946320c"], []])
+        self.assertEqual(self.barcodes([[{**airmee, "carrier": "Bring"}, self.attempted()]]), [["3946320c", "AM031200165"]])
+
+        done = {**airmee, "status": "delivered"}
+        self.assertEqual(self.barcodes([[self.attempted()], [done]]), [["AM031200165"], ["3946320c"]])
+
+    def test_a_failed_delivery_no_carrier_tracks_is_not_out_today(self):
+        lists = hd.without_amazon_copies([[self.attempted()]])
+        self.assertEqual(lists[0][0]["status"], "unknown")
+        self.assertEqual(hd.parcel_deliveries(lists, NOW), [])
+
     def test_a_handed_off_copy_stays_when_the_carrier_does_not_track_it(self):
         url = "https://www.amazon.com/gp/your-account/ship-track?itemId=x"
         mine = parcel(carrier="GLS", barcode="021636668242", sender=None, url=url, start=at(60))

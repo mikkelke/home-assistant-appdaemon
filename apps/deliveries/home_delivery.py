@@ -94,6 +94,7 @@ DEADLINE_SOURCES = ("postnord",)
 DEADLINE_FROM_HOUR = 8
 CARRIER_BRANDS = {"posten_bring": "Bring"}
 AMAZON = "amazon"
+ATTEMPTED = "delivery attempted"
 AMAZON_ORDER = re.compile(r"\d{3}-\d{7}-\d{7}")
 DANISH_LETTERS = str.maketrans({"æ": "ae", "ø": "oe", "å": "aa"})
 
@@ -417,13 +418,20 @@ def amazon_copy(parcel, identity):
     return identity[1] == AMAZON or AMAZON in host.split(".")
 
 
+def attempt_failed(parcel):
+    """Whether Amazon's parcel had a failed delivery: Amazon Orders keeps it out for delivery until the next try, days
+    later."""
+    return parcel.get("status") == "out_for_delivery" and tidy(parcel.get("raw_status")).lower().startswith(ATTEMPTED)
+
+
 def without_amazon_copies(lists):
     """The aggregator's lists with Amazon's own parcels cut to one per order and day (an order sent on several days
     stays several parcels), and dropped where a carrier already tracks the package: a carrier parcel with Amazon's
-    barcode (its tracking id, when Amazon has one), or one from an Amazon sender on the same day. Amazon lists every
-    item of an order as a parcel (barcode order id plus item) and hands most to carriers whose own parcels carry the
-    courier, window and ETA, so the carrier's is kept."""
-    carried, days = set(), set()
+    barcode (its tracking id, when Amazon has one), one from an Amazon sender on the same day, or, after a failed
+    delivery, one from an Amazon sender still under way at the same carrier. Amazon lists every item of an order as a
+    parcel (barcode order id plus item) and hands most to carriers whose own parcels carry the courier, window and
+    ETA, so the carrier's is kept."""
+    carried, days, carriers = set(), set(), set()
     for parcels in lists:
         for parcel in parcels:
             identity = parcel_identity(parcel)
@@ -432,6 +440,8 @@ def without_amazon_copies(lists):
             carried.add(identity[2])
             if AMAZON in tidy(parcel.get("sender")).lower():
                 days.add(parcel_day(parcel))
+                if parcel.get("status") != "delivered":
+                    carriers.add(identity[1])
     days.discard(None)
     result = []
     for parcels in lists:
@@ -441,6 +451,10 @@ def without_amazon_copies(lists):
             if identity is None or not amazon_copy(parcel, identity):
                 kept.append(parcel)
             elif identity[2] not in carried:
+                if attempt_failed(parcel):
+                    if identity[1] in carriers:
+                        continue
+                    parcel = {**parcel, "status": "unknown"}
                 order = AMAZON_ORDER.match(identity[2])
                 key = (order.group(0), parcel_day(parcel)) if order else (identity[2], None)
                 orders.setdefault(key, []).append(parcel)
