@@ -264,6 +264,22 @@ class AntiOscillation(unittest.TestCase):
         self.assertEqual(second, START_TIME)
 
 
+class LoadedLongBeforeTheStart(unittest.TestCase):
+    """A machine loaded in the evening and started by its own delay timer in the morning."""
+
+    def test_the_tick_keeps_the_observed_start(self):
+        app = make_app(
+            start_time=START_TIME,
+            start_time_source="live",
+            entity_recreated_at=None,
+            entity_last_changed=START_TIME,
+        )
+        app.last_door_closed_at = START_TIME - timedelta(hours=10)
+        app.last_door_closed_trusted = True
+        app._check_energy_finish({})
+        self.assertEqual(app.start_time, START_TIME)
+
+
 def make_reset_app(start_time_source):
     """Minimal WasherMonitor for exercising _reset_cycle_tracking() directly. Only the
     attributes it (and the _reset_input_selectors / _set_programme_helpers_default it calls

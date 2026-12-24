@@ -154,6 +154,18 @@ class WipeAnchorWithinGraceKeepsRealStart(unittest.TestCase):
         self.assertTrue(logged(app, "cycle 2"))
 
 
+class LoadedLongBeforeTheStart(unittest.TestCase):
+    def test_restore_keeps_the_start_when_the_door_closed_hours_earlier(self):
+        app = make_restore_app()
+        app.entity_attrs.update(
+            last_door_closed_at="2026-08-12T01:00:00Z", last_door_closed_trusted=True
+        )
+        app._restore_running_state()
+        self.assertTrue(app.last_door_closed_trusted)
+        self.assertEqual(app.start_time, CYCLE_START_DT)
+        self.assertEqual(app.push_calls, [])
+
+
 class GenuineOldAnchorStillCorrects(unittest.TestCase):
     def test_cycle_2_correction_still_works(self):
         """The correction's legitimate case: the entity went Running hours before init (a

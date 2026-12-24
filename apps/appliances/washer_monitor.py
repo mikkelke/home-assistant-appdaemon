@@ -103,7 +103,6 @@ OWNER_EDITABLE_STATES = ("Running", "Paused", "Unemptied")
 # Ranking lets that heuristic defer to anything a stronger source already claimed instead of
 # overwriting it every few minutes. See _start_time_rank().
 _START_TIME_SOURCE_RANK = {
-    "door_close_trusted": 1,
     "live": 2,
     "durable_store": 3,  # restored from cycle_store.py - see initialize()'s boot resolution
     "state_history": 4,
@@ -1717,27 +1716,11 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
         except (TypeError, ValueError, AttributeError):
             pass
 
-        # Restore delayed-start-trimmed flag before the door-close clamp below (and the live one
-        # in _check_energy_finish) so a start_time we already slid past door-close is not dragged
-        # back to it.
         try:
             trimmed_attr = attrs.get("delayed_start_trimmed")
             self._delayed_start_trimmed = self._attr_bool_true(trimmed_attr)
         except (TypeError, ValueError, AttributeError):
             pass
-
-        # Correct start_time if it's after last_door_closed_at (e.g. wrong from bad recovery).
-        if (self.start_time and self.last_door_closed_trusted and self.last_door_closed_at and
-                self.start_time > self.last_door_closed_at and not self._delayed_start_trimmed):
-            gap = (self.start_time - self.last_door_closed_at).total_seconds()
-            if gap >= 60:
-                self.log(
-                    f"Restore: correcting start_time (was after door close) "
-                    f"{self._strftime_local(self.start_time)} -> {self._strftime_local(self.last_door_closed_at)}",
-                    level="INFO",
-                )
-                self.start_time = self.last_door_closed_at
-                self._push_corrected_start_time_to_entity()
 
         if self.confirm_entity:
             try:
@@ -6058,8 +6041,6 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
                     level="INFO",
                 )
                 self.start_time = self.last_door_closed_at
-        # Start time cannot be after the last trusted door close (cycle starts when door closes).
-        # Fixes wrong start_time from false-finish recovery (e.g. 12:09 when real start was 10:00).
         last_door = self.last_door_closed_at if self.last_door_closed_trusted else None
         if not last_door:
             try:
@@ -6074,21 +6055,9 @@ class WasherMonitor(ActorFollowupMixin, CyclePersistenceMixin, hass.Hass):
                             self.last_door_closed_trusted = True
             except (TypeError, ValueError, AttributeError):
                 pass
-        if (self.start_time and last_door and
-                self.start_time > last_door and not self._delayed_start_trimmed):
-            gap_seconds = (self.start_time - last_door).total_seconds()
-            if gap_seconds >= 60:
-                self.log(
-                    f"Correcting start_time: was {self._strftime_local(self.start_time)} (after door close) "
-                    f"-> {self._strftime_local(last_door)}",
-                    level="INFO",
-                )
-                self.start_time = last_door
-                self._start_time_source = "door_close_trusted"
-                self._push_corrected_start_time_to_entity()
         # Fallback when last_door_closed_at is missing (e.g. lost during bad recovery): infer from
         # state entity history - when did we first go to Running? That's the cycle start.
-        elif self.start_time and not last_door:
+        if self.start_time and not last_door:
             now_utc = self._now_utc()
             if self._last_infer_start_attempt is None or (now_utc - self._last_infer_start_attempt).total_seconds() >= 300:
                 self._last_infer_start_attempt = now_utc
