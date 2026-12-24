@@ -1,29 +1,9 @@
 """RainNow: binary_sensor.raining, the one "is it raining now" of the house.
 
-WHY THIS MATTERS: ``binary_sensor.gw2000a_rain_state_piezo`` is not a rain sensor. The WS90's
-piezo plate reports an impact - a fly, a leaf, a bird, the mount shaking - and Home Assistant
-publishes that as a rain binary. Measured against the recorder over the 60 days to 2026-08-12:
-the contact went ON 375 times for 142.1 h total, and in 298 of those episodes the rain RATE
-never left 0.0 mm/h and the rain accumulator never moved a single 0.1 mm tick. Zero water. 60 of
-those 298 onsets happened under more than 200 W/m2 of sunshine, and their median relative
-humidity was 77% with a 4.1 K dew-point spread, so they were not dew or fog either.
-
-Everything that reacts to rain (the lights' gloomy sky, the terrace-door alert that announces
-over Sonos and pushes every phone, the room displays, the dashboard sky) used to decide for
-itself, so they could disagree. They now read this one entity.
-
-The rate sensor is the instrument that measures water: it quantises in 0.6 mm/h steps and every
-non-zero reading in those 60 days was corroborated by the accumulator. It also catches rain the
-contact misses - 12.6% of measurable-rate samples arrived while the contact read "off", including
-22.2 mm/h on 2026-06-27 23:33.
-
-So the rule these tests pin is: measured rate wins outright; the contact may only EXTEND an
-episode the rate has already confirmed (real showers dip to 0.0 mm/h mid-episode, and the sky
-stays wet after the last tick - median 2 min, p90 60 min); an unconfirmed contact is ignored.
-
-Replaying the rule over those 60 days of recorded piezo history turns 142.1 h of contact-on into
-44.4 h of rain: all 77 real episodes survive, 99.6 h of phantom is dropped, and four short
-stretches of rate-only rain the contact never reported are gained.
+The station counts water in 0.1 mm steps and reports ~10 minutes of it as mm/h: 0.6 is one step,
+1.2 is two. These tests pin that a lone step is not rain (2026-12-24 21:49 set off the terrace-door
+alert on a dry evening), that a shower survives its lulls, and that rain ends 10 min after the
+rate does. The station's rain contact plays no part: it fires on any impact and stays on an hour.
 """
 
 from __future__ import annotations
@@ -32,6 +12,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -55,89 +36,32 @@ import rain_now as rn  # noqa: E402
 
 CONFIG = yaml.safe_load((_WEATHER_DIR / "rain_now.yaml").read_text())["RainNow"]
 ENTITY = CONFIG["entity"]
-CONTACT = CONFIG["contact_entity"]
+CONTACT = "binary_sensor.gw2000a_rain_state_piezo"
 RATE = CONFIG["rate_entity"]
 
 
-def judge(contact_on, rate, confirmed=False):
-    return rn.apply_rain(contact_on, rate, confirmed)
+class Rule(unittest.TestCase):
+    def test_a_lone_step_is_not_rain(self):
+        self.assertEqual(rn.apply_rain(0.6, False, 0), (False, "a single 0.1 mm, ignored"))
 
+    def test_two_steps_are_rain(self):
+        self.assertEqual(rn.apply_rain(1.2, False, 0), (True, "measured 1.2 mm/h"))
 
-class PhantomContactIsNotRain(unittest.TestCase):
-    """The 298 zero-millimetre episodes must not read as rain."""
+    def test_a_lone_step_keeps_rain_going(self):
+        self.assertEqual(rn.apply_rain(0.6, True, 0), (True, "measured 0.6 mm/h"))
 
-    def test_contact_on_with_zero_rate_is_not_raining(self):
-        """2026-07-05 21:31Z: the contact stayed on for 440 minutes with the rate flat at 0.0
-        mm/h and not one accumulator tick. Eight hours of "rain" that never fell."""
-        raining, confirmed, reason = judge(True, 0.0)
-        self.assertFalse(raining)
-        self.assertFalse(confirmed)
-        self.assertEqual(reason, "piezo tap without measured rain, ignored")
+    def test_rain_bridges_a_lull_and_then_ends(self):
+        self.assertEqual(rn.apply_rain(0.0, True, 599), (True, "rain measured within the last 10 min"))
+        self.assertEqual(rn.apply_rain(0.0, True, 600), (False, "dry"))
 
-    def test_a_phantom_stays_a_phantom_however_long_it_lasts(self):
-        confirmed = False
-        for _ in range(440):
-            raining, confirmed, _ = judge(True, 0.0, confirmed)
-            self.assertFalse(raining)
+    def test_an_unreadable_rate_never_starts_rain_and_ends_it_after_the_hold(self):
+        self.assertEqual(rn.apply_rain(None, False, 0), (False, "rain rate unreadable"))
+        self.assertTrue(rn.apply_rain(None, True, 599)[0])
+        self.assertEqual(rn.apply_rain(None, True, 600), (False, "rain rate unreadable"))
 
-    def test_dry_is_dry(self):
-        self.assertEqual(judge(False, 0.0), (False, False, "dry"))
-
-
-class RateWinsOutright(unittest.TestCase):
-    """The rate sensor is the instrument that measures water - trust it in both directions."""
-
-    def test_measurable_rate_is_rain_even_with_the_contact_off(self):
-        """12.6% of measurable-rate samples arrived while the contact read 'off' - the worst
-        being 22.2 mm/h on 2026-06-27 23:33. Torrential rain the contact never noticed."""
-        self.assertEqual(judge(False, 22.2), (True, True, "measured 22.2 mm/h"))
-
-    def test_smallest_reportable_rate_counts(self):
-        """The piezo quantises in 0.6 mm/h steps, so 0.6 is the smallest non-zero reading that
-        exists. The 0.5 bar must therefore mean 'any measurable rain', not 'moderate'."""
-        self.assertTrue(judge(True, 0.6)[0])
-        self.assertTrue(judge(False, 0.6)[0])
-        self.assertLessEqual(CONFIG["rate_min_mmh"], 0.6)
-
-    def test_the_bar_is_inclusive_and_below_it_is_not_rain(self):
-        self.assertTrue(judge(False, 0.5)[0])
-        self.assertFalse(judge(False, 0.4)[0])
-
-    def test_unreadable_rate_cannot_confirm(self):
-        """Station offline: the contact can stick 'on' stale through the outage (seen
-        2026-07-08). With no rate to corroborate it, that is not rain."""
-        self.assertEqual(judge(True, None), (False, False, "rain rate unreadable"))
-        self.assertEqual(judge(False, None), (False, False, "rain rate unreadable"))
-
-    def test_the_bar_comes_from_the_caller(self):
-        self.assertTrue(rn.apply_rain(False, 0.3, False, rate_min=0.3)[0])
-        self.assertFalse(rn.apply_rain(False, 0.3, False, rate_min=0.4)[0])
-
-
-class ConfirmedEpisodesSurviveTheirGaps(unittest.TestCase):
-    """A real shower's rate dips to 0.0 mid-episode; the sky stays wet and grey."""
-
-    def test_contact_holds_a_confirmed_episode_through_a_zero_rate_dip(self):
-        """2026-08-05 03:33Z: 225 min of continuous contact, of which 92 min read below the bar
-        between bursts that peaked at 32.4 mm/h. One episode, not several."""
-        _, confirmed, _ = judge(True, 3.6)                       # burst
-        raining, confirmed, reason = judge(True, 0.0, confirmed)  # lull, contact still closed
-        self.assertTrue(raining, "a confirmed episode ended at the first dry minute")
-        self.assertEqual(reason, "piezo still wet after measured rain")
-
-    def test_the_episode_ends_when_the_contact_opens(self):
-        """After the last measurable tick the contact stays closed a median 2 min (p90 60 min)
-        - that tail is the wet sky. Once it opens, the episode is over."""
-        _, confirmed, _ = judge(True, 3.6)
-        self.assertEqual(judge(False, 0.0, confirmed), (False, False, "dry"))
-
-    def test_a_new_contact_episode_needs_its_own_confirmation(self):
-        """Confirmation must not leak across episodes: yesterday's shower cannot license
-        today's fly. This is what makes the 298 phantoms stay phantoms."""
-        _, confirmed, _ = judge(True, 3.6)
-        _, confirmed, _ = judge(False, 0.0, confirmed)   # episode over, confirmation cleared
-        raining, _, _ = judge(True, 0.0, confirmed)      # new contact episode, no water
-        self.assertFalse(raining)
+    def test_the_yaml_sits_between_the_sensor_steps(self):
+        self.assertTrue(0.6 < CONFIG["rate_start_mmh"] <= 1.2)
+        self.assertTrue(0 < CONFIG["rate_min_mmh"] <= 0.6)
 
 
 def make_app(states=None, **overrides):
@@ -169,22 +93,28 @@ def make_app(states=None, **overrides):
     app.set_state = set_state
     app.logged = []
     app.log = lambda msg, *a, **kw: app.logged.append((msg, kw.get("level")))
+    app.clock = 1_000_000.0
+    patcher = mock.patch.object(rn.time, "monotonic", lambda: app.clock)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
     app.initialize()
     return app
 
 
 def dry():
-    return {CONTACT: "off", RATE: "0.0"}
+    return {RATE: "0.0"}
 
 
-def set_sources(app, contact=None, rate=None):
-    """Change a source in the fake HA and deliver the event the way AppDaemon would."""
-    if contact is not None:
-        app._states[CONTACT] = contact
-        app._on_source(CONTACT, None, None, contact, {})
-    if rate is not None:
-        app._states[RATE] = rate
-        app._on_source(RATE, None, None, rate, {})
+def set_rate(app, rate):
+    """Change the rate in the fake HA and deliver the event the way AppDaemon would."""
+    app._states[RATE] = rate
+    app._on_source(RATE, None, None, rate, {})
+
+
+def pass_minutes(app, minutes):
+    for _ in range(minutes):
+        app.clock += 60
+        app._tick({})
 
 
 def now_state(app):
@@ -209,7 +139,6 @@ class PublishedEntity(unittest.TestCase):
                 "icon": "mdi:weather-rainy",
                 "reason": "dry",
                 "rate_mmh": 0.0,
-                "piezo": "off",
             },
         )
 
@@ -218,92 +147,77 @@ class PublishedEntity(unittest.TestCase):
         self.assertEqual(app.publish_options, [{"check_existence": False}])
 
     def test_a_measured_start_publishes_on(self):
-        app = make_app({CONTACT: "off", RATE: "1.2"})
+        app = make_app({RATE: "1.2"})
         self.assertEqual(now_state(app), "on")
         self.assertEqual(last_attributes(app)["reason"], "measured 1.2 mm/h")
         self.assertEqual(last_attributes(app)["rate_mmh"], 1.2)
 
-    def test_a_cold_start_does_not_believe_an_unconfirmed_contact(self):
-        """After a restart nothing has confirmed the contact episode yet, so a contact that is
-        on while the rate reads 0.0 is not rain."""
-        app = make_app({CONTACT: "on", RATE: "0.0"})
-        self.assertEqual(now_state(app), "off")
-        self.assertEqual(last_attributes(app)["reason"], "piezo tap without measured rain, ignored")
-        self.assertEqual(last_attributes(app)["piezo"], "on")
-
-    def test_a_cold_start_believes_a_contact_with_water(self):
-        app = make_app({CONTACT: "on", RATE: "2.4"})
-        self.assertEqual(now_state(app), "on")
-
     def test_missing_or_unavailable_sources_are_not_rain(self):
-        for states in ({}, {CONTACT: "unavailable", RATE: "unavailable"}, {CONTACT: "unknown", RATE: "unknown"}):
+        for states in ({}, {RATE: "unavailable"}, {RATE: "unknown"}):
             with self.subTest(states=states):
                 app = make_app(states)
                 self.assertEqual(now_state(app), "off")
                 self.assertEqual(last_attributes(app)["reason"], "rain rate unreadable")
                 self.assertIsNone(last_attributes(app)["rate_mmh"])
 
-    def test_both_sources_are_listened_to_and_a_tick_is_scheduled(self):
+    def test_the_rate_is_listened_to_and_a_tick_is_scheduled(self):
         app = make_app(dry())
-        self.assertEqual(sorted(entity for _, entity in app.listened), sorted([CONTACT, RATE]))
+        self.assertEqual(app.listened, [("_on_source", RATE)])
         self.assertEqual(app.scheduled, [("_tick", "now+60", 60)])
 
     def test_the_entity_and_sources_come_from_the_yaml(self):
         app = make_app(
-            {"binary_sensor.den_piezo": "off", "sensor.den_rate": "3.0"},
+            {"sensor.den_rate": "3.0"},
             entity="binary_sensor.den_raining",
-            contact_entity="binary_sensor.den_piezo",
             rate_entity="sensor.den_rate",
-            rate_min_mmh=3.0,
+            rate_start_mmh=3.0,
         )
         self.assertEqual(app.published[0][0], "binary_sensor.den_raining")
         self.assertEqual(app.published[0][1], "on")
-        self.assertEqual(sorted(entity for _, entity in app.listened), ["binary_sensor.den_piezo", "sensor.den_rate"])
+        self.assertEqual(app.listened, [("_on_source", "sensor.den_rate")])
 
 
 class EpisodesThroughEvents(unittest.TestCase):
-    """The same rule on every entry point: init seed, source events and the periodic re-pull."""
+    """The same rule on every entry point: init seed, rate events and the periodic re-pull."""
 
-    def test_a_rate_event_alone_starts_an_episode(self):
-        """The rate listener exists precisely because the contact misses real rain."""
-        app = make_app(dry())
-        set_sources(app, rate="4.8")
-        self.assertEqual(now_state(app), "on")
-        self.assertEqual(last_attributes(app)["reason"], "measured 4.8 mm/h")
-
-    def test_a_phantom_contact_event_changes_the_evidence_but_not_the_answer(self):
-        app = make_app(dry())
-        set_sources(app, contact="on")
-        self.assertEqual(now_state(app), "off")
-        self.assertEqual(last_attributes(app)["piezo"], "on")
+    def test_the_christmas_eve_false_alarm(self):
+        """2026-12-24: single steps at 17:14 and 21:49, hours apart, with the contact on."""
+        app = make_app({**dry(), CONTACT: "on"})
+        for _ in range(2):
+            set_rate(app, "0.6")
+            pass_minutes(app, 9)
+            set_rate(app, "0.0")
+            pass_minutes(app, 240)
+        self.assertEqual({state for _, state, _, _ in app.published}, {"off"})
 
     def test_a_whole_shower(self):
         app = make_app(dry())
-        set_sources(app, contact="on")                 # a tap on the plate
+        set_rate(app, "0.6")
         self.assertEqual(now_state(app), "off")
-        set_sources(app, contact="off")
-        set_sources(app, contact="on", rate="3.6")     # the shower starts
+        set_rate(app, "3.6")
         self.assertEqual(now_state(app), "on")
-        set_sources(app, rate="0.0")                   # a lull, contact still closed
+        set_rate(app, "0.0")
+        pass_minutes(app, 9)
         self.assertEqual(now_state(app), "on")
-        self.assertEqual(last_attributes(app)["reason"], "piezo still wet after measured rain")
-        set_sources(app, contact="off")                # the contact opens: over
+        set_rate(app, "0.6")
+        pass_minutes(app, 5)
+        set_rate(app, "0.0")
+        pass_minutes(app, 9)
+        self.assertEqual(now_state(app), "on")
+        pass_minutes(app, 1)
         self.assertEqual(now_state(app), "off")
-        set_sources(app, contact="on")                 # another tap, no water
+        set_rate(app, "0.6")
         self.assertEqual(now_state(app), "off")
 
-    def test_the_periodic_repull_applies_the_same_rule(self):
-        app = make_app(dry())
-        app._states[CONTACT] = "on"
-        app._tick({})
-        self.assertEqual(now_state(app), "off")
-        app._states[RATE] = "1.2"
-        app._tick({})
+    def test_steady_rain_does_not_age(self):
+        app = make_app({RATE: "1.2"})
+        pass_minutes(app, 120)
+        set_rate(app, "0.0")
         self.assertEqual(now_state(app), "on")
 
     def test_a_changing_rate_inside_rain_updates_the_attributes_only(self):
-        app = make_app({CONTACT: "off", RATE: "0.6"})
-        set_sources(app, rate="2.4")
+        app = make_app({RATE: "1.2"})
+        set_rate(app, "2.4")
         self.assertEqual(now_state(app), "on")
         self.assertEqual(last_attributes(app)["rate_mmh"], 2.4)
         self.assertEqual(last_attributes(app)["reason"], "measured 2.4 mm/h")
@@ -311,13 +225,13 @@ class EpisodesThroughEvents(unittest.TestCase):
     def test_only_a_change_of_the_answer_is_logged(self):
         app = make_app(dry())
         before = len(app.logged)
-        set_sources(app, rate="0.6")
-        set_sources(app, rate="1.2")
-        set_sources(app, rate="0.0")
-        raining_lines = [m for m, _ in app.logged[before:]]
-        self.assertEqual(len(raining_lines), 2)
-        self.assertTrue(raining_lines[0].startswith("Raining"))
-        self.assertTrue(raining_lines[1].startswith("Not raining"))
+        for rate in ("0.6", "1.2", "2.4", "0.0"):
+            set_rate(app, rate)
+        pass_minutes(app, 10)
+        lines = [m for m, _ in app.logged[before:]]
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("Raining"))
+        self.assertTrue(lines[1].startswith("Not raining"))
 
 
 class RestartSurvival(unittest.TestCase):
@@ -336,7 +250,7 @@ class RestartSurvival(unittest.TestCase):
         self.assertEqual(len(app.published), 1)
 
     def test_a_tick_rewrites_an_entity_ha_lost(self):
-        app = make_app({CONTACT: "off", RATE: "1.2"})
+        app = make_app({RATE: "1.2"})
         del app._states[ENTITY]
         app._tick({})
         self.assertEqual(len(app.published), 2)
@@ -346,7 +260,7 @@ class RestartSurvival(unittest.TestCase):
     def test_a_failed_publish_is_retried_by_the_next_tick(self):
         app = make_app(dry())
         app.fail_publish = True
-        set_sources(app, rate="1.2")
+        set_rate(app, "1.2")
         self.assertEqual(now_state(app), "off")
         self.assertIn("WARNING", [level for _, level in app.logged])
         app.fail_publish = False
@@ -381,7 +295,7 @@ class EveryConsumerReadsTheSharedFlag(unittest.TestCase):
                 keys = set(self.load(relative)[app])
                 self.assertEqual({key for key in keys if "rain_rate" in key or "rate_min" in key}, set())
 
-    def test_nothing_but_this_app_reads_the_piezo_contact(self):
+    def test_nothing_reads_the_piezo_contact(self):
         readers = sorted(
             str(path.relative_to(APPS))
             for path in APPS.rglob("*")
@@ -389,7 +303,7 @@ class EveryConsumerReadsTheSharedFlag(unittest.TestCase):
             and "tests" not in path.parts
             and CONTACT in path.read_text()
         )
-        self.assertEqual(readers, ["weather/rain_now.py", "weather/rain_now.yaml"])
+        self.assertEqual(readers, ["weather/rain_now.py"], "only the docstring that says why it is unused")
 
 
 if __name__ == "__main__":

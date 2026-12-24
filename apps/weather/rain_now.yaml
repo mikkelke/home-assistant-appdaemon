@@ -6,9 +6,8 @@ RainNow:
   class: RainNow
 
   entity: binary_sensor.raining
-  # The piezo "rain state" is an impact detector, not a rain sensor: it only extends an episode
-  # the rate has already confirmed.
-  contact_entity: binary_sensor.gw2000a_rain_state_piezo
   rate_entity: sensor.gw2000a_rain_rate_piezo
-  rate_min_mmh: 0.5            # the sensor steps in 0.6 mm/h, so this is "any measurable rain"
-  periodic_seconds: 60         # re-pull both sources, and republish if HA lost the entity
+  rate_start_mmh: 1.0          # one 0.1 mm step reads 0.6, two within ~10 min read 1.2: rain starts at two
+  rate_min_mmh: 0.5            # once raining, any measured step keeps it going
+  hold_minutes: 10             # bridge lulls; the rate itself reads ~10 min back, so ~20 min after the last step
+  periodic_seconds: 60         # re-pull the rate, and republish if HA lost the entity

@@ -16,13 +16,13 @@ AppDaemon apps driven by **outside conditions** (weather station, wind, rain).
 raining. Lights (`darkness_calculator`), the opening alert below, the room displays and the dashboard sky
 read it; none of them thresholds a rain sensor itself.
 
-- **Rule:** the roof station's piezo rate (`sensor.gw2000a_rain_rate_piezo`) measures water, so a rate of
-  at least **0.5 mm/h** is rain. The piezo contact (`binary_sensor.gw2000a_rain_state_piezo`) fires on any
-  impact, so it only extends an episode the rate has already confirmed. See `apply_rain` in
-  [`rain_now.py`](rain_now.py).
-- **Attributes:** `reason` (why, in words), `rate_mmh`, `piezo` (the contact as HA reports it).
-- **Restart:** the app republishes at start and every 60 s if HA lost the entity. At start the contact
-  alone is never enough; rain is the measured rate until a reading has confirmed the contact episode.
+- **Rule:** the roof station's piezo rate (`sensor.gw2000a_rain_rate_piezo`) measures water in 0.1 mm
+  steps over about ten minutes. Rain starts at **1.0 mm/h** (two steps; a lone step is ignored), lasts while
+  the rate is at least **0.5 mm/h**, and ends **10 min** after it falls below. The station's own rain contact
+  is not used: it fires on any impact and stays on for an hour. See `apply_rain` in [`rain_now.py`](rain_now.py).
+- **Attributes:** `reason` (why, in words), `rate_mmh`.
+- **Restart:** the app republishes at start and every 60 s if HA lost the entity. After a restart the rate
+  must reach the start bar again.
 
 ## Weather opening alert
 
