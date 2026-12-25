@@ -17,6 +17,8 @@ DoorEntry:
   door: binary_sensor.apartment_door_open
   landing_area: Landing
   landing_online: sensor.ble_proxy_landing_uptime
+  # Who last operated the lock, and whether with a keypad code.
+  operator: sensor.yale_operator
 
   residents:
     - {name: Mikkel, area_sensor: sensor.bermuda_d6462f88944242db9e31bdff598edc25_100_40004_area, tracker: device_tracker.mikkels_ofx9p,

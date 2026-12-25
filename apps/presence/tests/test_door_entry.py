@@ -112,6 +112,7 @@ MIKKEL_AREA, MIKKEL_WIFI = "sensor.mikkel_area", "device_tracker.mikkel"
 MIKKEL_ROOM = "sensor.mikkel_ble_room"
 CLAUDIA_AREA, CLAUDIA_WIFI = "sensor.claudia_area", "device_tracker.claudia"
 DOOR, ONLINE, ENTITY = "binary_sensor.door", "sensor.landing_uptime", "sensor.door_entry"
+OPERATOR = "sensor.operator"
 _DIR = tempfile.TemporaryDirectory()
 
 
@@ -125,7 +126,7 @@ def iso(seconds):
 
 def make_app(states=None, changed=-3600, published=False):
     app = de.DoorEntry.__new__(de.DoorEntry)
-    app.args = {"entity": ENTITY, "door": DOOR, "landing_area": L, "landing_online": ONLINE,
+    app.args = {"entity": ENTITY, "door": DOOR, "landing_area": L, "landing_online": ONLINE, "operator": OPERATOR,
                 "log_file": os.path.join(tempfile.mkdtemp(dir=_DIR.name), "log.jsonl"),
                 "residents": [{"name": "Mikkel", "area_sensor": MIKKEL_AREA, "tracker": MIKKEL_WIFI,
                                "room_sensor": MIKKEL_ROOM},
@@ -168,6 +169,11 @@ def at(app, seconds, entity, new):
         app._on_change(entity, None, old, new, {})
 
 
+def operate(app, seconds, who, keypad=True, old="Auto Lock"):
+    app.clock["now"] = T0 + seconds
+    app._on_operator(OPERATOR, "all", {"state": old}, {"state": who, "attributes": {"keypad": keypad}}, {})
+
+
 def run_timers(app, until):
     for when, cb, kw in sorted(app.timers, key=lambda t: t[0]):
         if when <= T0 + until:
@@ -191,7 +197,8 @@ class App(unittest.TestCase):
         self.assertEqual((entity, state, attributes["entered"], attributes["reason"]),
                          (ENTITY, "none", [], "No door opening judged since AppDaemon started."))
         watched = {c.args[1] for c in app.listen_state.call_args_list}
-        self.assertEqual(watched, {MIKKEL_AREA, MIKKEL_WIFI, MIKKEL_ROOM, CLAUDIA_AREA, CLAUDIA_WIFI, ONLINE, DOOR})
+        self.assertEqual(watched, {MIKKEL_AREA, MIKKEL_WIFI, MIKKEL_ROOM, CLAUDIA_AREA, CLAUDIA_WIFI, ONLINE, DOOR,
+                                   OPERATOR})
 
     def test_a_restart_keeps_the_published_state(self):
         self.assertEqual(make_app(published=True).published, [])
@@ -227,6 +234,67 @@ class App(unittest.TestCase):
         at(app, 69, CLAUDIA_AREA, L)
         run_timers(app, 90)
         self.assertEqual(app.published[-1][1:2], ("left",))
+
+    def test_a_resident_code_names_the_arrival_wherever_the_phone_is(self):
+        for name, states in (("Claudia", {}), ("Mikkel", {}), ("Mikkel", {MIKKEL_ROOM: "Bedroom"})):
+            with self.subTest(name=name, states=states):
+                app = make_app(states)
+                at(app, 60, DOOR, "on")
+                operate(app, 64, f"{name} Surname")
+                run_timers(app, 90)
+                _, state, attributes = app.published[-1]
+                self.assertEqual((state, attributes["entered"], attributes["left"], attributes["reason"].split(".")[0]),
+                                 ("entered", [name], [], f"{name} came in (own door code)"))
+                self.assertEqual(lines(app)[-1]["by_code"], name)
+
+    def test_a_code_adds_nothing_when_the_phone_already_names_the_arrival(self):
+        app = make_app()
+        at(app, 50, MIKKEL_AREA, L)
+        at(app, 60, DOOR, "on")
+        operate(app, 64, "Mikkel Surname")
+        run_timers(app, 90)
+        self.assertEqual(app.published[-1][2]["entered"], ["Mikkel"])
+        self.assertIn("phone first heard", app.published[-1][2]["reason"])
+        self.assertIsNone(lines(app)[-1]["by_code"])
+
+    def test_a_code_beats_the_same_phone_going_out(self):
+        app = make_app()
+        at(app, 60, DOOR, "on")
+        operate(app, 64, "Claudia Surname")
+        at(app, 69, CLAUDIA_AREA, L)
+        run_timers(app, 90)
+        self.assertEqual((app.published[-1][2]["entered"], app.published[-1][2]["left"]), (["Claudia"], []))
+
+    def test_only_a_fresh_resident_code_counts(self):
+        for what, seconds, who, keypad, old in (
+                ("guest", 64, "Pernille Surname", True, "Auto Lock"), ("no code", 64, "Claudia Surname", False, "Auto Lock"),
+                ("restored", 64, "Claudia Surname", True, "unavailable"),
+                ("repeated", 64, "Claudia Surname", True, "Claudia Surname"), ("no opening", 20, "Claudia Surname", True, "Auto Lock"),
+                ("nobody", 64, "unknown", True, "Auto Lock")):
+            with self.subTest(what):
+                app = make_app()
+                if seconds > 60:
+                    at(app, 60, DOOR, "on")
+                operate(app, seconds, who, keypad, old)
+                if seconds < 60:
+                    at(app, 60, DOOR, "on")
+                run_timers(app, 90)
+                self.assertEqual(app.published[-1][1], "unknown")
+
+    def test_a_late_report_does_not_name_a_judged_opening(self):
+        app = make_app()
+        at(app, 60, DOOR, "on")
+        run_timers(app, 90)
+        operate(app, 95, "Claudia Surname")
+        self.assertEqual((app.published[-1][1], app._codes), ("unknown", {}))
+
+    def test_of_two_openings_the_code_names_the_last_one_before_it(self):
+        app = make_app()
+        at(app, 60, DOOR, "on")
+        at(app, 75, DOOR, "on")
+        operate(app, 79, "Claudia Surname")
+        run_timers(app, 110)
+        self.assertEqual([p[2]["entered"] for p in app.published[-2:]], [[], ["Claudia"]])
 
     def test_the_door_opened_again_soon_after_an_arrival_is_not_a_second_arrival(self):
         app = make_app()

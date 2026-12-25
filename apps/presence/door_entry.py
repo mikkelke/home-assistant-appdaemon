@@ -21,6 +21,9 @@ soon after an arrival the window still starts before it, or the wifi tracker sti
 and either would count that arrival again. A resident with a room_sensor (BleLocator's room for
 their phone) is already home too when it placed them in a room of the flat (any area but
 landing_area or not_home) at T - pre_s.
+A resident whose own keypad code unlocked the door came in too, wherever their phone is. The lock
+reports the code (its operator sensor) after the opening, so it counts for the last opening before
+the report, when that is at most post_s old.
 
 LEFT. A resident who did not come in went out when their phone was heard in a room of the flat
 (any area but landing_area) between T - pre_s and T, and is heard in landing_area between T and
@@ -108,13 +111,14 @@ def judge(area, tracker, t_open, pre_s, post_s, away_s, landing):
     return None, evidence
 
 
-def describe(entered, left, evidence):
-    """The reason sentence for a judged opening."""
+def describe(entered, left, evidence, code=None):
+    """The reason sentence for a judged opening. code is the resident only their keypad code named."""
     def seconds(name, key):
         s = evidence[name][key]
         return "" if s is None else f" {abs(s):.0f} s {'before' if s < 0 else 'after'} the door opened"
 
-    parts = [f"{name} came in (phone first heard{seconds(name, 'first_heard_s')})" for name in entered]
+    parts = [f"{name} came in (own door code)" if name == code else
+             f"{name} came in (phone first heard{seconds(name, 'first_heard_s')})" for name in entered]
     parts += [f"{name} went out (phone on the landing{seconds(name, 'landing_after_s')})" for name in left]
     if parts:
         return "; ".join(parts) + "."
@@ -142,6 +146,8 @@ class DoorEntry(hass.Hass):
             raise ValueError("DoorEntry: pre_s, away_s and again_s must not be negative and post_s must be positive")
         self._tz = self.get_now().tzinfo
         self._entered_at = {}
+        self._opened_at = None
+        self._codes = {}
         self._history = {}
         for name, area, tracker, room in self.residents:
             for entity in (area, tracker, room):
@@ -153,6 +159,8 @@ class DoorEntry(hass.Hass):
             self._history[self.online_entity] = [self._seed(self.online_entity)]
             self.listen_state(self._on_change, self.online_entity)
         self.listen_state(self._on_door, self.door_entity, new="on")
+        if a.get("operator"):
+            self.listen_state(self._on_operator, a["operator"], attribute="all")
         if self.get_state(self.entity) is None:
             self._publish("none", [], [], None, None, "No door opening judged since AppDaemon started.", None)
         names = ", ".join(name for name, _, _, _ in self.residents)
@@ -173,12 +181,27 @@ class DoorEntry(hass.Hass):
                 history.pop(0)
 
     def _on_door(self, entity, attribute, old, new, kwargs):
-        self.run_in(self._on_judge, self.post_s, t_open=self._now())
+        t_open = self._now()
+        with self._lock:
+            self._opened_at = t_open
+        self.run_in(self._on_judge, self.post_s, t_open=t_open)
+
+    def _on_operator(self, entity, attribute, old, new, kwargs):
+        # A restart or an attribute refresh repeats the last operation; that is not a new unlock.
+        if (old or {}).get("state") in UNHEARD + ((new or {}).get("state"),) or not ((new or {}).get("attributes") or {}).get("keypad"):
+            return
+        # The lock reports the full account name, residents are configured by first name.
+        first = str(new.get("state")).split(" ")[0].casefold()
+        name = next((r[0] for r in self.residents if r[0].casefold() == first), None)
+        with self._lock:
+            if name is not None and self._opened_at is not None and self._now() - self._opened_at < self.post_s:
+                self._codes[self._opened_at] = name
 
     def _on_judge(self, kwargs):
         t_open = kwargs["t_open"]
         with self._lock:
             snapshot = {e: list(h) for e, h in self._history.items()}
+            code = self._codes.pop(t_open, None)
         online = None
         if self.online_entity is not None:
             window = held_during(snapshot[self.online_entity], t_open - self.pre_s, t_open + self.post_s)
@@ -189,23 +212,23 @@ class DoorEntry(hass.Hass):
                                             self.away_s, self.landing)
             if room is not None:
                 evidence[name]["room_before"] = state_at(snapshot[room], t_open - self.pre_s)
-            if verdict == "entered":
-                if t_open - self._entered_at.get(name, float("-inf")) < self.again_s:
-                    continue
-                if evidence[name].get("room_before") not in UNHEARD + (self.landing, "not_home"):
-                    continue
+            by_phone = (verdict == "entered" and t_open - self._entered_at.get(name, float("-inf")) >= self.again_s
+                        and evidence[name].get("room_before") in UNHEARD + (self.landing, "not_home"))
+            if by_phone and name == code:
+                code = None
+            if by_phone or name == code:
                 self._entered_at[name] = t_open
                 entered.append(name)
             elif verdict == "left":
                 left.append(name)
         state = "entered" if entered else "left" if left else "unknown"
-        reason = describe(entered, left, evidence)
+        reason = describe(entered, left, evidence, code)
         if online is False:
             reason += " The landing proxy had no power around the opening."
         now = self._now()
         self._publish(state, entered, left, t_open, now, reason, online)
         self._append({"door_opened_at": self._iso(t_open), "decided_at": self._iso(now), "state": state,
-                      "entered": entered, "left": left, "landing_proxy": online, "evidence": evidence})
+                      "entered": entered, "left": left, "by_code": code, "landing_proxy": online, "evidence": evidence})
         self.log(f"DoorEntry: door opened {self._iso(t_open)}: {state}. {reason}", level="INFO")
 
     def _publish(self, state, entered, left, t_open, decided, reason, online):

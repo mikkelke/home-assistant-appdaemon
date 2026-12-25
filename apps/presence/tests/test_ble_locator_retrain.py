@@ -459,6 +459,11 @@ class LandingFromTheDoor(unittest.TestCase):
         self.assertEqual(R.door_labels(lines, self.T, self.T + 999),
                          [(self.T, set(), {"claudia"}), (self.T + 100, {"mikkel"}, set())])
 
+    def test_door_labels_leave_out_a_resident_only_the_door_code_named(self):
+        line = json.dumps({"door_opened_at": json.loads(self.line(self.T))["door_opened_at"], "entered": ["Mikkel", "Claudia"],
+                           "left": [], "by_code": "Claudia"})
+        self.assertEqual(R.door_labels([line], self.T, self.T + 1), [(self.T, {"mikkel"}, set())])
+
     def test_door_rows_keep_only_people_s_rows_near_an_opening(self):
         labels = [(self.T, set(), {"mikkel"})]
         rows = [self.row(t, {}) for t in (self.T - R.LANDING_LEAD_S - 1, self.T - R.LANDING_LEAD_S, self.T + 45,

@@ -389,7 +389,7 @@ def replay_people(app, config, models, truth, start, end, robot_windows, log):
 
 def door_labels(lines, start, end):
     """[(opening time, entered, left)] of the door log's `lines` with start <= time < end, oldest first; entered and
-    left are the sets of PEOPLE DoorEntry named."""
+    left are the sets of PEOPLE DoorEntry named from their phone, not from a door code."""
     out = []
     for row in parsed(lines):
         try:
@@ -397,7 +397,7 @@ def door_labels(lines, start, end):
         except (KeyError, TypeError, ValueError):
             continue
         if start <= t < end:
-            names = lambda key: {str(n).lower() for n in row.get(key) or ()} & set(PEOPLE)
+            names = lambda key: {str(n).lower() for n in row.get(key) or () if n != row.get("by_code")} & set(PEOPLE)
             out.append((t, names("entered"), names("left")))
     return sorted(out, key=lambda label: label[0])
 
