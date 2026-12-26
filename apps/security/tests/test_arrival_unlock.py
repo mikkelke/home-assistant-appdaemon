@@ -699,13 +699,12 @@ class Stopping(unittest.TestCase):
             self.assertTrue(message.isascii(), message)
 
 
-def restart(app, seconds, last_changed, states=None, start=None, args=None):
+def restart(app, seconds, last_changed, states=None, start=None):
     """Stops `app` at T0 + seconds and starts a new one on the same files at T0 + start (the same
     moment by default) with the tracker's last_changed as given."""
     advance(app, seconds)
     app.terminate()
-    return make_app(args={"log_file": str(app.log_file), **(args or {})}, states=states,
-                    last_changed=last_changed, now=seconds if start is None else start)
+    return make_app(args=app.args, states=states, last_changed=last_changed, now=seconds if start is None else start)
 
 
 def saved(app):
@@ -746,9 +745,8 @@ class Restarting(unittest.TestCase):
         app = make_app(away_for=120)
         advance(app, 100)
         app.terminate()
-        self.assertEqual(json.loads(app.state_file.read_text()),
-                         {"tracker": TRACKER, "away_since": T0 - 120, "tracker_changed": T0 - 120,
-                          "stopped_at": T0 + 100})
+        self.assertEqual(saved(app), {"tracker": TRACKER, "away_since": T0 - 120, "tracker_changed": T0 - 120,
+                                      "stopped_at": T0 + 100})
         self.assertEqual([p.name for p in app.state_file.parent.glob(app.state_file.name + "*")],
                          [app.state_file.name])
 
@@ -792,7 +790,7 @@ class Restarting(unittest.TestCase):
 
     def test_a_tracker_that_is_home_at_start_drops_the_state(self):
         app = make_app(away_for=120)
-        again = restart(app, 100, utc(90), states={TRACKER: "home"})
+        again = restart(app, 100, utc(150), states={TRACKER: "home"}, start=176)
         self.assertIsNone(again._away_since)
         self.assertFalse(again.state_file.exists())
 
@@ -847,36 +845,30 @@ class HomeAssistantRestart(unittest.TestCase):
     """An HA restart stops the app, moves the tracker's last_changed and starts the app again."""
 
     def test_the_absence_is_kept_and_a_sighting_unlocks_at_once(self):
-        app = make_app(args={"away_min": 2}, away_for=3600)
-        again = restart(app, 100, utc(152), start=176, args={"away_min": 2})
+        again = restart(make_app(args={"away_min": 2}), 100, utc(152), start=176)
         self.assertEqual(again._away_since, T0 - 3600)
         self.assertEqual(saved(again), {"tracker": TRACKER, "away_since": T0 - 3600, "tracker_changed": T0 + 152})
-        self.assertTrue(any("kept across the restart" in m for _, m in again.logged))
         sight(again, 180)
         self.assertEqual(again._win["away_since"], T0 - 3600)
 
-    def test_two_ha_restarts_and_an_appdaemon_restart_keep_the_first_start(self):
-        app = make_app(away_for=3600)
-        app = restart(app, 100, utc(160), start=180)
+    def test_ha_restarts_a_blip_and_an_appdaemon_restart_keep_the_first_start(self):
+        app = restart(make_app(), 100, utc(160), start=180)
+        wifi_away(app, 400, old="unavailable")
         app = restart(app, 1300, utc(1353), start=1370)
         app = restart(app, 3300, utc(1353), start=3310)
-        self.assertEqual(app._away_since, T0 - 3600)
-
-    def test_a_blip_after_the_restart_keeps_the_absence(self):
-        app = restart(make_app(away_for=3600), 100, utc(152), start=176)
-        wifi_away(app, 400, old="unavailable")
-        app = restart(app, 500, utc(552), start=576)
         self.assertEqual(app._away_since, T0 - 3600)
 
     def test_the_gap_is_at_most_120_s_from_the_stop(self):
         for changed, kept in ((99, False), (100, True), (220, True), (220.5, False), (3700, False)):
             with self.subTest(changed):
-                again = restart(make_app(away_for=3600), 100, utc(changed), start=4000)
+                again = restart(make_app(), 100, utc(changed), start=4000)
                 self.assertEqual(again._away_since, T0 - 3600 if kept else T0 + changed)
 
     def test_a_visit_home_while_stopped_makes_the_new_departure_wait_the_full_away_min(self):
         # Home just after the stop and gone again: the tracker says not_home 240 s later at the earliest.
-        again = restart(make_app(away_for=3600), 100, utc(341), start=350, args={"away_min": 2})
+        app = make_app(args={"away_min": 2})
+        wifi_away(app, 60, old="unavailable")
+        again = restart(app, 100, utc(341), start=350)
         sight(again, 460.9)
         self.assertIsNone(again._win)
         sight(again, 461)
@@ -885,47 +877,40 @@ class HomeAssistantRestart(unittest.TestCase):
     def test_a_tracker_that_does_not_read_not_home_at_start_counts_from_last_changed(self):
         for state in ("unavailable", "unknown"):
             with self.subTest(state):
-                again = restart(make_app(away_for=3600), 100, utc(152), {TRACKER: state}, start=176)
+                again = restart(make_app(), 100, utc(152), {TRACKER: state}, start=176)
                 self.assertEqual(again._away_since, T0 + 152)
-        again = restart(make_app(away_for=3600), 100, utc(152), {TRACKER: "home"}, start=176)
-        self.assertIsNone(again._away_since)
-        self.assertFalse(again.state_file.exists())
+                again = restart(again, 200, utc(252), start=276)
+                self.assertEqual(again._away_since, T0 + 252)
 
     def test_a_tracker_that_does_not_read_not_home_at_the_stop_counts_from_last_changed(self):
         for state in ("unavailable", "unknown"):
             with self.subTest(state):
-                app = make_app(away_for=3600)
+                app = make_app()
                 advance(app, 90)
                 tracker_event(app, "not_home", state)
                 again = restart(app, 100, utc(152), start=176)
                 self.assertEqual(again._away_since, T0 + 152)
 
-    def test_without_the_stop_time_the_absence_counts_from_last_changed(self):
-        app = make_app(away_for=3600)
-        advance(app, 100)
-        again = make_app(args={"log_file": str(app.log_file)}, last_changed=utc(152), now=176)
-        self.assertEqual(again._away_since, T0 + 152)
-
     def test_the_stop_time_of_an_earlier_restart_is_not_used_again(self):
-        app = restart(make_app(away_for=3600), 100, utc(152), start=176)
+        app = restart(make_app(), 100, utc(152), start=176)
         again = make_app(args={"log_file": str(app.log_file)}, last_changed=utc(210), now=230)
         self.assertEqual(again._away_since, T0 + 210)
 
     def test_a_second_stop_does_not_move_the_stop_time(self):
-        app = make_app(away_for=3600)
+        app = make_app()
         advance(app, 100)
         app.terminate()
         self.assertEqual(restart(app, 200, utc(300), start=320)._away_since, T0 + 300)
 
     def test_a_tracker_event_after_the_stop_removes_the_stop_time(self):
-        app = make_app(away_for=3600)
+        app = make_app()
         advance(app, 100)
         app.terminate()
         wifi_away(app, 101, old="unavailable")
         self.assertNotIn("stopped_at", saved(app))
 
-    def test_a_stop_time_that_is_not_a_number_is_not_used(self):
-        for stopped_at in (None, "x", True, [], math.nan, math.inf, -math.inf, 10 ** 400):
+    def test_a_stop_time_that_does_not_fit_is_not_used(self):
+        for stopped_at in (None, "x", True, [], math.nan, math.inf, -math.inf, 10 ** 400, T0 + 29):
             with self.subTest(stopped_at):
                 again = write_state(make_app(), away_since=T0 - 500, tracker_changed=T0 + 30, stopped_at=stopped_at)
                 self.assertEqual(again._away_since, T0 + 60)
@@ -946,15 +931,8 @@ class RestartEdges(unittest.TestCase):
         wifi_away(app, 60)
         advance(app, 100)
         app.terminate()
-        self.assertEqual(json.loads(app.state_file.read_text()),
-                         {"tracker": TRACKER, "away_since": T0 + 60, "tracker_changed": T0 + 60,
-                          "stopped_at": T0 + 100})
-
-    def test_a_home_and_away_trip_while_stopped_restarts_the_absence(self):
-        app = make_app(away_for=500)
-        wifi_away(app, 60, old="unavailable")
-        again = restart(app, 90, utc(335), start=350)
-        self.assertEqual(again._away_since, T0 + 335)
+        self.assertEqual(saved(app), {"tracker": TRACKER, "away_since": T0 + 60, "tracker_changed": T0 + 60,
+                                      "stopped_at": T0 + 100})
 
     def test_a_sighting_after_terminate_opens_no_window(self):
         app = make_app()

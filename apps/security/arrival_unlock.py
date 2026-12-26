@@ -83,8 +83,8 @@ PROXY_RECENT_S = 300
 WINDOW_RECENT_S = 300
 DOOR_RECENT_S = 180
 OFFLINE = (None, "unavailable")
-# The UniFi tracker reads not_home only 240 s (its detection_time) after the phone was last on the
-# wifi, so a visit home cannot hide in a gap this short.
+# Must stay well below the UniFi integration's detection_time (240 s): the tracker reads not_home only
+# that long after the phone was last on the wifi, so a visit home cannot hide in a shorter gap.
 RESTART_GAP_S = 120
 
 
@@ -128,8 +128,7 @@ class ArrivalUnlock(hass.Hass):
         self._ids = itertools.count(1)
         self._proxy_online = None
         self._away_since = None
-        self._tracker_state = None
-        self._tracker_changed = None
+        self._not_home_changed = None
         self._door_opened = None
         self._last_start = None
         self._landing_seen = None
@@ -162,11 +161,11 @@ class ArrivalUnlock(hass.Hass):
         self._tz = self.get_now().tzinfo
         saved = self._load_state()
         tracker = self.get_state(self.tracker_entity, attribute="all") or {}
-        self._tracker_state = tracker.get("state")
-        self._tracker_changed = epoch_of(tracker.get("last_changed"))
-        if self._tracker_state != "home":
-            self._away_since = self._restored(saved, self._tracker_changed)
-        self._save_state()
+        state, changed = tracker.get("state"), epoch_of(tracker.get("last_changed"))
+        self._not_home_changed = changed if state == "not_home" else None
+        if state != "home":
+            self._away_since = self._restored(saved, state, changed)
+        self._save_state(changed)
 
         self.listen_state(self._on_area, self.area_entity, new=self.landing_area)
         self.listen_state(self._on_online, self.online_entity)
@@ -182,8 +181,8 @@ class ArrivalUnlock(hass.Hass):
 
     def terminate(self):
         with self._lock:
-            if self._tracker_state == "not_home" and not self._stopped:
-                self._save_state(stopped_at=self._now())
+            if self._not_home_changed is not None and not self._stopped:
+                self._save_state(self._not_home_changed, stopped_at=self._now())
             self._stopped = True
         self._close()
 
@@ -198,7 +197,7 @@ class ArrivalUnlock(hass.Hass):
             return None
         return saved if isinstance(saved, dict) else None
 
-    def _restored(self, saved, changed):
+    def _restored(self, saved, state, changed):
         """The saved absence start when the tracker cannot have been home since it was saved, else
         `changed`."""
         if saved is None or saved.get("tracker") != self.tracker_entity or changed is None:
@@ -208,23 +207,25 @@ class ArrivalUnlock(hass.Hass):
         if not numbers or not 0 < away_since <= self._now():
             return changed
         stopped_at = saved.get("stopped_at")
-        restarted = (self._tracker_state == "not_home" and type(stopped_at) in (int, float)
-                     and stopped_at <= changed <= stopped_at + RESTART_GAP_S)
+        restarted = (state == "not_home" and type(stopped_at) in (int, float)
+                     and saved_changed <= stopped_at <= changed <= stopped_at + RESTART_GAP_S)
         if saved_changed != changed and not restarted:
             return changed
         self.log(f"ArrivalUnlock: {self.tracker_entity} away since {self._iso(away_since)}, kept across the "
                  f"restart", level="INFO")
         return away_since
 
-    def _save_state(self, **stop):
+    def _save_state(self, changed, stopped_at=None):
         """Serialize writes with tracker changes so an older snapshot cannot replace a newer one."""
-        away_since, changed = self._away_since, self._tracker_changed
+        away_since = self._away_since
         try:
             if away_since is None or changed is None:
                 self.state_file.unlink(missing_ok=True)
                 return
-            feedback_io.write_json(self.state_file, {"tracker": self.tracker_entity, "away_since": away_since,
-                                                     "tracker_changed": changed, **stop})
+            state = {"tracker": self.tracker_entity, "away_since": away_since, "tracker_changed": changed}
+            if stopped_at is not None:
+                state["stopped_at"] = stopped_at
+            feedback_io.write_json(self.state_file, state)
         except OSError as e:
             self.log(f"ArrivalUnlock: state not saved to {self.state_file}: {e!a}", level="WARNING")
 
@@ -331,14 +332,14 @@ class ArrivalUnlock(hass.Hass):
             return
         now = self._now()
         with self._lock:
-            self._tracker_state, self._tracker_changed = new_state, changed
+            self._not_home_changed = changed if new_state == "not_home" else None
             if new_state != "home":
                 if old_state == "home" or self._away_since is None:
                     self._away_since = now
-                self._save_state()
+                self._save_state(changed)
                 return
             away_since, self._away_since = self._away_since, None
-            self._save_state()
+            self._save_state(changed)
             win = self._win
             if win is not None and win["wifi_home"] is None:
                 win["wifi_home"] = now
