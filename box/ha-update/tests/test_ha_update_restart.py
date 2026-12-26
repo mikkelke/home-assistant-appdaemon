@@ -130,7 +130,7 @@ class GpsGate(unittest.TestCase):
         self.assertFalse(hur.gps_gate(HOME, {"Kristine": fix(55.3653, 10.4268), "Mikkel": fix(55.669, 12.535)})[0])
 
     def test_fitness_passes_for_recent_precise_fix(self):
-        trackers = {"Kristine": fitness_fix(accuracy=9, age=dt.timedelta(minutes=15)),
+        trackers = {"Kristine": fitness_fix(accuracy=9, age=dt.timedelta(hours=2)),
                     "Mikkel": fitness_fix(accuracy=42, offset=0.00035)}
         ok, text = hur.gps_gate(HOME, trackers, FITNESS, AT)
         self.assertTrue(ok)
@@ -151,7 +151,7 @@ class GpsGate(unittest.TestCase):
 
     def test_fitness_blocks_old_future_or_nonmatching_fix(self):
         cases = (
-            fitness_fix(age=dt.timedelta(minutes=15, seconds=1)),
+            fitness_fix(age=dt.timedelta(hours=2, seconds=1)),
             fitness_fix(age=dt.timedelta(seconds=-1)),
             fitness_fix(accuracy=51),
             fitness_fix(offset=0.00035),

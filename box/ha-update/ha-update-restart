@@ -65,7 +65,7 @@ TOKEN_CONTAINER = "ha-mcp"
 EMPTY_FOR = dt.timedelta(minutes=10)
 NEAR_M = 500
 FITNESS_ZONE = "zone.fitness"
-FITNESS_FIX_MAX_AGE = dt.timedelta(minutes=15)
+FITNESS_FIX_MAX_AGE = dt.timedelta(hours=2)
 FITNESS_MAX_ACCURACY_M = 50
 FITNESS_HOME_CLEARANCE_M = 25
 DELIVERY_SOON = dt.timedelta(minutes=60)
