@@ -270,24 +270,34 @@ def gps_gate(zone, trackers, fitness=None, at=None):
 
 def delivery_gate(incoming, at):
     """Block while a parcel is out for delivery, or is due today with its window or ETA starting within
-    DELIVERY_SOON (an open window or a passed ETA without a delivery counts as close)."""
+    DELIVERY_SOON (an open window or a passed ETA without a delivery counts as close). Amazon keeps a parcel out
+    for delivery after a failed attempt, so the carrier's own new window decides when it has one."""
     parcels = ((incoming or {}).get("attributes") or {}).get("parcels")
     if not isinstance(parcels, list):
         return False, "deliveries: incoming parcel list unreadable BLOCK"
     close = []
     dated_amazon_copies = []
     timed_carrier_days = set()
+    failed_attempts = []
+    replanned_carriers = set()
     for p in parcels:
         name = f"{p.get('carrier')} {p.get('barcode')}"
         if p.get("status") == "delivered":
             continue
+        url = p.get("url")
+        amazon_copy = isinstance(url, str) and url.startswith(("https://www.amazon.de/", "https://amazon.de/"))
         if p.get("status") == "out_for_delivery":
-            close.append(f"{name} out for delivery")
+            if amazon_copy and str(p.get("raw_status") or "").lower().startswith("delivery attempted"):
+                failed_attempts.append((p.get("carrier"), name))
+            else:
+                close.append(f"{name} out for delivery")
             continue
         start = parse_ts(p["planned_from"]) if p.get("planned_from") else None
         end = parse_ts(p["planned_to"]) if p.get("planned_to") else None
         if start is None:
             continue
+        if not amazon_copy and p.get("sender") == "Amazon" and not p.get("pickup"):
+            replanned_carriers.add(p.get("carrier"))
         local_start = start.astimezone(CPH)
         if local_start.date() != at.date():
             continue
@@ -295,8 +305,6 @@ def delivery_gate(incoming, at):
         all_day = (local_start.time() == dt.time.min and local_end is not None
                    and local_end.date() == local_start.date() and local_end.time() == dt.time(23, 59, 59))
         carrier_day = (p.get("carrier"), local_start.date())
-        url = p.get("url")
-        amazon_copy = isinstance(url, str) and url.startswith(("https://www.amazon.de/", "https://amazon.de/"))
         if all_day and amazon_copy and p.get("status") == "in_transit":
             dated_amazon_copies.append((carrier_day, name))
             continue
@@ -306,6 +314,8 @@ def delivery_gate(incoming, at):
             close.append(f"{name} due {local_start:%H:%M}")
     close.extend(f"{name} due 00:00" for carrier_day, name in dated_amazon_copies
                  if carrier_day not in timed_carrier_days)
+    close.extend(f"{name} out for delivery" for carrier, name in failed_attempts
+                 if carrier not in replanned_carriers)
     if close:
         return False, "deliveries: " + "; ".join(close) + " BLOCK"
     return True, f"deliveries: {len(parcels)} incoming, none close ok"

@@ -226,6 +226,22 @@ class DeliveryGate(unittest.TestCase):
         state = incoming({**self.amazon_airmee, "status": "out_for_delivery"}, self.timed_airmee)
         self.assertEqual(hur.delivery_gate(state, AT), (False, "deliveries: Airmee AM1 out for delivery BLOCK"))
 
+    def test_failed_amazon_attempt_defers_to_the_carriers_new_window(self):
+        attempted = {**self.amazon_airmee, "status": "out_for_delivery", "planned_from": None, "planned_to": None,
+                     "raw_status": "Delivery attempted - Front door / Driveway was not accessible"}
+        postponed = {**self.timed_airmee, "status": "unknown", "raw_status": "Postponed",
+                     "planned_from": "2026-11-26T16:00:00+00:00", "planned_to": "2026-11-26T21:00:00+00:00"}
+        for state in (incoming(attempted, postponed), incoming(postponed, attempted)):
+            self.assertTrue(hur.delivery_gate(state, AT)[0])
+        soon = {**postponed, "planned_from": "2026-11-25T09:30:00+00:00", "planned_to": "2026-11-25T12:00:00+00:00"}
+        self.assertEqual(hur.delivery_gate(incoming(attempted, soon), AT),
+                         (False, "deliveries: Airmee account1 due 10:30 BLOCK"))
+        for unmatched in ({"carrier": "GLS"}, {"sender": "Other sender"}, {"status": "delivered"},
+                          {"pickup": True}, {"planned_from": None}):
+            with self.subTest(unmatched=unmatched):
+                self.assertEqual(hur.delivery_gate(incoming(attempted, {**postponed, **unmatched}), AT),
+                                 (False, "deliveries: Airmee AM1 out for delivery BLOCK"))
+
     def test_carrier_out_for_delivery_still_blocks_before_the_window(self):
         state = incoming(self.amazon_airmee, {**self.timed_airmee, "status": "out_for_delivery"})
         allowed, verdict = hur.delivery_gate(state, AT)
