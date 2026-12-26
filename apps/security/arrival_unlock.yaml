@@ -11,6 +11,7 @@ ArrivalUnlock:
   module: arrival_unlock
   class: ArrivalUnlock
 
+  # A UniFi wifi tracker with detection_time 240 s: RESTART_GAP_S relies on it.
   tracker: device_tracker.mikkels_ofx9p
   away_min: 2
 
@@ -45,6 +46,7 @@ ArrivalUnlockClaudia:
   module: arrival_unlock
   class: ArrivalUnlock
 
+  # A UniFi wifi tracker with detection_time 240 s: RESTART_GAP_S relies on it.
   tracker: device_tracker.claudias_iphone_2
   away_min: 2
 
@@ -73,6 +75,7 @@ ArrivalUnlockKristine:
   module: arrival_unlock
   class: ArrivalUnlock
 
+  # A UniFi wifi tracker with detection_time 240 s: RESTART_GAP_S relies on it.
   tracker: device_tracker.kristines_iphone
   away_min: 2
 
