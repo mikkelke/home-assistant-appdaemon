@@ -117,8 +117,8 @@ class GpsGate(unittest.TestCase):
         self.assertIn("BLOCK", text)
 
     def test_accuracy_eats_the_margin(self):
-        # About 1.8 km away, but a 500 m accuracy circle reaches inside 1.5 km.
-        self.assertFalse(hur.gps_gate(HOME, {"Mikkel": fix(55.6843, 12.5347, accuracy=500)})[0])
+        # About 1.8 km away, but a 900 m accuracy circle reaches inside 1 km.
+        self.assertFalse(hur.gps_gate(HOME, {"Mikkel": fix(55.6843, 12.5347, accuracy=900)})[0])
         self.assertTrue(hur.gps_gate(HOME, {"Mikkel": fix(55.6843, 12.5347, accuracy=50)})[0])
 
     def test_tracker_without_fix_is_skipped(self):
