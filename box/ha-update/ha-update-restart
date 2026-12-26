@@ -63,7 +63,7 @@ AD_LOG = Path("/data/appdaemon/logs/appdaemon.log")
 CONTAINER = "homeassistant"
 TOKEN_CONTAINER = "ha-mcp"
 EMPTY_FOR = dt.timedelta(minutes=10)
-NEAR_M = 1000
+NEAR_M = 500
 FITNESS_ZONE = "zone.fitness"
 FITNESS_FIX_MAX_AGE = dt.timedelta(minutes=15)
 FITNESS_MAX_ACCURACY_M = 50
