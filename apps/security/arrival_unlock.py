@@ -208,7 +208,8 @@ class ArrivalUnlock(hass.Hass):
             return changed
         stopped_at = saved.get("stopped_at")
         restarted = (state == "not_home" and type(stopped_at) in (int, float)
-                     and saved_changed <= stopped_at <= changed <= stopped_at + RESTART_GAP_S)
+                     and 0 < saved_changed <= stopped_at and away_since <= stopped_at
+                     and stopped_at <= changed <= stopped_at + RESTART_GAP_S)
         if saved_changed != changed and not restarted:
             return changed
         self.log(f"ArrivalUnlock: {self.tracker_entity} away since {self._iso(away_since)}, kept across the "

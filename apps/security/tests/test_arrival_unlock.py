@@ -782,12 +782,6 @@ class Restarting(unittest.TestCase):
         app.terminate()
         self.assertFalse(app.state_file.exists())
 
-    def test_a_tracker_change_long_after_the_stop_uses_last_changed(self):
-        app = make_app(away_for=120)
-        again = restart(app, 100, utc(221), start=300)
-        self.assertEqual(again._away_since, T0 + 221)
-        self.assertEqual(saved(again), {"tracker": TRACKER, "away_since": T0 + 221, "tracker_changed": T0 + 221})
-
     def test_a_tracker_that_is_home_at_start_drops_the_state(self):
         app = make_app(away_for=120)
         again = restart(app, 100, utc(150), states={TRACKER: "home"}, start=176)
@@ -851,12 +845,16 @@ class HomeAssistantRestart(unittest.TestCase):
         sight(again, 180)
         self.assertEqual(again._win["away_since"], T0 - 3600)
 
-    def test_ha_restarts_a_blip_and_an_appdaemon_restart_keep_the_first_start(self):
+    def test_ha_restarts_a_blip_and_an_appdaemon_restart_keep_the_start_until_a_visit_home(self):
         app = restart(make_app(), 100, utc(160), start=180)
         wifi_away(app, 400, old="unavailable")
         app = restart(app, 1300, utc(1353), start=1370)
         app = restart(app, 3300, utc(1353), start=3310)
         self.assertEqual(app._away_since, T0 - 3600)
+        wifi_home(app, 4000)
+        wifi_away(app, 4600)
+        app = restart(app, 4700, utc(4752), start=4776)
+        self.assertEqual(app._away_since, T0 + 4600)
 
     def test_the_gap_is_at_most_120_s_from_the_stop(self):
         for changed, kept in ((99, False), (100, True), (220, True), (220.5, False), (3700, False)):
@@ -869,6 +867,7 @@ class HomeAssistantRestart(unittest.TestCase):
         app = make_app(args={"away_min": 2})
         wifi_away(app, 60, old="unavailable")
         again = restart(app, 100, utc(341), start=350)
+        self.assertEqual(saved(again), {"tracker": TRACKER, "away_since": T0 + 341, "tracker_changed": T0 + 341})
         sight(again, 460.9)
         self.assertIsNone(again._win)
         sight(again, 461)
@@ -909,13 +908,13 @@ class HomeAssistantRestart(unittest.TestCase):
         wifi_away(app, 101, old="unavailable")
         self.assertNotIn("stopped_at", saved(app))
 
-    def test_a_stop_time_that_does_not_fit_is_not_used(self):
-        for stopped_at in (None, "x", True, [], math.nan, math.inf, -math.inf, 10 ** 400, T0 + 29):
-            with self.subTest(stopped_at):
-                again = write_state(make_app(), away_since=T0 - 500, tracker_changed=T0 + 30, stopped_at=stopped_at)
-                self.assertEqual(again._away_since, T0 + 60)
-        again = write_state(make_app(), away_since=T0 - 500, tracker_changed=T0 + 30, stopped_at=T0 + 40)
-        self.assertEqual(again._away_since, T0 - 500)
+    def test_saved_times_that_do_not_fit_the_stop_are_not_used(self):
+        times = {"away_since": T0 - 500, "tracker_changed": T0 + 30, "stopped_at": T0 + 40}
+        self.assertEqual(write_state(make_app(), **times)._away_since, T0 - 500)
+        cases = [{"stopped_at": v} for v in (None, "x", True, [], math.nan, math.inf, -math.inf, 10 ** 400, T0 + 29)]
+        for odd in cases + [{"tracker_changed": -math.inf}, {"tracker_changed": 0}, {"away_since": T0 + 41}]:
+            with self.subTest(odd):
+                self.assertEqual(write_state(make_app(), **{**times, **odd})._away_since, T0 + 60)
 
 
 class RestartEdges(unittest.TestCase):
