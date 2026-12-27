@@ -299,6 +299,7 @@ class WhatARunPulls(TheWorld):
         with patch.object(R, "fit", fit), patch.object(R, "load_app", load_app), \
                 patch.object(R, "replay_people", replay_people), \
                 patch.object(R, "held_out_robot", lambda *a: [1, 1, 1]), \
+                patch.object(R, "replay_robot", lambda *a: [1, 1, 1]), \
                 contextlib.redirect_stdout(io.StringIO()):
             candidate, message = R.retrain(self.box, self.LIVE, NOW)
         points, windows, table = seen["fit"]
@@ -521,11 +522,11 @@ class LandingGate(unittest.TestCase):
     ROBOT = [980, 980, 1000]
 
     def problems(self, landing):
-        return R.compare(self.PEOPLE, self.ROBOT, landing)
+        return R.compare(self.PEOPLE, self.ROBOT, self.ROBOT, landing)
 
     def test_without_landing_in_the_candidate_nothing_is_scored(self):
         self.assertEqual(self.problems(None), (self.problems(None)[0], []))
-        self.assertEqual(len(self.problems(None)[0]), 2)
+        self.assertEqual(len(self.problems(None)[0]), 3)
 
     def test_no_door_openings_is_no_evidence_and_fails(self):
         self.assertEqual(self.problems({"left": [0, 0, 0], "stray": [0, 0, 0]})[1],
@@ -534,7 +535,7 @@ class LandingGate(unittest.TestCase):
     def test_a_good_landing_passes_and_shows_its_lines(self):
         lines, problems = self.problems({"left": [0, 18, 20], "entered": [0, 5, 10], "stray": [40, 39, 40]})
         self.assertEqual(problems, [])
-        self.assertEqual([line.split()[1] for line in lines[2:]], ["left", "entered", "stray"])
+        self.assertEqual([line.split()[1] for line in lines[3:]], ["left", "entered", "stray"])
 
     def test_too_few_who_left_on_landing_fails(self):
         self.assertEqual(self.problems({"left": [0, 16, 20]})[1], ["landing left 80.0 % under 85 %"])
@@ -549,42 +550,46 @@ class LandingGate(unittest.TestCase):
 
 
 class Gate(unittest.TestCase):
-    """The candidate goes live only when no subject is more than MAX_DROP points worse and the held-out
-    robot rounds beat or match live."""
+    """The candidate goes live only when no subject is more than MAX_DROP points worse, the held-out
+    robot rounds included."""
 
     def people(self, live_right, candidate_right, rows=1000):
         return {("mikkel", "night"): [live_right, candidate_right, rows], ("claudia", "solo"): [900, 905, rows]}
 
     ROBOT_SAME = [980, 985, 1000]
 
-    def test_a_candidate_that_loses_no_more_than_a_point_anywhere_and_wins_the_robot_rounds_passes(self):
-        lines, problems = R.compare(self.people(950, 940), self.ROBOT_SAME)
+    def test_a_candidate_that_loses_no_more_than_a_point_anywhere_passes(self):
+        lines, problems = R.compare(self.people(950, 940), self.ROBOT_SAME, self.ROBOT_SAME)
         self.assertEqual(problems, [])
-        self.assertEqual(len(lines), 3)
+        self.assertEqual(len(lines), 4)
 
     def test_a_subject_more_than_a_point_worse_fails_and_is_named(self):
-        _, problems = R.compare(self.people(950, 939), self.ROBOT_SAME)
+        _, problems = R.compare(self.people(950, 939), self.ROBOT_SAME, self.ROBOT_SAME)
         self.assertEqual(problems, ["mikkel night 1.1 points worse than live"])
 
     def test_a_better_candidate_cannot_buy_back_a_subject_it_made_worse(self):
         people = self.people(950, 930)
         people["claudia", "solo"] = [900, 1000, 1000]
-        self.assertEqual(len(R.compare(people, self.ROBOT_SAME)[1]), 1)
+        self.assertEqual(len(R.compare(people, self.ROBOT_SAME, self.ROBOT_SAME)[1]), 1)
 
     def test_no_labelled_phone_rows_is_no_evidence_and_fails(self):
-        _, problems = R.compare({}, self.ROBOT_SAME)
+        _, problems = R.compare({}, self.ROBOT_SAME, self.ROBOT_SAME)
         self.assertEqual(problems, ["no labelled phone rows"])
 
-    def test_any_loss_on_the_held_out_robot_rounds_fails(self):
-        _, problems = R.compare(self.people(950, 950), [980, 973, 1000])
-        self.assertEqual(problems, ["held-out robot rounds 0.7 points worse than live"])
+    def test_the_robot_rounds_and_the_held_out_ones_may_each_lose_a_point_and_no_more(self):
+        for name, robot, held_out, expected in (
+                ("a point on both", [980, 970, 1000], [980, 970, 1000], []),
+                ("candidate worse", [980, 969, 1000], [980, 980, 1000], ["robot rounds 1.1 points worse than live"]),
+                ("fold worse", [980, 980, 1000], [980, 969, 1000], ["held-out robot 1.1 points worse than live"])):
+            with self.subTest(name):
+                self.assertEqual(R.compare(self.people(950, 950), robot, held_out)[1], expected)
 
-    def test_matching_live_on_the_held_out_robot_rounds_passes(self):
-        self.assertEqual(R.compare(self.people(950, 950), [980, 980, 1000])[1], [])
-
-    def test_no_held_out_robot_rows_is_no_evidence_and_fails(self):
-        _, problems = R.compare(self.people(950, 950), [0, 0, 0])
-        self.assertEqual(problems, ["no held-out robot rows"])
+    def test_no_robot_rows_is_no_evidence_and_fails(self):
+        for name, robot, held_out, expected in (
+                ("no rounds", [0, 0, 0], [0, 0, 0], ["no robot rounds rows", "no held-out robot rows"]),
+                ("no room could be held out", self.ROBOT_SAME, [0, 0, 0], ["no held-out robot rows"])):
+            with self.subTest(name):
+                self.assertEqual(R.compare(self.people(950, 950), robot, held_out)[1], expected)
 
     def test_each_day_with_new_windows_is_left_out_of_the_candidate_that_is_scored_on_it(self):
         day = R.DAY_S
@@ -594,18 +599,39 @@ class Gate(unittest.TestCase):
 
         def fit(pts, wins, table):
             fits.append(([p["win"] for p in pts], wins))
-            return {"fold": len(fits)}
+            return {"fold": len(fits), "stats": {"Kitchen": {"a": 0, "b": 0},
+                                                 "Bedroom": {"a": 0, "b": 0} if len(fits) == 1 else {"a": 0}}}
 
-        def replay_robot(app, config, truth, models, windows_of_the_day, rows):
-            replays.append((models[1], windows_of_the_day))
+        def replay_robot(app, config, truth, models, windows_of_the_day, rows, unscored):
+            replays.append((models[1]["fold"], windows_of_the_day, unscored))
             return [8, 9, 10]
 
+        candidate = {"stats": {"Kitchen": {"a": 0, "b": 0}, "Bedroom": {"a": 0, "b": 0}, "Landing": {"a": 0}}}
+
         with patch.object(R, "fit", fit), patch.object(R, "replay_robot", replay_robot):
-            total = R.held_out_robot(None, None, None, 1, points, windows, windows[2:], [], {})
+            total = R.held_out_robot(None, None, None, 1, candidate, points, windows, windows[2:], [], {})
         self.assertEqual(fits, [([0, 1, 3], [windows[0], windows[1], windows[3]]),
                                 ([0, 1, 2], [windows[0], windows[1], windows[2]])])
-        self.assertEqual(replays, [({"fold": 1}, [windows[2]]), ({"fold": 2}, [windows[3]])])
+        self.assertEqual(replays, [(1, [windows[2]], {"Landing"}), (2, [windows[3]], {"Bedroom", "Landing"})])
         self.assertEqual(total, [16, 18, 20])
+
+    def test_robot_rows_in_an_unscored_room_are_replayed_but_not_counted(self):
+        replayed = []
+
+        class Replay:
+            def __init__(self, app, doc, config):
+                self.doc = doc
+
+            def room(self, row):
+                replayed.append((self.doc, row["t"]))
+                return "Kitchen"
+
+        rooms = {110: "Kitchen", 120: "Bedroom"}
+        with patch.object(R, "Replay", Replay):
+            tally = R.replay_robot(None, None, types.SimpleNamespace(robot_room=rooms.get), ("live", "new"),
+                                   [(100, 200)], [{"t": 110}, {"t": 120}], {"Bedroom"})
+        self.assertEqual(tally, [1, 1, 1])
+        self.assertEqual(replayed, [("live", 110), ("new", 110), ("live", 120), ("new", 120)])
 
 
 SWAP_CUT_OFF = R.SWAP.replace('cat > "$1.tmp"', 'head -c 20 > "$1.tmp"')
