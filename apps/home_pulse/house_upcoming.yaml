@@ -146,7 +146,6 @@ HouseUpcoming:
     - title: Replace CookPerfect batteries
       area: kitchen
       due: 2026-12-27
-      icon: mdi:battery-low
 
   batteries:
     # action: replace (primary cells), recharge (swappable rechargeables), charge (built in).
