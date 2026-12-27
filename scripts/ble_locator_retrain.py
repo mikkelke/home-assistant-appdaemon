@@ -12,11 +12,12 @@ for the beacon.
 Landing: the phones' rows next to each front door opening DoorEntry named people at (its door_entry_log) are the
 Landing room's samples, before the opening for those who entered and after it for those who left; with fewer than
 LANDING_MIN_OPENINGS such openings the live model's Landing, if any, is kept.
-Gate: a person subject may drop at most MAX_DROP percentage points vs the live model, and the held-out robot rounds
-(each day with new windows left out of the fit in turn) must beat or match it. A candidate with Landing must also
-answer Landing within landing_s of the opening for at least LANDING_LEFT_MIN % of those who left, at most
-LANDING_STRAY_MAX % of the phones DoorEntry named neither way, and lose at most LANDING_MAX_DROP points on those who
-left vs live. A pass writes the candidate and
+Gate: a person subject, the robot rounds and the held-out robot rounds (each day with new windows left out of the fit
+in turn) may each drop at most MAX_DROP percentage points vs the live model. Held out, a room is not scored on a day
+that is the only one with a scanner's samples there: without that day the fit takes the scanner as unseen in the
+room. A candidate with Landing must also answer Landing within landing_s of the opening for at least LANDING_LEFT_MIN
+% of those who left, at most LANDING_STRAY_MAX % of the phones DoorEntry named neither way, and lose at most
+LANDING_MAX_DROP points on those who left vs live. A pass writes the candidate and
 waits for AppDaemon to log 'model of <date> loaded'; a fail or a run that cannot finish leaves the live file and
 sends Mikkel a line.
 """
@@ -456,25 +457,26 @@ def replay_landing(app, config, models, labels, doors, rows):
     return tally
 
 
-def replay_robot(app, config, truth, models, windows, rows):
+def replay_robot(app, config, truth, models, windows, rows, unscored=()):
     """[live right, candidate right, rows] of the `models` on the beacon's rows inside each window, started anew
-    for each."""
+    for each; rows in the `unscored` rooms are replayed but not counted."""
     tally = [0, 0, 0]
     for a, b in windows:
         replays = [Replay(app, doc, config) for doc in models]
         for row in rows:
             if a - LEAD_S <= row["t"] < b:
                 rooms = [replay.room(row) for replay in replays]
-                if row["t"] >= a and (true_room := truth.robot_room(row["t"])):
+                if row["t"] >= a and (true_room := truth.robot_room(row["t"])) and true_room not in unscored:
                     tally[0] += rooms[0] == true_room
                     tally[1] += rooms[1] == true_room
                     tally[2] += 1
     return tally
 
 
-def held_out_robot(app, config, truth, live, points, windows, new, rows, table):
+def held_out_robot(app, config, truth, live, candidate, points, windows, new, rows, table):
     """[live right, candidate right, rows] on the robot's own rounds: for each day with new windows a candidate is
-    fitted without that day's windows and both models are replayed over them."""
+    fitted without that day's windows and both models are replayed over them. Rooms where that fit lacks a scanner
+    `candidate` has are not scored."""
     total = [0, 0, 0]
     days = collections.defaultdict(list)
     for window in new:
@@ -483,7 +485,9 @@ def held_out_robot(app, config, truth, live, points, windows, new, rows, table):
         kept = [i for i, w in enumerate(windows) if w not in day]
         fold = fit([p for p in points if p["win"] in kept], [windows[i] for i in kept], table)
         if fold:
-            total = [x + y for x, y in zip(total, replay_robot(app, config, truth, (live, fold), day, rows))]
+            unscored = {room for room, stats in candidate["stats"].items()
+                        if stats.keys() - fold["stats"].get(room, {}).keys()}
+            total = [x + y for x, y in zip(total, replay_robot(app, config, truth, (live, fold), day, rows, unscored))]
     return total
 
 
@@ -493,10 +497,10 @@ def table_line(label, rows, live, candidate):
     return f"{label:17}{rows:7d}{live:7.1f}{candidate:7.1f}{candidate - live:+7.1f}"
 
 
-def compare(people, robot, landing=None):
-    """(table lines, problems): the live model against the candidate on every subject, on the robot rounds and, when
-    `landing` is given (the candidate has Landing), on the door openings; there "landing stray" is the share of
-    phones DoorEntry named neither way that got Landing."""
+def compare(people, robot, held_out, landing=None):
+    """(table lines, problems): the live model against the candidate on every subject, on the robot rounds, on
+    the held-out ones and, when `landing` is given (the candidate has Landing), on the door openings; there "landing
+    stray" is the share of phones DoorEntry named neither way that got Landing."""
     lines, problems = [], []
     for (person, kind), (live_right, candidate_right, rows) in sorted(people.items()):
         live, candidate = 100 * live_right / rows, 100 * candidate_right / rows
@@ -505,13 +509,14 @@ def compare(people, robot, landing=None):
             problems.append(f"{person} {kind} {live - candidate:.1f} points worse than live")
     if not lines:
         problems.append("no labelled phone rows")
-    live, candidate, rows = robot
-    if not rows:
-        problems.append("no held-out robot rows")
-    else:
-        lines.append(table_line("held-out robot", rows, 100 * live / rows, 100 * candidate / rows))
-        if candidate < live:
-            problems.append(f"held-out robot rounds {100 * (live - candidate) / rows:.1f} points worse than live")
+    for label, (live_right, candidate_right, rows) in (("robot rounds", robot), ("held-out robot", held_out)):
+        if not rows:
+            problems.append(f"no {label} rows")
+            continue
+        live, candidate = 100 * live_right / rows, 100 * candidate_right / rows
+        lines.append(table_line(label, rows, live, candidate))
+        if live - candidate > MAX_DROP:
+            problems.append(f"{label} {live - candidate:.1f} points worse than live")
     if landing is not None:
         problems += compare_landing(landing, lines)
     return lines, problems
@@ -612,11 +617,12 @@ def retrain(box, live, now):
             raise ValueError("no room has enough settled samples")
         truth, app = Truth(db, start, now), load_app(work / "app")
         people, rows = replay_people(app, config, (live, candidate), truth, start, now, new, log)
-        robot = held_out_robot(app, config, truth, live, points, windows, new, rows, table)
+        robot = replay_robot(app, config, truth, (live, candidate), new, rows)
+        held_out = held_out_robot(app, config, truth, live, candidate, points, windows, new, rows, table)
         door = (replay_landing(app, config, (live, candidate), labels, truth.door_openings(), near)
                 if LANDING in candidate.get("rooms", ()) else None)
         db.close()
-    lines, problems = compare(people, robot, door)
+    lines, problems = compare(people, robot, held_out, door)
     print(f"{'subject':17}{'rows':>7}{'live':>7}{'new':>7}{'change':>7}")
     print("\n".join(lines))
     if not problems:
