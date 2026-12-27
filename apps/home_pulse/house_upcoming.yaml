@@ -143,6 +143,10 @@ HouseUpcoming:
   # The row shows from the day before, timed at 09:00 on the day, then untimed until a Done tap, which
   # takes it away for good.
   once:
+    - title: Replace CookPerfect batteries
+      area: kitchen
+      due: 2026-12-27
+      icon: mdi:battery-low
 
   batteries:
     # action: replace (primary cells), recharge (swappable rechargeables), charge (built in).
