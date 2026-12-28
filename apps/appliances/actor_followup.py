@@ -31,8 +31,7 @@ it, and the other way round: a final verdict that names nobody gets the other si
 same_as_starter or same_as_emptier. A pending emptying verdict waits for its follow-up first.
 
 A starter named by ble_start (the phones at the machine as its door closed) is the one name a
-programme confirmation replaces. Whenever a programme confirmation or an emptier names someone
-else, the line "Fast BLE name <x> contradicted by <method> <y>" is logged.
+programme confirmation replaces. Only a conflicting programme confirmation triggers a warning.
 """
 
 import json
@@ -53,12 +52,10 @@ class ActorFollowupMixin:
     ACTOR_FOLLOWUP_SLACK_S = 5
     ACTOR_PAIRED = False
 
-    def _check_fast_name(self, start, person, method):
-        """Log when `start`, a starter verdict, came from ble_start and `person` (named by `method`)
-        is someone else."""
+    def _check_fast_name(self, start, person):
         start = start or {}
         if start.get("method") == "ble_start" and person and start.get("person") and person != start["person"]:
-            self.log(f"Fast BLE name {start['person']} contradicted by {method} {person}", level="WARNING")
+            self.log(f"Fast BLE name {start['person']} contradicted by programme_confirmed {person}", level="WARNING")
 
     def _paired_actor(self, verdict, person, method):
         """`verdict` naming `person` by `method` when it names nobody and `person` was home for it,
@@ -83,9 +80,7 @@ class ActorFollowupMixin:
         the emptier, or None. That one is also set as _cycle_actor."""
         named = (self._cycle_actor or {}).get("person")
         record = self._unemptied_record(record_ts) if saved and not named else None
-        start = self._cycle_actor if named else ((record or {}).get("attribution") or {}).get("start")
-        self._check_fast_name(start, (actor_empty or {}).get("person"), "emptier")
-        starter = (self._cycle_actor or {}).get("person") or (record or {}).get("started_by")
+        starter = named or (record or {}).get("started_by")
         actor_empty = actor_empty or {}
         if actor_empty.get("pending_until"):
             return actor_empty, None
@@ -208,7 +203,7 @@ class ActorFollowupMixin:
             if verdict.get("method") != "dashboard_action" or not verdict.get("person"):
                 return
             if self.state in ("Running", "Paused"):
-                self._check_fast_name(self._cycle_actor, verdict["person"], "programme_confirmed")
+                self._check_fast_name(self._cycle_actor, verdict["person"])
                 held = self._cycle_actor or {}
                 if held.get("person") and (held.get("method") != "ble_start" or held["person"] == verdict["person"]):
                     return
@@ -240,7 +235,7 @@ class ActorFollowupMixin:
             return False
         attribution = record.get("attribution") if isinstance(record.get("attribution"), dict) else {}
         if record.get("started_by"):
-            self._check_fast_name(attribution.get("start"), verdict.get("person"), "programme_confirmed")
+            self._check_fast_name(attribution.get("start"), verdict.get("person"))
             return False
         anchor = (attribution.get("start") or {}).get("anchor") or verdict.get("anchor")
         attribution["start"] = dict(verdict, anchor=anchor)
@@ -282,7 +277,6 @@ class ActorFollowupMixin:
         if not isinstance(empty, dict) or empty.get("anchor") != anchor or record.get("emptied_by") is not None:
             self.log("Emptied follow-up: the newest record is not this emptying's - leaving it", level="DEBUG")
             return None
-        self._check_fast_name(attribution.get("start"), verdict.get("person"), "emptier")
         verdict = self._paired_actor(verdict, record.get("started_by"), "same_as_starter")
         record["emptied_by"] = verdict.get("person")
         attribution["empty"] = verdict

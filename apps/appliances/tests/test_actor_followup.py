@@ -445,6 +445,14 @@ class StarterIsEmptier(unittest.TestCase):
             _, record = self.follow_up(tmp, emptied_record(), verdict("kristine", "ble_proximity"))
             self.assertEqual((record["started_by"], record["emptied_by"]), ("mikkel", "kristine"))
 
+    def test_late_emptier_keeps_both_names_without_a_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cycle = emptied_record()
+            cycle["attribution"]["start"] = verdict("mikkel", "ble_start")
+            host, record = self.follow_up(tmp, cycle, verdict("claudia", "ble_proximity"))
+            self.assertEqual((record["started_by"], record["emptied_by"]), ("mikkel", "claudia"))
+            self.assertFalse([m for _, m in host.logs if m.startswith("Fast BLE name")])
+
     def test_nobody_on_either_side_stays_nobody(self):
         with tempfile.TemporaryDirectory() as tmp:
             host, record = self.follow_up(tmp, emptied_record(started_by=None), verdict(reason="multi_occupant"))
@@ -1347,15 +1355,16 @@ class FastBleStarter(unittest.TestCase):
             self.assertEqual(host._cycle_actor["method"], "ble_start")
             self.assertFalse([m for _, m in host.logs if m.startswith("Fast BLE name")])
 
-    def test_another_emptier_is_logged_as_a_contradiction(self):
+    def test_another_emptier_keeps_both_names_without_a_warning(self):
         with tempfile.TemporaryDirectory() as tmp:
             host = Host(tmp)
             host.ACTOR_PAIRED = True
             host._cycle_actor = verdict("mikkel", "ble_start")
 
-            host._pair_emptier(verdict("claudia", "ble_proximity"), saved=False)
+            empty, _ = host._pair_emptier(verdict("claudia", "ble_proximity"), saved=False)
 
-            self.assertIn(("WARNING", "Fast BLE name mikkel contradicted by emptier claudia"), host.logs)
+            self.assertEqual((host._cycle_actor["person"], empty["person"]), ("mikkel", "claudia"))
+            self.assertFalse([m for _, m in host.logs if m.startswith("Fast BLE name")])
 
     def test_a_follow_up_answer_still_pending_arms_the_next_follow_up(self):
         with tempfile.TemporaryDirectory() as tmp:
