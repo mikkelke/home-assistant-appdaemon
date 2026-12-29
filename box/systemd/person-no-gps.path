@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch Home Assistant's person list for added trackers
+
+[Path]
+PathChanged=/data/homeassistant/.storage/person
+
+[Install]
+WantedBy=paths.target

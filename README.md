@@ -109,6 +109,14 @@ the same token.
 - After the start limit or a request the host could not delete, the path unit stays failed:
   `sudo systemctl reset-failed ma-restart.service ma-restart.path && sudo systemctl start ma-restart.path`.
 
+`person-no-gps` keeps phone GPS out of `person.*`, so home follows Wi-Fi only. Home Assistant adds
+the app's GPS tracker to the person whenever the app registers anew; the path unit sees the
+change and removes it. The tracker entity keeps logging. It also runs at boot and retries
+every minute until Home Assistant answers.
+
+- Install: copy `person-no-gps` to `/usr/local/sbin` (0755) and its two units to
+  `/etc/systemd/system`, then `sudo systemctl enable --now person-no-gps.path person-no-gps.service`.
+
 ## Private archives
 
 The doorbell archive (`apps/intercom/abb_welcome_bridge.*`, plus the ABB Welcome

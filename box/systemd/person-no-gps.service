@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep phone GPS trackers out of Home Assistant person entities
+After=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/person-no-gps
+Restart=on-failure
+RestartSec=60
+TimeoutStartSec=200
+
+[Install]
+WantedBy=multi-user.target
