@@ -468,6 +468,14 @@ def stick_push_text(row):
 # ---------------------------------------------------------------- daily push
 
 
+def daily_digest(conditions, pushed, now):
+    """Repeat outstanding plant reminders on each new house date."""
+    today = house_date(now)
+    sent = {key for key, at in pushed.items()
+            if not key.startswith("plant:") or house_date(parse_iso(at) or now) >= today}
+    return digest(conditions, sent)
+
+
 def digest(conditions, pushed):
     """One push for the open conditions not pushed yet in their episode: `conditions` is
     [(title, push key or None)] in row order."""

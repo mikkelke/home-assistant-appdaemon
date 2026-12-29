@@ -1534,7 +1534,7 @@ class Rober2EstimateTests(unittest.TestCase):
 
 class PlantTests(unittest.TestCase):
     """Houseplants: a soil moisture sensor opens the plant's watering row at or under its dry level and
-    closes it five points above; the daily push names it once an episode. The behaviour tests run on
+    closes it five points above; the daily push names it while dry. The behaviour tests run on
     SAMPLE_PLANT whatever the yaml lists, and the last three run every plant the yaml lists."""
 
     ROW = "maint:plant:strelitzia"
@@ -1652,19 +1652,25 @@ class PlantTests(unittest.TestCase):
         self.assertNotIn(self.ROW, rows(reloaded))
         self.assertEqual(reloaded._plant_latches, {})
 
-    def test_pushed_once_an_episode_and_again_once_it_was_watered_and_dried_out(self):
+    def test_a_dry_plant_repeats_daily_until_wet_even_after_reload(self):
         app = self.make()
         fire(app, MOISTURE, full("12"))
-        for _ in range(3):
-            self.push(app)
-            tick(app, DAY)
+        self.push(app)
         self.assertEqual(len(app.notifier.sent), 1)
-        fire(app, MOISTURE, full("30"))
+        app = self.make(app.states, state_dir=app.state_dir, now=app.now)
+        self.push(app)
+        self.assertEqual(app.notifier.sent, [])
+        for _ in range(2):
+            tick(app, DAY)
+            self.push(app)
+            self.push(app)
+        fire(app, MOISTURE, full("20"))
         tick(app, DAY)
         self.push(app)
+        self.assertEqual([s["message"] for s in app.notifier.sent], ["Water the Strelitzia"] * 2)
         fire(app, MOISTURE, full("14"))
         self.push(app)
-        self.assertEqual([s["message"] for s in app.notifier.sent], ["Water the Strelitzia"] * 2)
+        self.assertEqual(len(app.notifier.sent), 3)
 
     def test_the_amount_to_pour_is_in_the_title_and_the_push_but_not_the_detail(self):
         poured = {**SAMPLE_PLANT, "water": 3}
@@ -1836,7 +1842,7 @@ class PlantTests(unittest.TestCase):
 
 class TimedPlantTests(unittest.TestCase):
     """Houseplants watered by the calendar: a tapped task counted in days, seeded at first sight, without a
-    row until the day before it is due, then dated, then untimed and pushed once; Done starts over and undo
+    row until the day before it is due, then dated, then untimed and pushed daily; Done starts over and undo
     takes it back. The behaviour tests run on SAMPLE_TIMED whatever the yaml lists, and the last two run
     every plant it lists."""
 
@@ -1882,7 +1888,7 @@ class TimedPlantTests(unittest.TestCase):
         self.assertEqual(reloaded._anchors, app._anchors)
         self.assertEqual(rows(reloaded)[self.ROW], rows(app)[self.ROW])
 
-    def test_it_turns_due_on_the_day_untimed_and_is_pushed_once(self):
+    def test_it_turns_due_on_the_day_and_repeats_daily_until_done(self):
         app = self.make()
         tick(app, 9 * DAY)
         self.assertEqual(rows(app)[self.ROW]["detail"], "1 day left, 24.10")
@@ -1896,10 +1902,15 @@ class TimedPlantTests(unittest.TestCase):
         self.push(app)
         self.assertEqual([(s["title"], s["message"]) for s in app.notifier.sent],
                          [("Maintenance due", "Water the Monstera: 1 L")])
-        tick(app, 2 * DAY)
+        tick(app, DAY)
         self.assertEqual(rows(app)[self.ROW]["detail"], "due since 24.10")
         self.push(app)
-        self.assertEqual(len(app.notifier.sent), 1)
+        self.push(app)
+        self.assertEqual(len(app.notifier.sent), 2)
+        self.done(app)
+        tick(app, DAY)
+        self.push(app)
+        self.assertEqual(len(app.notifier.sent), 2)
 
     def test_the_dated_row_and_the_due_row_both_carry_the_notes_and_the_picture_key(self):
         plant = {**SAMPLE_TIMED, "aka": "Big leaves with holes", "where": "By the dock", "photo": "monstera"}
