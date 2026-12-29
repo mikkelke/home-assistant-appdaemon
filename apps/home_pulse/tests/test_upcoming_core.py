@@ -1,5 +1,5 @@
 # tests/test_upcoming_core.py - the sensor.house_upcoming row schema: strings only, ASCII, order,
-# overflow, lease, the picture key of a maintenance row and the thickness of the ice bath's ice.
+# lease, the picture key of a maintenance row and the thickness of the ice bath's ice.
 # Run from repo root: python3 -m unittest discover -s apps/home_pulse/tests
 
 import json
@@ -265,22 +265,11 @@ class FinalizeTests(unittest.TestCase):
         rows = [battery(1), {"id": "x", "kind": "maint", "title": 3}]
         self.assertEqual(len(core.finalize_rows(rows)), 1)
 
-    def test_overflow_folds_the_batteries_that_do_not_fit_into_one_row(self):
-        rows = [battery(i) for i in range(40)]
-        rows.append(core.make_row("maint:rober2:filter", "maint", "Rober2 filter", "replace", audience="admin"))
-        out = core.finalize_rows(rows)
-        self.assertEqual(len(out), core.MAX_ROWS)
-        more = [row for row in out if row["id"] == core.OVERFLOW_ID]
-        self.assertEqual(len(more), 1)
-        shown = sum(1 for row in out if row["id"].startswith(core.BATTERY_ID_PREFIX))
-        self.assertEqual(more[0]["title"], f"{40 - shown} more devices")
-        self.assertIn("maint:rober2:filter", [row["id"] for row in out])
-        self.assertTrue(all(core.is_valid_row(row) for row in out))
-
-    def test_thirty_rows_need_no_overflow(self):
-        out = core.finalize_rows([battery(i) for i in range(core.MAX_ROWS)])
-        self.assertEqual(len(out), core.MAX_ROWS)
-        self.assertNotIn(core.OVERFLOW_ID, [row["id"] for row in out])
+    def test_battery_forecasts_never_displace_untimed_tasks_or_lose_their_dates(self):
+        forecasts = [dict(battery(i), at=core.utc_iso(NOW + timedelta(days=i))) for i in range(40)]
+        offline = battery(41)
+        task = core.make_row("maint:rober2:filter", "maint", "Rober2 filter", "replace", audience="admin")
+        self.assertEqual(core.finalize_rows([task, offline, *reversed(forecasts)]), forecasts + [offline, task])
 
     def test_canonical_json_ignores_key_order(self):
         a = [{"id": "a", "kind": "rain", "title": "t", "icon": "mdi:x"}]

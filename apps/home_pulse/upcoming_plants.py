@@ -30,7 +30,7 @@ RISE_SETTLE, and HouseUpcoming tells the house events feed. No row depends on it
 A calendar plant is a tapped task counted in days, like the dishwasher's filters (upcoming_runs, whose
 anchors, Done and undo it uses): the anchor says when it was last watered, seeded at the moment the plant
 is first seen. It has no row until LEAD_DAYS house days before the house day that is `every_days` after
-the anchor's, so plants weeks away do not crowd the timeline or its row cap. From then on the row is
+the anchor's, so plants weeks away do not crowd the timeline. From then on the row is
 timed at DUE_TIME on the due day, and once that day has come it is untimed and due, with a push key for
 the episode, which is the anchor's time. A Done tap starts the interval over.
 """

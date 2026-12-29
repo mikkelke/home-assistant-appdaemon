@@ -24,7 +24,6 @@ import json
 import re
 from datetime import timedelta, timezone
 
-MAX_ROWS = 30
 TEXT_MAX = 60
 CHIP_MAX = 30
 NAME_MAX = 40
@@ -37,7 +36,6 @@ STEP_MAX = 150
 ITEMS_MAX = 20
 ID_MAX = 120
 BATTERY_ID_PREFIX = "maint:battery:"
-OVERFLOW_ID = "maint:more"
 
 _SPACE = re.compile(r"\s+")
 _PHOTO = re.compile(r"[a-z0-9_]+")
@@ -175,18 +173,7 @@ def _sort_key(row):
 
 
 def finalize_rows(rows):
-    """Valid rows in publish order. Past MAX_ROWS the battery rows that do not fit fold into one
-    "N more devices" row, so the cap never hides that maintenance exists."""
-    rows = sorted((row for row in rows if is_valid_row(row)), key=_sort_key)
-    if len(rows) <= MAX_ROWS:
-        return rows
-    batteries = [row for row in rows if row["id"].startswith(BATTERY_ID_PREFIX)]
-    others = [row for row in rows if not row["id"].startswith(BATTERY_ID_PREFIX)]
-    room = max(0, MAX_ROWS - len(others) - 1)
-    hidden = len(batteries) - room
-    overflow = make_row(OVERFLOW_ID, "maint", f"{hidden} more devices", "batteries or offline",
-                        icon="mdi:battery-alert-variant-outline", audience="admin")
-    return sorted(others + batteries[:room] + [overflow], key=_sort_key)
+    return sorted((row for row in rows if is_valid_row(row)), key=_sort_key)
 
 
 def canonical(rows):
