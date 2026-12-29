@@ -473,7 +473,8 @@ def daily_digest(conditions, pushed, now):
     today = house_date(now)
     sent = {key for key, at in pushed.items()
             if not key.startswith("plant:") or house_date(parse_iso(at) or now) >= today}
-    return digest(conditions, sent)
+    new_first = sorted(conditions, key=lambda item: item[1] in pushed)
+    return digest(new_first, sent)
 
 
 def digest(conditions, pushed):
