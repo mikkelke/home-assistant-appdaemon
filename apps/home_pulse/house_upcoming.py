@@ -845,7 +845,7 @@ class HouseUpcoming(hass.Hass):
     def _push_digest(self):
         now = self.get_now()
         self._pushed = maint.prune_pushed(self._pushed, now)
-        found = maint.digest(self._conditions, self._pushed)
+        found = maint.daily_digest(self._conditions, self._pushed, now)
         if found and "push" not in self._handoff:
             self._handoff["push"] = None
             self.create_task(self._send_digest(found))

@@ -426,6 +426,20 @@ class DigestTests(unittest.TestCase):
         pushed = {key: "2026-10-14T07:00:00+00:00" for key in found["keys"]}
         self.assertIsNone(maint.digest(conditions, {**pushed, "b": "x"}))
 
+    def test_only_plants_repeat_at_the_next_copenhagen_date(self):
+        conditions = [("Water", "plant:a"), ("Clean", "clean")]
+        pushed = {"plant:a": "2026-10-14T21:59:00Z", "clean": "2026-10-14T21:59:00Z"}
+        midnight = datetime(2026, 10, 14, 22, tzinfo=timezone.utc)
+        self.assertIsNone(maint.daily_digest(conditions, pushed, midnight - MIN))
+        self.assertEqual(maint.daily_digest(conditions, pushed, midnight)["keys"], ["plant:a"])
+
+    def test_repeated_plants_leave_the_first_names_for_new_alerts(self):
+        plants = [("Water " + name, "plant:" + name) for name in ("A", "B", "C")]
+        pushed = {key: core.utc_iso(T0 - DAY) for _, key in plants}
+        found = maint.daily_digest(plants + [("Battery", "battery")], pushed, T0)
+        self.assertEqual(found["message"], "Battery, Water A, Water B +1")
+        self.assertEqual(found["keys"], ["battery", "plant:A", "plant:B", "plant:C"])
+
     def test_pushed_keys_are_kept_half_a_year(self):
         pushed = {"old": core.utc_iso(T0 - 181 * DAY), "new": core.utc_iso(T0 - 179 * DAY)}
         self.assertEqual(set(maint.prune_pushed(pushed, T0)), {"new"})
