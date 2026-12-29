@@ -137,6 +137,7 @@ HouseUpcoming:
     - {name: Snake plant bathroom, area: bathroom, water: 0.5, every_days: 35, feed: summer, aka: "Tall dark-green striped leaves", where: "Mikkel's bathroom, under the thermostat", photo: snake_plant_bathroom}
     - {name: Aloe, area: living_room, water: 0.3, every_days: 35, feed: summer, aka: "Spiky succulent with toothed leaves", where: "Top of the glass cabinet, living room", photo: aloe}
     - {name: Cactus, area: bathroom, water: 0.1, every_days: 42, feed: summer, aka: "Small column cactus", where: "Laundry cart in Mikkel's bathroom", photo: cactus}
+    - {name: Pineapple, area: bathroom, water: 0.1, every_days: 14, feed: summer, aka: "Pineapple top", where: "Laundry cart in Mikkel's bathroom", photo: pineapple}
 
   # One-off tasks: due is the day (yyyy-mm-dd), title is required, detail, area and icon are optional.
   # The row shows from the day before, timed at 09:00 on the day, then untimed until a Done tap, which
