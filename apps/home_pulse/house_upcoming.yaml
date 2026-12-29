@@ -122,7 +122,7 @@ HouseUpcoming:
   # succulents) means from March to September only, and then at most every 28 days.
   plants:
     - {moisture: sensor.strelitzia_moisture, name: Strelitzia, area: dining_room, dry: 15, water: 3, conductivity: sensor.strelitzia_conductivity, aka: "Bird of paradise, the big banana-leaf plant", where: "Floor by the facade, between kitchen and dining", photo: strelitzia}
-    - {moisture: sensor.philodendron_moisture, name: Philodendron, area: dining_room, dry: 20, water: 0.5, conductivity: sensor.philodendron_conductivity, aka: "Hanging plant, heart-shaped leaves", where: "Dining room, south-east corner", photo: philodendron}
+    - {moisture: sensor.philodendron_moisture, name: Philodendron, area: dining_room, dry: 23, water: 0.5, conductivity: sensor.philodendron_conductivity, aka: "Hanging plant, heart-shaped leaves", where: "Dining room, south-east corner", photo: philodendron}
     - {moisture: sensor.pothos_moisture, name: Pothos, area: living_room, dry: 15, water: 0.4, conductivity: sensor.pothos_conductivity, aka: "Hanging plant, white-speckled leaves", where: "Living room corner, above the sofa", photo: pothos}
     - {moisture: sensor.ivy_moisture, name: Ivy, area: kitchen, dry: 20, water: 0.3, conductivity: sensor.ivy_conductivity, aka: "Small trailing ivy", where: "Top of the wine fridge", photo: ivy}
     - {moisture: sensor.alocasia_soil_moisture, name: Alocasia, area: living_room, dry: 30, water: 0.7, aka: "Arrow-shaped dark leaves, white veins", where: "Living room corner by the terrace door", photo: alocasia}
