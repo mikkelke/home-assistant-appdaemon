@@ -166,7 +166,9 @@ a resident's confirmation and a successful physical action.
 - **Freshness/audience:** [row schema](../apps/home_pulse/upcoming_core.py) owns the renewable
   `expires` lease and audience fields. The dashboard must drop expired needs and respect
   their audience; display is not proof of delivery or resolution.
-- **Feedback:** Done/Undo persist task anchors. Inferred watering or unloading, a Done tap,
+- **Feedback:** Done/Undo persist task anchors. Admins fire the events directly; a named user
+  closes a coffee row through [script.coffee_maintenance](../config/appliances/coffee_maintenance.yaml),
+  which accepts only the two coffee rows. Inferred watering or unloading, a Done tap,
   and verified physical work are different evidence. An event report must describe a real
   action/transition, not startup reassertion. UI event type currently partly depends on icons.
 - **Proof:** [upcoming](../apps/home_pulse/tests/test_house_upcoming.py),

@@ -1,0 +1,35 @@
+coffee_maintenance:
+  alias: Coffee maintenance
+  description: Marks a coffee machine maintenance task done, or takes that back, for a
+    user who is not an administrator.
+  icon: mdi:coffee-maker-check
+  mode: queued
+  fields:
+    row:
+      required: true
+      selector:
+        select:
+          options:
+            - maint:coffee:rinse
+            - maint:coffee:burrs
+    action:
+      required: true
+      selector:
+        select:
+          options:
+            - done
+            - undo
+  sequence:
+    - if: "{{ row not in ['maint:coffee:rinse', 'maint:coffee:burrs'] or action not in ['done', 'undo'] }}"
+      then:
+        - stop: Unknown coffee task or action
+          error: true
+    - if: "{{ action == 'done' }}"
+      then:
+        - event: house_upcoming_done
+          event_data:
+            row: "{{ row }}"
+      else:
+        - event: house_upcoming_undo
+          event_data:
+            row: "{{ row }}"

@@ -243,10 +243,12 @@ class ValidRowTests(unittest.TestCase):
         for bad in ("true", "", "Skip", True):
             self.assertFalse(self.valid(next=bad), bad)
 
-    def test_maintenance_rows_must_be_admin(self):
+    def test_maintenance_rows_must_name_an_audience(self):
         row = {"id": "maint:rober2:filter", "kind": "maint", "icon": "mdi:robot-vacuum", "title": "Rober2 filter"}
         self.assertFalse(core.is_valid_row(row))
         self.assertTrue(core.is_valid_row({**row, "audience": "admin"}))
+        self.assertTrue(core.is_valid_row({**row, "audience_users": ["Claudia"]}))
+        self.assertFalse(core.is_valid_row({**row, "audience_users": []}))
 
 
 class FinalizeTests(unittest.TestCase):

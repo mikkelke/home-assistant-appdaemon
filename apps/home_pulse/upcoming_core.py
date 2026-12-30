@@ -8,7 +8,8 @@ Entity shape:
 
 Row fields: ``id`` (stable), ``kind`` (rain | maint; any weather row is rain), ``at`` (UTC ISO, absent =
 untimed), ``icon``, ``title``, ``detail``, ``chip``, ``area`` (HA area id a tap opens),
-``audience`` ("admin", or "user" with the exact HA ``audience_user_id``) or ``audience_users`` (HA display names), ``next`` ("skip": the
+``audience`` ("admin", or "user" with the exact HA ``audience_user_id``) or ``audience_users`` (HA display names; admins
+see those rows too, and a named user may press Done), ``next`` ("skip": the
 dashboard's next chip passes the row over). A maintenance row may carry what its sheet shows, and
 a tap on such a row opens that sheet instead of its room: ``info`` (short lines), ``steps`` (what
 to do, in order) with ``warn`` (the safety note), ``done`` ("tap": a Done button, which fires
@@ -163,7 +164,7 @@ def is_valid_row(row):
             return False
         if not all(isinstance(name, str) and name and _is_ascii_text(name, NAME_MAX) for name in users):
             return False
-    if row["kind"] == "maint" and row.get("audience") not in ("admin", "user"):
+    if row["kind"] == "maint" and "audience" not in row and "audience_users" not in row:
         return False
     return True
 

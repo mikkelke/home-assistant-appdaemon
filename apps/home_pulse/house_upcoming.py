@@ -130,6 +130,7 @@ class HouseUpcoming(hass.Hass):
         self.run_areas = {"washer": self.washer_area, "dishwasher": dishwasher.get("area", "kitchen"),
                           "dryer": dryer.get("area", self.washer_area), "coffee": coffee.get("area", "kitchen"),
                           "stick": stick.get("area", "kitchen")}
+        self.run_users = {"coffee": coffee.get("users")}
         self.feedback_files = {
             name: Path(cfg.get("feedback_file") or here.parent / "appliances" / f"{name}_feedback.json")
             for name, cfg in (("washer", washer), ("dishwasher", dishwasher), ("dryer", dryer))
@@ -563,7 +564,7 @@ class HouseUpcoming(hass.Hass):
             self._anchors = anchors
             self._save_state(force=True)
         counted = runs.statuses(ledgers, self._anchors, now, self.run_tasks, due=due)
-        return runs.rows(counted, now, self.run_areas, self._starts(now))
+        return runs.rows(counted, now, self.run_areas, self._starts(now), self.run_users)
 
     def _starts(self, now):
         """{task key: start} for the drum clean and the hygiene run, which a row uses once due."""

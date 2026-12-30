@@ -234,7 +234,7 @@ def _log_detail(status, now):
     return fit_parts([since, last])
 
 
-def _row(status, now, area, start):
+def _row(status, now, area, start, users=None):
     task, when = status.task, status.when
     tapped = task.confirmed is None
     at, key, at_now = None, None, False
@@ -255,16 +255,19 @@ def _row(status, now, area, start):
         key = f"{task.key}:{utc_iso(when)}" if when else None
         info.append(start.basis)
     guide = GUIDES[task.key]
-    row = make_row(row_id(task), "maint", task.title, detail, at=at, icon=task.icon, area=area, audience="admin",
+    row = make_row(row_id(task), "maint", task.title, detail, at=at, icon=task.icon, area=area,
+                   audience=None if users else "admin", audience_users=users,
                    skip_next=at_now or task.interval is None, tap_done=tapped, info=info,
                    steps=guide.steps, warn=guide.warn)
     return row, key
 
 
-def rows(found, now, areas, starts=None):
+def rows(found, now, areas, starts=None, users=None):
     """[(row, push key)] for the tasks in `found` (statuses), one row each. `starts` maps a task key to
     the upcoming_drum start for the tasks timed at their cheapest start once due: a Start, or the drum
-    clean's (when, what it saves, whether that is now)."""
-    starts = starts or {}
-    return [_row(status, now, areas.get(status.task.appliance), starts.get(status.task.key))
+    clean's (when, what it saves, whether that is now). `users` maps an appliance to the HA display names
+    its rows are for; the rows of any other appliance are for admins only."""
+    starts, users = starts or {}, users or {}
+    return [_row(status, now, areas.get(status.task.appliance), starts.get(status.task.key),
+                 users.get(status.task.appliance))
             for status in found.values()]

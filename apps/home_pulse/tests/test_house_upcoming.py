@@ -1054,6 +1054,16 @@ class CoffeeRowTests(unittest.TestCase):
         saved = state_file(app)["done"]
         self.assertEqual(saved["coffee:rinse"], {"at": core.utc_iso(NOW), "runs": 40, "seed": True})
 
+    def test_configured_users_get_the_coffee_rows_and_no_others(self):
+        app = make_app(ledgers={"coffee": coffee_brews(40), "dishwasher": []},
+                       coffee={"users": ["Mikkel", "Claudia"]})
+        shown = rows(app)
+        for key in ("maint:coffee:rinse", "maint:coffee:burrs"):
+            self.assertEqual(shown[key]["audience_users"], ["Mikkel", "Claudia"])
+            self.assertNotIn("audience", shown[key])
+        self.assertEqual({key for key, row in shown.items() if "audience_users" in row},
+                         {"maint:coffee:rinse", "maint:coffee:burrs"})
+
     def test_an_empty_ledger_seeds_them_too(self):
         app = make_app(ledgers={"coffee": []})
         self.assertIn("maint:coffee:rinse", rows(app))
