@@ -48,6 +48,7 @@ RoomActive:
     kitchen:
       witnesses:
         - { entity: binary_sensor.kitchen_presence_presence,      tier: room }
+        - { entity: binary_sensor.coffee_bar_presence_presence,   tier: spot }
         - { entity: binary_sensor.kitchen_presence_pir_detection, tier: channel }
     living_room:
       witnesses:
