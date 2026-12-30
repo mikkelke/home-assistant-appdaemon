@@ -153,10 +153,10 @@ darkness_calculator:
     bathroom: binary_sensor.bathroom_active
     # binary_sensor.bedroom_active already ORs in the bed mats and strip.
     bedroom: binary_sensor.bedroom_active
-    # family_room is a combined grouping (not one of the 9 RoomActive zones) - left
-    # on the raw PIR composites, not migrated.
+    # family_room is a combined grouping (not one of the 9 RoomActive zones). Kitchen uses
+    # the zone signal because the raw composite lacks the coffee bar radar.
     family_room:
-      - binary_sensor.kitchen_pir_presence
+      - binary_sensor.kitchen_active
       - binary_sensor.living_room_pir_presence
       - binary_sensor.dining_room_pir_presence
       - binary_sensor.hallway_pir_presence   # hallway is an area of the same big room
