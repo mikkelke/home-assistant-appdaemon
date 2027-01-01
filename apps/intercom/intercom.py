@@ -16,6 +16,8 @@ import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 ABB_PRESS_FRESHNESS_S = 10
 # The ESP answers a back door press in about 0.4 s when it answers at all.
 BACK_DOOR_ANSWER_S = 1.5
+# A deadline AppDaemon runs this late must not open the door: the person may have left.
+BACK_DOOR_STALE_S = 4
 # A street ring this recent may still hold the ABB gateway's one call slot.
 STREET_RING_WINDOW_S = 90
 
@@ -1064,6 +1066,8 @@ class Intercom(hass.Hass):
             return  # answered, or replaced by a newer press
         self._back_press_at = None
         now = self.get_now()
+        if (now - kwargs["press_ts"]).total_seconds() > BACK_DOOR_STALE_S or self.get_state(self.back_lock) != "locked":
+            return
         rings = [self.last_trigger_at.get(sensor) for sensor in (self.front_sensor, self.back_sensor)]
         if any(at and (now - at).total_seconds() < STREET_RING_WINDOW_S for at in rings):
             self.log("BACK-DOOR no answer, left to the recent street ring", level="INFO")

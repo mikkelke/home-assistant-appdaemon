@@ -1177,8 +1177,8 @@ class BackDoorFallbackTests(unittest.TestCase):
             "metadata": {"context": {"user_id": user}},
         }, {})
 
-    def _expire(self):
-        self.clock.at += timedelta(seconds=1.5)
+    def _expire(self, seconds=1.5):
+        self.clock.at += timedelta(seconds=seconds)
         timers, self.timers = self.timers, []
         for callback, _, kwargs in timers:
             callback(kwargs)
@@ -1209,6 +1209,15 @@ class BackDoorFallbackTests(unittest.TestCase):
             self.states["lock.back"] = state
             self._press(app)
         self.assertEqual(self.timers, [])
+
+    def test_a_late_deadline_or_a_lock_no_longer_locked_opens_nothing(self):
+        for seconds, state in ((60, "locked"), (1.5, "unavailable")):
+            with self.subTest(seconds=seconds, state=state):
+                app = self._app()
+                self._press(app)
+                self.states["lock.back"] = state
+                self._expire(seconds)
+                self.assertEqual(self.calls, [])
 
     def test_two_quick_presses_get_one_abb_press(self):
         app = self._app()
