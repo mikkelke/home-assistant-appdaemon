@@ -14,6 +14,12 @@ import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 # "is this a live press at all" and "is it OUR own press" (see
 # _own_abb_press_at).
 ABB_PRESS_FRESHNESS_S = 10
+# The ESP answers a back door press in about 0.4 s when it answers at all.
+BACK_DOOR_ANSWER_S = 1.5
+# A press AppDaemon gets to this late must not open the door: the person may have left.
+BACK_DOOR_STALE_S = 4
+# A street ring this recent may still hold the ABB gateway's one call slot.
+STREET_RING_WINDOW_S = 90
 
 # What a street ring says while sensor.home_delivery's door_courier_kind says a
 # courier of that kind is due: COURIER_HERE, or COURIER_HERE_AWAY naming the owner
@@ -114,6 +120,10 @@ class Intercom(hass.Hass):
         # call HA already holds with it, when ESP unlock attempt 1 of a ring is not confirmed
         # (see _abb_rescue). Empty or absent = off.
         self.abb_rescue_back_station = str(self.args.get("abb_rescue_back_station") or "").strip()
+
+        self.back_door_fallback_button = self.args.get("back_door_fallback_button")
+        self.back_door_press_user_ids = set(self.args.get("back_door_press_user_ids") or [])
+        self._back_press_at = None  # when the back door press still waiting for an answer was made
 
         # Messages
         self.msg_front = self.args.get("tts_message_front", "Someone is at the front door")
@@ -258,6 +268,10 @@ class Intercom(hass.Hass):
 
         if self.abb_rescue_back_station:
             self.log(f"ABB-RESCUE enabled for the back door, station {self.abb_rescue_back_station}", level="INFO")
+
+        if self.back_lock and self.back_door_fallback_button and self.back_door_press_user_ids:
+            self.listen_event(self._on_back_door_press, "call_service", domain="lock", service="unlock")
+            self.listen_state(self._on_back_door_answer, self.back_lock)
 
         # The bridge speaks the door sentence into the call HA dialled and fires
         # this the instant play_audio returns - which the integration only does
@@ -894,7 +908,9 @@ class Intercom(hass.Hass):
         sonos_notifier.notify() and abb_welcome_bridge.py's _dial_clip use for
         their own offloaded call_service calls."""
         try:
-            self.call_service("button/press", entity_id=abb_button)
+            result = self.call_service("button/press", entity_id=abb_button)
+            if isinstance(result, dict) and result.get("success") is False:
+                self.log(f"ABB-UNLOCK press rejected for {abb_button}: {result.get('error')}", level="WARNING")
         except Exception as e:
             self.log(f"ABB-UNLOCK press failed for {abb_button}: {e}", level="ERROR")
 
@@ -1020,6 +1036,38 @@ class Intercom(hass.Hass):
             self._arm_abb_watchdog(door_label, lock_info["lock"], lock_info.get("door_sensor"), press_ts)
         except Exception as e:
             self.log(f"ABB button state handling failed for {entity}: {e}", level="WARNING")
+
+    def _on_back_door_press(self, event_name, data, kwargs):
+        targets = (data.get("service_data") or {}).get("entity_id") or []
+        metadata = data.get("metadata") or {}
+        press_ts = self._parse_ts(metadata.get("time_fired"))
+        if (
+            self.back_lock not in ([targets] if isinstance(targets, str) else targets)
+            or (metadata.get("context") or {}).get("user_id") not in self.back_door_press_user_ids
+            or press_ts is None
+            or self.get_state(self.back_lock) != "locked"
+        ):
+            return
+        self._back_press_at = press_ts
+        self.run_in(self._on_back_door_unanswered, BACK_DOOR_ANSWER_S, press_ts=press_ts)
+
+    def _on_back_door_answer(self, entity, attribute, old, new, kwargs):
+        if new in ("unlocking", "unlocked"):
+            self._back_press_at = None
+
+    def _on_back_door_unanswered(self, kwargs):
+        if self._back_press_at != kwargs.get("press_ts"):
+            return  # answered, or replaced by a newer press
+        self._back_press_at = None
+        now = self.get_now()
+        if (now - kwargs["press_ts"]).total_seconds() > BACK_DOOR_STALE_S or self.get_state(self.back_lock) != "locked":
+            return
+        rings = map(self.last_trigger_at.get, (self.front_sensor, self.back_sensor))
+        if any(at and (now - at).total_seconds() < STREET_RING_WINDOW_S for at in rings):
+            self.log("BACK-DOOR no answer, left to the recent street ring", level="INFO")
+            return
+        self.log(f"BACK-DOOR no answer, pressing {self.back_door_fallback_button}", level="WARNING")
+        self.submit_to_executor(self._press_abb_button, self.back_door_fallback_button)
 
     def _is_door_open(self, door_sensor):
         """Check if door is physically open based on door sensor."""
