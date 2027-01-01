@@ -1201,8 +1201,8 @@ class BackDoorFallbackTests(unittest.TestCase):
 
     def test_only_a_listed_account_opening_a_locked_back_door_counts(self):
         app = self._app()
-        self._press(app, user="appdaemon")
-        self._press(app, user=None)
+        for user in ("appdaemon", None):
+            self._press(app, user=user)
         self._press(app, entity_id="lock.front")
         for state in ("unlocking", "unavailable"):
             self.states["lock.back"] = state
@@ -1238,18 +1238,16 @@ class BackDoorFallbackTests(unittest.TestCase):
     def test_a_ring_at_either_street_door_keeps_abb_out(self):
         for sensor in ("binary_sensor.front", "binary_sensor.back"):
             for age, expected in ((-1, 0), (60, 0), (120, 1)):
-                with self.subTest(sensor=sensor, age=age):
-                    app = self._app()
-                    app.last_trigger_at[sensor] = NOW - timedelta(seconds=age)
-                    self._press(app)
-                    self._expire(app)
-                    self.assertEqual(len(self.calls), expected)
+                app = self._app()
+                app.last_trigger_at[sensor] = NOW - timedelta(seconds=age)
+                self._press(app)
+                self._expire(app)
+                self.assertEqual(len(self.calls), expected, (sensor, age))
 
     def test_a_missing_button_or_account_list_means_off(self):
         for key in ("back_door_fallback_button", "back_door_press_user_ids"):
-            with self.subTest(key=key):
-                self._app(**{key: None})
-                self.assertNotIn("_on_back_door_press", self.listeners)
+            self._app(**{key: None})
+            self.assertNotIn("_on_back_door_press", self.listeners, key)
 
 
 # ---------------------------------------------------------------------------
