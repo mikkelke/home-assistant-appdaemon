@@ -1158,7 +1158,8 @@ class BackDoorFallbackTests(unittest.TestCase):
             "front_lock": "lock.front", "back_lock": "lock.back",
             "back_door_fallback_button": self.BUTTON, "back_door_press_user_ids": ["person"], **extra,
         }
-        app.log = lambda *a, **kw: None
+        self.logs = []
+        app.log = lambda msg, **kw: self.logs.append(msg)
         app.get_app = lambda name: None
         app.get_now = self.clock.now
         app.get_state = lambda entity, attribute=None: self.states.get(entity)
@@ -1171,10 +1172,12 @@ class BackDoorFallbackTests(unittest.TestCase):
         app.initialize()
         return app
 
-    def _press(self, app, entity_id="lock.back", user="person"):
+    def _press(self, app, entity_id="lock.back", user="person", delay=0):
+        """A press handled `delay` seconds after Home Assistant fired it."""
+        fired = (self.clock.at - timedelta(seconds=delay)).isoformat()
         app._on_back_door_press("call_service", {
             "domain": "lock", "service": "unlock", "service_data": {"entity_id": entity_id},
-            "metadata": {"context": {"user_id": user}},
+            "metadata": {"time_fired": fired, "context": {"user_id": user}},
         }, {})
 
     def _expire(self, seconds=1.5):
@@ -1210,14 +1213,23 @@ class BackDoorFallbackTests(unittest.TestCase):
             self._press(app)
         self.assertEqual(self.timers, [])
 
-    def test_a_late_deadline_or_a_lock_no_longer_locked_opens_nothing(self):
-        for seconds, state in ((60, "locked"), (1.5, "unavailable")):
-            with self.subTest(seconds=seconds, state=state):
+    def test_only_a_fresh_press_on_a_still_locked_door_opens(self):
+        for delay, seconds, state, expected in (
+            (0, 4, "locked", 1), (0, 4.1, "locked", 0), (3, 1.5, "locked", 0), (0, 1.5, "unavailable", 0),
+        ):
+            with self.subTest(delay=delay, seconds=seconds, state=state):
                 app = self._app()
-                self._press(app)
+                self._press(app, delay=delay)
                 self.states["lock.back"] = state
                 self._expire(seconds)
-                self.assertEqual(self.calls, [])
+                self.assertEqual(len(self.calls), expected)
+
+    def test_a_rejected_abb_press_is_logged(self):
+        app = self._app()
+        app.call_service = lambda service, **kw: {"success": False, "error": "busy"}
+        self._press(app)
+        self._expire()
+        self.assertTrue(any("rejected" in msg for msg in self.logs))
 
     def test_two_quick_presses_get_one_abb_press(self):
         app = self._app()

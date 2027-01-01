@@ -16,7 +16,7 @@ import appdaemon.plugins.hass.hassapi as hass  # type: ignore
 ABB_PRESS_FRESHNESS_S = 10
 # The ESP answers a back door press in about 0.4 s when it answers at all.
 BACK_DOOR_ANSWER_S = 1.5
-# A deadline AppDaemon runs this late must not open the door: the person may have left.
+# A press AppDaemon gets to this late must not open the door: the person may have left.
 BACK_DOOR_STALE_S = 4
 # A street ring this recent may still hold the ABB gateway's one call slot.
 STREET_RING_WINDOW_S = 90
@@ -121,9 +121,7 @@ class Intercom(hass.Hass):
         # (see _abb_rescue). Empty or absent = off.
         self.abb_rescue_back_station = str(self.args.get("abb_rescue_back_station") or "").strip()
 
-        # Back door only, outside a ring: ABB button pressed once when one of these accounts'
-        # unlock gets no answer from the ESP (see _on_back_door_press). Either one empty = off.
-        self.back_door_fallback_button = str(self.args.get("back_door_fallback_button") or "").strip()
+        self.back_door_fallback_button = self.args.get("back_door_fallback_button")
         self.back_door_press_user_ids = set(self.args.get("back_door_press_user_ids") or [])
         self._back_press_at = None  # when the back door press still waiting for an answer was made
 
@@ -274,7 +272,6 @@ class Intercom(hass.Hass):
         if self.back_lock and self.back_door_fallback_button and self.back_door_press_user_ids:
             self.listen_event(self._on_back_door_press, "call_service", domain="lock", service="unlock")
             self.listen_state(self._on_back_door_answer, self.back_lock)
-            self.log(f"BACK-DOOR fallback enabled via {self.back_door_fallback_button}", level="INFO")
 
         # The bridge speaks the door sentence into the call HA dialled and fires
         # this the instant play_audio returns - which the integration only does
@@ -364,8 +361,6 @@ class Intercom(hass.Hass):
             entities_to_check.append(("back_door_sensor", self.back_door_sensor))
         if self.auto_open_entity:
             entities_to_check.append(("auto_open_boolean", self.auto_open_entity))
-        if self.back_door_fallback_button:
-            entities_to_check.append(("back_door_fallback_button", self.back_door_fallback_button))
         for door_label, abb_button in self.abb_unlock_doors.items():
             entities_to_check.append((f"abb_unlock_doors[{door_label}]", abb_button))
 
@@ -913,7 +908,9 @@ class Intercom(hass.Hass):
         sonos_notifier.notify() and abb_welcome_bridge.py's _dial_clip use for
         their own offloaded call_service calls."""
         try:
-            self.call_service("button/press", entity_id=abb_button)
+            result = self.call_service("button/press", entity_id=abb_button)
+            if isinstance(result, dict) and result.get("success") is False:
+                self.log(f"ABB-UNLOCK press rejected for {abb_button}: {result.get('error')}", level="WARNING")
         except Exception as e:
             self.log(f"ABB-UNLOCK press failed for {abb_button}: {e}", level="ERROR")
 
@@ -1041,27 +1038,24 @@ class Intercom(hass.Hass):
             self.log(f"ABB button state handling failed for {entity}: {e}", level="WARNING")
 
     def _on_back_door_press(self, event_name, data, kwargs):
-        """A listed account asked the ESP to open the back door: expect its answer in time."""
-        try:
-            targets = (data.get("service_data") or {}).get("entity_id") or []
-            user_id = ((data.get("metadata") or {}).get("context") or {}).get("user_id")
-            if (
-                self.back_lock not in ([targets] if isinstance(targets, str) else targets)
-                or user_id not in self.back_door_press_user_ids
-                or self.get_state(self.back_lock) != "locked"
-            ):
-                return
-            self._back_press_at = self.get_now()
-            self.run_in(self._on_back_door_unanswered, BACK_DOOR_ANSWER_S, press_ts=self._back_press_at)
-        except Exception as e:
-            self.log(f"BACK-DOOR press handling failed: {e}", level="WARNING")
+        targets = (data.get("service_data") or {}).get("entity_id") or []
+        metadata = data.get("metadata") or {}
+        press_ts = self._parse_ts(metadata.get("time_fired"))
+        if (
+            self.back_lock not in ([targets] if isinstance(targets, str) else targets)
+            or (metadata.get("context") or {}).get("user_id") not in self.back_door_press_user_ids
+            or press_ts is None
+            or self.get_state(self.back_lock) != "locked"
+        ):
+            return
+        self._back_press_at = press_ts
+        self.run_in(self._on_back_door_unanswered, BACK_DOOR_ANSWER_S, press_ts=press_ts)
 
     def _on_back_door_answer(self, entity, attribute, old, new, kwargs):
         if new in ("unlocking", "unlocked"):
             self._back_press_at = None
 
     def _on_back_door_unanswered(self, kwargs):
-        """Press the ABB button once, and never more than that for one press."""
         if self._back_press_at != kwargs.get("press_ts"):
             return  # answered, or replaced by a newer press
         self._back_press_at = None
