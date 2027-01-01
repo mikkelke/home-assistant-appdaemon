@@ -1143,6 +1143,98 @@ class AbbRescueConfigTests(unittest.TestCase):
                 self.assertIn(("INFO", "ABB-RESCUE enabled for the back door, station 100000001"), app.logs)
 
 
+class BackDoorFallbackTests(unittest.TestCase):
+    """A person's unanswered back door press outside a ring gets one ABB press, never more."""
+
+    BUTTON = "button.abb_back"
+
+    def _app(self, **extra):
+        self.clock = Clock(NOW)
+        self.states = {"lock.back": "locked"}
+        self.timers, self.listeners, self.calls = [], [], []
+        app = intercom.Intercom.__new__(intercom.Intercom)
+        app.args = {
+            "front_sensor": "binary_sensor.front", "back_sensor": "binary_sensor.back",
+            "front_lock": "lock.front", "back_lock": "lock.back",
+            "back_door_fallback_button": self.BUTTON, "back_door_press_user_ids": ["person"], **extra,
+        }
+        app.log = lambda *a, **kw: None
+        app.get_app = lambda name: None
+        app.get_now = self.clock.now
+        app.get_state = lambda entity, attribute=None: self.states.get(entity)
+        app.listen_state = lambda callback, *a, **kw: self.listeners.append(callback.__name__)
+        app.listen_event = lambda callback, *a, **kw: self.listeners.append(callback.__name__)
+        app._resume_pending_rings = lambda: None
+        app.run_in = lambda callback, delay, **kw: self.timers.append((callback, delay, kw))
+        app.submit_to_executor = lambda fn, *a: fn(*a)
+        app.call_service = lambda service, **kw: self.calls.append((service, kw))
+        app.initialize()
+        return app
+
+    def _press(self, app, entity_id="lock.back", user="person"):
+        app._on_back_door_press("call_service", {
+            "domain": "lock", "service": "unlock", "service_data": {"entity_id": entity_id},
+            "metadata": {"context": {"user_id": user}},
+        }, {})
+
+    def _expire(self):
+        self.clock.at += timedelta(seconds=1.5)
+        timers, self.timers = self.timers, []
+        for callback, _, kwargs in timers:
+            callback(kwargs)
+
+    def test_an_unanswered_press_gets_one_abb_press(self):
+        for entity_id in ("lock.back", ["lock.back"]):
+            with self.subTest(entity_id=entity_id):
+                app = self._app()
+                self._press(app, entity_id)
+                self.assertEqual([delay for _, delay, _ in self.timers], [1.5])
+                self._expire()
+                self.assertEqual(self.calls, [("button/press", {"entity_id": self.BUTTON})])
+                self.assertEqual(self.timers, [])
+
+    def test_an_answered_press_never_reaches_abb(self):
+        app = self._app()
+        self._press(app)
+        app._on_back_door_answer("lock.back", "state", "locked", "unlocking", {})
+        self._expire()
+        self.assertEqual(self.calls, [])
+
+    def test_only_a_listed_account_opening_a_locked_back_door_counts(self):
+        app = self._app()
+        self._press(app, user="appdaemon")
+        self._press(app, user=None)
+        self._press(app, entity_id="lock.front")
+        for state in ("unlocking", "unavailable"):
+            self.states["lock.back"] = state
+            self._press(app)
+        self.assertEqual(self.timers, [])
+
+    def test_two_quick_presses_get_one_abb_press(self):
+        app = self._app()
+        self._press(app)
+        self.clock.at += timedelta(seconds=1)
+        self._press(app)
+        self._expire()
+        self.assertEqual(len(self.calls), 1)
+
+    def test_a_ring_at_either_street_door_keeps_abb_out(self):
+        for sensor in ("binary_sensor.front", "binary_sensor.back"):
+            for age, expected in ((-1, 0), (60, 0), (120, 1)):
+                with self.subTest(sensor=sensor, age=age):
+                    app = self._app()
+                    app.last_trigger_at[sensor] = NOW - timedelta(seconds=age)
+                    self._press(app)
+                    self._expire()
+                    self.assertEqual(len(self.calls), expected)
+
+    def test_a_missing_button_or_account_list_means_off(self):
+        for key in ("back_door_fallback_button", "back_door_press_user_ids"):
+            with self.subTest(key=key):
+                self._app(**{key: None})
+                self.assertNotIn("_on_back_door_press", self.listeners)
+
+
 # ---------------------------------------------------------------------------
 # Courier wording: a ring says what sensor.home_delivery's door_courier_kind
 # says is due. Only the words change - the notifier gets the same single call

@@ -116,6 +116,15 @@ Intercom:
   # the rescue does not pulse again. Empty or absent = off.
   abb_rescue_back_station: "100000001"
 
+  # Back door only, outside a ring. When an unlock of back_lock by one of these accounts gets no
+  # answer from the ESP, press this ABB button once. Either key empty or absent = off.
+  back_door_fallback_button: "button.abb_welcome_gateway_outdoor_station_1_1"
+  back_door_press_user_ids:
+    - ff5112b8da6f4a28b3c3dfaf758f372d  # Mikkel
+    - 5bee78148825439488b70f92565e6c26  # Kristine
+    - c93da3250c0442849b0bfe746980f7ce  # Claudia
+    - 0b0b7ec25fed419dbeaed3898de34081  # Rooftop, the tablets
+
   # ring -> recording -> announcement -> unlock. The visitor stands in front of
   # the intercom only until the door opens; this gateway needs ~2 s to produce
   # a first video frame while the unlock used to fire at ~+0.45 s, so opening
