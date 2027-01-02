@@ -1409,6 +1409,15 @@ class TankTests(unittest.TestCase):
         self.assertEqual(coffee_state(app)[1]["tank_left_ml"], "691")
         self.assertFalse(any(p["data"]["data"]["tag"] == "coffee_fault" for p in app.notifier.sent))
 
+    def test_a_brew_halted_for_water_shows_paused_until_the_water_runs(self):
+        seen = []
+        paused = "binary_sensor.xbloom_studio_brew_paused"
+        look = ("call", lambda app: seen.append((coffee_state(app)[0], coffee_state(app)[1].get("fault"))))
+        self.mid_brew([(90, ("state", "sensor.xbloom_studio_machine_status", "no_water")),
+                       (119, ("state", paused, "on")), (119.4, ("state", paused, "off")), (119.5, look),
+                       (135, look)])
+        self.assertEqual(seen, [("paused", "no_water"), ("brewing", "no_water")])
+
     def test_no_water_while_idle_leaves_the_tank_as_it_is(self):
         app = fake.make_app()
         fake.op(app, "water_filled")

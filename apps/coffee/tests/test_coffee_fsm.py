@@ -192,6 +192,45 @@ class BrewTests(unittest.TestCase):
         tracker2.paused(False, T + 20)
         self.assertEqual(tracker2.phase(), "grinding")
 
+    def halted(self):
+        """02.01.2027: low water from the first pour, the machine's pause for 0.4 s, then no water for 106 s."""
+        tracker = cf.Tracker()
+        brewing(tracker)
+        tracker.fault("no_water", T + 32)
+        tracker.reading_water(T + 177, 262.3)
+        tracker.paused(True, T + 178)
+        self.assertEqual(tracker.paused(False, T + 178.4), [])
+        self.assertEqual(tracker.phase(), "paused")
+        return tracker
+
+    def test_a_machine_out_of_water_stays_paused_until_it_has_water_again(self):
+        tracker = self.halted()
+        tracker.reading_water(T + 200, 262.3)
+        tracker.fault("unavailable", T + 210)
+        self.assertEqual(tracker.paused(False, T + 211), [])
+        self.assertEqual(tracker.phase(), "paused")
+        self.assertEqual(tracker.fault("ok", T + 284), ["state", "live"])
+        self.assertEqual(tracker.phase(), "brewing")
+        self.assertEqual(tracker.curve.pauses, [[150, 256]])
+        tracker.paused(True, T + 284.4)
+        self.assertEqual(tracker.paused(False, T + 286), ["state", "live"])
+
+    def test_water_flowing_also_ends_the_halt(self):
+        tracker = self.halted()
+        self.assertEqual(tracker.reading_water(T + 286, 266.2), ["state", "live"])
+        self.assertEqual(tracker.phase(), "brewing")
+        self.assertEqual(tracker.reading_water(T + 287, 269.3), [])
+
+    def test_someones_own_pause_under_a_low_water_warning_ends_when_they_resume(self):
+        tracker = cf.Tracker()
+        brewing(tracker)
+        tracker.fault("no_water", T + 32)
+        tracker.paused(True, T + 60)
+        self.assertEqual(tracker.paused(False, T + 70), ["state", "live"])
+        tracker.paused(True, T + 80)
+        self.assertEqual(tracker.paused(False, T + 81.3), ["state", "live"])
+        self.assertEqual(tracker.phase(), "brewing")
+
     def test_enjoy_makes_it_ready_once(self):
         tracker = cf.Tracker()
         brewing(tracker)

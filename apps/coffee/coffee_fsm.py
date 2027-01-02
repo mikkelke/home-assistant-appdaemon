@@ -37,6 +37,7 @@ PICKUP_HOLD_S = 3.0
 RESUME_MAX_S = 1200
 POWER_GRACE_S = 120
 STOP_ASKED_S = 30
+WATER_HALT_S = 1
 STOP_FAULTS = ("no_beans",)
 STUCK_ERRORS = ("machine_busy", "restore_incomplete", "not_ready", "not_on_home_screen")
 FAULTS = ("no_water", "no_beans", "dose_water_error", "gear_position_error")
@@ -72,6 +73,7 @@ class Tracker:
         self.below_since = None
         self.dropped = None
         self.ran_dry_ts = None
+        self.water_low = False
         self.link_held = lambda: False
 
     # -- persistence ------------------------------------------------------------------------
@@ -135,7 +137,9 @@ class Tracker:
 
     def reading_water(self, now, ml):
         self.frame_at = now
+        flows = self.water is not None and ml > self.water
         self.water = ml
+        return self._resume(now) if flows and self._halted() else []
 
     def frame(self, now):
         self.frame_at = now
@@ -279,11 +283,23 @@ class Tracker:
                 self.curve.pause(now)
             return ["state", "live"]
         if not on and self.phase() == "paused":
-            self._set(self.brew.pop("resume_phase", None) or "brewing", now, paused_since_ts=None)
-            if self.curve is not None:
-                self.curve.resume(now)
-            return ["state", "live"]
+            if self._halted() or (self.water_low and now - self.brew["paused_since_ts"] <= WATER_HALT_S):
+                self.brew["water_halt"] = True
+                return []
+            return self._resume(now)
         return []
+
+    def _halted(self):
+        """Out of water mid-brew: the machine shows its pause for under a second and then stands still, so the
+        brew stays paused until water flows or the machine has water again."""
+        return self.phase() == "paused" and self.brew.get("water_halt", False)
+
+    def _resume(self, now):
+        self.brew.pop("water_halt", None)
+        self._set(self.brew.pop("resume_phase", None) or "brewing", now, paused_since_ts=None)
+        if self.curve is not None:
+            self.curve.resume(now)
+        return ["state", "live"]
 
     def brew_end(self, now):
         if self.phase() in RUNNING and not self.brew.get("brew_end_ts"):
@@ -346,6 +362,10 @@ class Tracker:
         return []
 
     def fault(self, fault, now):
+        if fault == "ok" or fault in FAULTS:
+            self.water_low = fault == "no_water"
+        if fault == "ok" and self._halted():
+            return self._resume(now)
         if not self.active() or fault not in FAULTS:
             return []
         new = fault not in self.brew["faults"]
