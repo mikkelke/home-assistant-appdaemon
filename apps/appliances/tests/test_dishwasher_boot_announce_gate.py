@@ -236,7 +236,7 @@ class DoorEdgeDuringOutageConvergesToEmptied(unittest.TestCase):
             app, entities = make_app(tmp)
             now = app._now_utc()
             seed_store(tmp, running_store(
-                now, start_min_ago=200, prog="gentle", guard_dur=149, last_high_min_ago=55))
+                now, start_min_ago=200, prog="auto", guard_dur=108, last_high_min_ago=55))
             app._history[DOOR_SENSOR] = _door_open_entries(now - timedelta(minutes=40))
 
             app.initialize()
@@ -250,6 +250,16 @@ class DoorEdgeDuringOutageConvergesToEmptied(unittest.TestCase):
             )
 
 
+class RestoredDurationNeverOverridesANominalGuard(unittest.TestCase):
+    def test_quick_restored_mid_dry_with_a_short_duration_keeps_running(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app, entities = make_app(tmp)
+            seed_store(tmp, running_store(
+                app._now_utc(), start_min_ago=75, prog="quick", guard_dur=58, last_high_min_ago=28))
+            app.initialize()
+            self.assertEqual(app.state, "Running")
+
+
 class LatePushInsteadOfSonosWhenStale(unittest.TestCase):
     """(b-stale) The boot self-heal finds a zero-tail cycle finished ~115 min ago and no door
     activity since - stale enough (> announce_freshness_minutes, default 20) that a mobile push
@@ -260,7 +270,7 @@ class LatePushInsteadOfSonosWhenStale(unittest.TestCase):
             app, entities = make_app(tmp)
             now = app._now_utc()
             seed_store(tmp, running_store(
-                now, start_min_ago=260, prog="gentle", guard_dur=149, last_high_min_ago=115))
+                now, start_min_ago=260, prog="auto", guard_dur=108, last_high_min_ago=115))
             # No door history at all - _door_open_edge_since must see no edge.
 
             sent_from = int(app._now_utc().timestamp())
@@ -285,7 +295,7 @@ class LatePushInsteadOfSonosWhenStale(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             app, _ = make_app(tmp)
             now = app._now_utc()
-            payload = running_store(now, start_min_ago=260, prog="gentle", guard_dur=149, last_high_min_ago=115)
+            payload = running_store(now, start_min_ago=260, prog="auto", guard_dur=108, last_high_min_ago=115)
             payload.update(cycle_id="saved-cycle", owner_selection={
                 "cycle_owner_cycle_id": "cycle-saved-cycle",
                 "cycle_owner": "kristine",
@@ -314,7 +324,7 @@ class FreshFinishStillAnnouncesNormally(unittest.TestCase):
             app, entities = make_app(tmp)
             now = app._now_utc()
             seed_store(tmp, running_store(
-                now, start_min_ago=155, prog="gentle", guard_dur=149, last_high_min_ago=3))
+                now, start_min_ago=155, prog="auto", guard_dur=108, last_high_min_ago=3))
 
             app.initialize()
 
@@ -339,7 +349,7 @@ class HistoryUnavailableFailsOpenToAnnouncing(unittest.TestCase):
             app, entities = make_app(tmp)
             now = app._now_utc()
             seed_store(tmp, running_store(
-                now, start_min_ago=155, prog="gentle", guard_dur=149, last_high_min_ago=3))
+                now, start_min_ago=155, prog="auto", guard_dur=108, last_high_min_ago=3))
 
             def broken_get_history(entity_id=None, **kw):
                 raise RuntimeError("recorder unavailable")

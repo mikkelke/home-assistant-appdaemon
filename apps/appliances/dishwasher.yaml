@@ -3,11 +3,11 @@
 # Appliance: Miele G5050 VI Active
 #
 # Programmes (from Miele G5050 VI Active operating instructions):
-#   - QuickPowerWash 65°C: ~58 min
+#   - QuickPowerWash 65°C: ~58 min, ~80 min measured with drying
 #   - Gentle 45°C: ~149 min
 #   - ECO 50°C: ~227 min (or ~74 min with Express/short)
 #   - Auto 45–65°C: variable
-#   - Intensive 75°C: ~150 min
+#   - Intensive 75°C: ~180 min
 #   - Rinse: for salt/maintenance only (not a full wash)
 #
 # Power characteristics (observed):
@@ -122,6 +122,7 @@ dishwasher_monitor:
   finish_guard_fraction: 0.95        # Fraction of the guard duration required before accepting 0W as done
   finish_guard_use_learned: true     # Use the learned average once enough confirmed cycles exist
   finish_guard_min_learned_n: 5      # Minimum confirmed cycles before trusting the learned average
+  # Programmes with finish_guard_learned: false in dishwasher_programmes.yaml stay on the nominal figure.
   # Learned average is floored at 75% of nominal regardless, to protect against a polluted/short learning history.
 
   # ============================================================================
@@ -148,7 +149,7 @@ dishwasher_monitor:
   # dry-tail path (machine still drying) is unaffected - it announces at the real end.
   announce_freshness_minutes: 20
   announce_entity: "input_boolean.dishwasher_announce"   # Toggle off to silence; app resets to on when Emptied
-  # Per-programme dry_tail_minutes lives in dishwasher_programmes.yaml (eco: 35). When the
+  # Per-programme dry_tail_minutes lives in dishwasher_programmes.yaml (e.g. eco: 35). When the
   # finish guards + energy idle are met, Unemptied and its Sonos/push announcement wait
   # until guard-open + dry_tail, so "finished" means the MACHINE is finished. Door opens
   # keep their immediate semantics, and feedback still records the guard-time run_minutes -

@@ -80,8 +80,9 @@ Dual values = model with cutlery tray / with cutlery basket. Times are h:min.
 
 - Connected load, fuse and standby watts: nameplate/EPREL only.
 - `dishwasher_programmes.yaml` deltas vs manual:
-  - `intensive`: YAML 150 min / 1.2 kWh, manual (cold water) **3:00 = 180 min / 1.55 kWh**
-    (hot-water figures: 2:46 / 0.95). YAML values look empirical, not manual-derived.
+  - `intensive`: YAML 180 min / 1.2 kWh, manual (cold water) **3:00 = 180 min / 1.55 kWh**
+    (hot-water figures: 2:46 / 0.95). Measured end blip: 177-184 min (3 runs).
+  - `quick.duration_min`: YAML 80 (end blip after drying measured at 79-89 min) vs manual 0:58.
   - `quick.duration_short_min: 14` vs manual's 13 min salt-rinse.
   - `eco.duration_short_min: 74` (ECO + Ekspres) is not published in the manual at all.
   - Labels "Gentle"/"Intensive" are house conventions — the machine/manual say

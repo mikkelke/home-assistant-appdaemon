@@ -789,7 +789,11 @@ class DishwasherMonitor(ActorFollowupMixin, ApplianceOwnerMixin, CyclePersistenc
                                 # than a freshly-derived nominal (e.g. an older, still-plausible
                                 # figure) is left alone - only the known-bogus placeholder is
                                 # ever replaced, never any other stored value.
-                                if abs(guard_dur - DishwasherMonitor._UNKNOWN_FALLBACK["duration_min"]) < 0.5:
+                                # A programme with finish_guard_learned: false always uses its nominal guard.
+                                if (
+                                    abs(guard_dur - DishwasherMonitor._UNKNOWN_FALLBACK["duration_min"]) < 0.5
+                                    or not self._get_profile(restored_detected_programme).get("finish_guard_learned", True)
+                                ):
                                     guard_dur = self._get_guard_duration(tick_prog=restored_detected_programme)
                             else:
                                 classified = self._classify_programme()
@@ -1325,6 +1329,7 @@ class DishwasherMonitor(ActorFollowupMixin, ApplianceOwnerMixin, CyclePersistenc
         self._dry_tail_pending = {
             "target": target,
             "classified": classified,
+            "programme": display_prog,
             "run_minutes": run_minutes,
             "duration_source": duration_source,
             "idle_min": idle_min,
@@ -1429,17 +1434,24 @@ class DishwasherMonitor(ActorFollowupMixin, ApplianceOwnerMixin, CyclePersistenc
         # file actually has, not a stale guess from whenever these were last hand-copied.
         defaults = {
             "quick": {
-                "label": "QuickPowerWash", "duration_min": 58, "duration_short_min": 14,
-                "max_energy_kwh": 1.2, "dry_tail_minutes": 33,
+                "label": "QuickPowerWash", "duration_min": 80, "duration_short_min": 14,
+                "max_energy_kwh": 1.2, "dry_tail_minutes": 18, "end_blip": True,
+                "finish_guard_learned": False,
             },
-            "gentle": {"label": "Gentle", "duration_min": 149, "max_energy_kwh": 1.1, "dry_tail_minutes": 0},
+            "gentle": {
+                "label": "Gentle", "duration_min": 149, "max_energy_kwh": 1.1,
+                "dry_tail_minutes": 20, "end_blip": True, "finish_guard_learned": False,
+            },
             "eco": {
                 "label": "ECO", "duration_min": 234, "duration_short_min": 74,
                 "max_energy_kwh": 0.95, "dry_tail_minutes": 35, "dry_tail_short_minutes": 0,
                 "end_blip": True,
             },
             "auto": {"label": "Auto", "duration_min": 108, "max_energy_kwh": 1.45, "dry_tail_minutes": 0},
-            "intensive": {"label": "Intensive", "duration_min": 150, "max_energy_kwh": 1.2, "dry_tail_minutes": 0},
+            "intensive": {
+                "label": "Intensive", "duration_min": 180, "max_energy_kwh": 1.2,
+                "dry_tail_minutes": 20, "end_blip": True, "finish_guard_learned": False,
+            },
         }
         try:
             with open(prog_file, "r") as f:
@@ -1634,7 +1646,7 @@ class DishwasherMonitor(ActorFollowupMixin, ApplianceOwnerMixin, CyclePersistenc
             learn_key = "eco_short" if use_short else "eco"
         elif prog == "quick":
             use_short = bool(self.short_entity and self.get_state(self.short_entity) == "Yes")
-            manual = profile.get("duration_short_min", 14) if use_short else profile.get("duration_min", 58)
+            manual = profile.get("duration_short_min", 14) if use_short else profile.get("duration_min", 80)
             learn_key = "quick_short" if use_short else "quick"
         else:
             manual = profile.get("duration_min", 180)
@@ -1685,14 +1697,14 @@ class DishwasherMonitor(ActorFollowupMixin, ApplianceOwnerMixin, CyclePersistenc
                     d = profile.get("duration_short_min", 14)
                     learn_key = "quick_short"
                 else:
-                    d = profile.get("duration_min", 58)
+                    d = profile.get("duration_min", 80)
                     learn_key = "quick"
             else:
                 d = profile.get("duration_min", 180)
                 learn_key = tick_prog
             if d:
                 nominal = int(d)
-                if self.finish_guard_use_learned:
+                if self.finish_guard_use_learned and profile.get("finish_guard_learned", True):
                     learned = self._learned_durations.get(learn_key)
                     if learned and learned.get("n", 0) >= self.finish_guard_min_learned_n:
                         floor = 0.75 * nominal  # protect against a polluted/short learning history
@@ -1860,6 +1872,9 @@ class DishwasherMonitor(ActorFollowupMixin, ApplianceOwnerMixin, CyclePersistenc
         confirms nothing, and a pick that no finished run is waiting for is refused and logged."""
         if self.state == "Running":
             self._update_running_attributes()
+            pending = getattr(self, "_dry_tail_pending", None)
+            if pending and pending["programme"] != self._get_programme_for_display():
+                self._cancel_dry_tail("programme corrected - the next quiet reading sets its own end")
         programme = new if entity == self.confirmed_programme_entity else self.get_state(self.confirmed_programme_entity)
         key = self._SELECTOR_LABEL_TO_KEY.get(programme)
         if key is None or self.state in ("Running", "Paused"):

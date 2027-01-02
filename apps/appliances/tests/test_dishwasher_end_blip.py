@@ -50,6 +50,7 @@ from test_dishwasher_audit_2026_09 import (  # noqa: E402  (real initialize() ha
 
 UTC = timezone.utc
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "dishwasher_eco_2026_10_11.json"
+TAILS_FIXTURE = FIXTURE.with_name("dishwasher_drying_tails.json")
 PROGRAMMES_YAML = Path(__file__).resolve().parents[1] / "dishwasher_programmes.yaml"
 
 T_GUARDS_MET = datetime(2026, 8, 12, 14, 56, 41, tzinfo=UTC)  # guard opened 14:55:10, plug quiet
@@ -494,27 +495,27 @@ class RestartMidTail(BlipTestCase):
 
 
 class ProgrammeConfig(unittest.TestCase):
-    def test_checked_in_yaml_opts_eco_in_and_nothing_else(self):
+    def test_checked_in_yaml_opts_in_every_programme_with_a_measured_tail(self):
         import yaml
 
         with open(PROGRAMMES_YAML) as f:
             programmes = yaml.safe_load(f)["programmes"]
-        self.assertIs(programmes["eco"]["end_blip"], True)
-        self.assertGreater(programmes["eco"]["dry_tail_minutes"], 0)
         for name, profile in programmes.items():
-            if name != "eco":
-                self.assertFalse(profile.get("end_blip"), name)
+            self.assertEqual(bool(profile.get("end_blip")), profile["dry_tail_minutes"] > 0, name)
+        self.assertEqual({n for n, p in programmes.items() if not p.get("end_blip")}, {"auto"})
 
     def test_fallback_defaults_mirror_the_yaml(self):
+        import yaml
+
+        with open(PROGRAMMES_YAML) as f:
+            programmes = yaml.safe_load(f)["programmes"]
         orig = dm.DishwasherMonitor.PROGRAMME_PROFILES
         try:
             app = dm.DishwasherMonitor.__new__(dm.DishwasherMonitor)
             app.args = {"programmes_file": "/nonexistent/dishwasher_programmes.yaml"}
             app.log = lambda *a, **kw: None
             app._load_programme_profiles()
-            profiles = dm.DishwasherMonitor.PROGRAMME_PROFILES
-            self.assertIs(profiles["eco"]["end_blip"], True)
-            self.assertFalse(profiles["quick"].get("end_blip"))
+            self.assertEqual(dm.DishwasherMonitor.PROGRAMME_PROFILES, programmes)
         finally:
             dm.DishwasherMonitor.PROGRAMME_PROFILES = orig
 
@@ -625,6 +626,75 @@ class RecordedEcoTrace(unittest.TestCase):
         self.assertEqual(cycles[0]["end_reason"], record["end_reason"])
         self.assertEqual(cycles[0]["confirmed"], record["confirmed"])
         self.assertAlmostEqual((finished_at - start).total_seconds() / 60, record["duration_min"], delta=0.2)
+
+
+class ProgrammeCorrectedDuringTail(BlipTestCase):
+    def _pick(self, label):
+        app = tail_pending_app()
+        app.confirmed_programme_entity = "input_select.dishwasher_confirmed_programme"
+        app.states[app.confirmed_programme_entity] = label
+        app._update_running_attributes = lambda: None
+        app._on_selector_changed(app.confirmed_programme_entity, "state", "", label, {})
+        return app
+
+    def test_another_programme_drops_the_old_end(self):
+        app = self._pick("Intensive")
+        self.assertIsNone(app._dry_tail_pending)
+        self.assertIsNone(app.dry_tail_timer)
+        self.assertEqual(app.states[app.state_entity], "Running")
+
+    def test_confirming_the_same_programme_keeps_it(self):
+        app = self._pick("ECO")
+        self.assertIsNotNone(app._dry_tail_pending)
+
+
+class RecordedDryingTails(BlipTestCase):
+    """Recorded Gentle, Intensive and QuickPowerWash cycles with the checked-in programmes."""
+
+    def _finish_min(self, programmes, cycle, learned, drop_blip=False):
+        prog = cycle["programme"]
+        dm.DishwasherMonitor.PROGRAMME_PROFILES = programmes
+        start = datetime.fromisoformat(cycle["start"])
+        app = make_running_app(start, energy_now="2.2", energy_start=1.0)
+        app.start_time = start
+        app.finish_guard_fraction = 0.95
+        app._last_high_power_time = None
+        app._learned_durations = learned
+        app._get_programme_for_display = lambda *a, **kw: prog
+        recorded, watts, finished_at = dict(cycle["power"]), 0.0, None
+        if drop_blip:
+            recorded = {t: w for t, w in recorded.items() if t < (cycle["end_min"] - 1) * 60}
+        with tempfile.TemporaryDirectory() as tmp:
+            app.feedback_file = os.path.join(tmp, "dishwasher_feedback.json")
+            wheel = TimerWheel(app)
+            # The recorder skips unchanged readings; the app's 60 s poll still sees them.
+            for seconds in sorted({*recorded, *range(0, 220 * 60, 60)}):
+                finished_at = wheel.advance(start + timedelta(seconds=seconds))
+                if finished_at is not None:
+                    break
+                watts = recorded.get(seconds, watts)
+                power(app, watts)
+        self.assertIsNotNone(finished_at)
+        self.assertEqual(app.sonos_notifier.calls, [ANNOUNCEMENT])
+        return (finished_at - start).total_seconds() / 60
+
+    def test_each_programme_finishes_at_its_end(self):
+        import yaml
+
+        with open(PROGRAMMES_YAML) as f:
+            programmes = yaml.safe_load(f)["programmes"]
+        for cycle in json.loads(TAILS_FIXTURE.read_text())["cycles"]:
+            prog = cycle["programme"]
+            for avg in (None, 50.0, 300.0):
+                learned = {prog: {"n": 9, "avg": avg}} if avg else {}
+                with self.subTest(prog, learned=avg):
+                    late_min = self._finish_min(programmes, cycle, learned) - cycle["end_min"]
+                    self.assertGreater(late_min, 0)
+                    self.assertLess(late_min, 3)
+            with self.subTest(prog, blip="missing"):
+                late_min = self._finish_min(programmes, cycle, {}, drop_blip=True) - cycle["end_min"]
+                self.assertGreater(late_min, 0)
+                self.assertLess(late_min, 25)
 
 
 if __name__ == "__main__":

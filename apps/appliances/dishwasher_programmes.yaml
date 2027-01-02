@@ -18,21 +18,29 @@
 # tail is pending, the first reading above stop_w (and below 50 W) followed by stop_for seconds
 # at or below stop_w finishes the cycle at once; a cycle without that blip still ends at the
 # tail. Opt in only for a programme whose plug trace shows the blip at the end of every run.
+#
+# finish_guard_learned: false keeps the finish guard on duration_min instead of the learned
+# average, for programmes where a drifted average would open it before the heating ends or after
+# the end blip.
 
 programmes:
   quick:
     label: "QuickPowerWash"
-    duration_min: 58
+    duration_min: 80         # machine end on the plug; the manual's 0:58 leaves out the drying
     duration_short_min: 14   # QuickPowerWash with short = Yes (rinse/salt cycle)
     max_energy_kwh: 1.2
-    # Heating ends ~50 min in, then ~0 W drying while the display still counts down to ~88 min.
-    dry_tail_minutes: 33
+    # Heating ends ~50 min in, then ~0 W drying; the end blip lands 79-89 min in.
+    dry_tail_minutes: 18
+    end_blip: true
+    finish_guard_learned: false
 
   gentle:
     label: "Gentle"
     duration_min: 149
     max_energy_kwh: 1.1
-    dry_tail_minutes: 0      # unmeasured
+    dry_tail_minutes: 20     # one measured run: end blip at 146 min
+    end_blip: true
+    finish_guard_learned: false
 
   eco:
     label: "ECO"
@@ -54,6 +62,10 @@ programmes:
 
   intensive:
     label: "Intensive"
-    duration_min: 150
+    # Heating ends ~140 min in, then ~1 W drying to the end blip at 177-184 min. Small draws up
+    # to ~147 min are not the end, so the finish guard must open after them.
+    duration_min: 180
     max_energy_kwh: 1.2
-    dry_tail_minutes: 0      # unmeasured
+    dry_tail_minutes: 20
+    end_blip: true
+    finish_guard_learned: false
