@@ -192,6 +192,7 @@ class CoffeeMachine(hass.Hass):
         for entity in [self.plug_entity, self.connect_entity, self.status_entity, self.paused_entity, self.fault_entity,
                        self.pour_entity, self.tablet_interactive] + self.person_entities:
             self._values[entity] = self._read(entity)
+        self._tracker.water_low = self._state_of(self.fault_entity) == "no_water"
         self._meter.plug_on = (self._state_of(self.plug_entity) or "on") == "on"
         power = self._read(self.power_entity)
         self._meter.update(now, (power or {}).get("state"))
@@ -409,7 +410,7 @@ class CoffeeMachine(hass.Hass):
     def _on_water(self, entity, attribute, old, new, kwargs):
         ml = cpow.watts(new)
         if ml is not None and old not in RESTORED:
-            self._tracker.reading_water(self._now(), ml)
+            self._apply(self._tracker.reading_water(self._now(), ml))
 
     def _on_brew_event(self, entity, attribute, old, new, kwargs):
         new = new if isinstance(new, dict) else {}
