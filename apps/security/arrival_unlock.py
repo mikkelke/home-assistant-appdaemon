@@ -10,6 +10,12 @@ locked and `door` reads off. Any state but home counts as away. The absence star
 from home the app saw, so a blip through unavailable or an HA restart, which both move last_changed,
 does not restart it; when the app has seen no such change since it started, last_changed is used.
 
+SHORT TRIP. The tracker still reads home for minutes after the phone left, so a sighting also counts
+while `lock` reads locked and `door` off when the phone went from an area to unknown (no scanner hears
+it) at most TRIP_DOOR_S after the door opened, stayed unknown for SILENT_S, and the landing is the
+first area after that. Unknown after unavailable or missing, as in a restart, is not silence. The
+silence lives in memory only.
+
 STATE. At start and on every tracker state change, save the absence and the tracker's last_changed
 to state_file (log_file's stem + _state.json), or remove the file when home. terminate() adds the
 time the app stopped when the tracker then read not_home; AppDaemon can skip terminate(). At start
@@ -37,10 +43,10 @@ before the window opened or the tracker flipped, otherwise null.
 CLOSE. 30 s after the door opens, or window_s after the window opened, whichever is first, or when
 the app stops, one JSON line is appended to log_file:
 {kind: arrival, start, end, proxy_online, tracker_away_since, would_unlock {t, distance, lock, door},
-door_open, wifi_home, keypad [{t, changed_by}], outcome}. outcome is entered when the door opened
-inside the window, and lead_s then holds the seconds from would_unlock to the door opening. It is
-no_door when the door did not open: an unlock that would have been false. Nothing prunes log_file;
-the window lives in memory only.
+door_open, wifi_home, keypad [{t, changed_by}], outcome}. A short trip adds silent_since. outcome is
+entered when the door opened inside the window, and lead_s then holds the seconds from would_unlock to
+the door opening. It is no_door when the door did not open: an unlock that would have been false.
+Nothing prunes log_file; the window lives in memory only.
 
 MISSED. When the tracker flips to home after being away for away_min and no window opened in the 5
 minutes before, one line is appended: {kind: missed, t, away_since, door_open, proxy_online,
@@ -86,6 +92,8 @@ OFFLINE = (None, "unavailable")
 # Must stay well below the UniFi integration's detection_time (240 s): the tracker reads not_home only
 # that long after the phone was last on the wifi, so a visit home cannot hide in a shorter gap.
 RESTART_GAP_S = 120
+SILENT_S = 60
+TRIP_DOOR_S = 1800
 
 
 def distance_of(state):
@@ -132,6 +140,7 @@ class ArrivalUnlock(hass.Hass):
         self._door_opened = None
         self._last_start = None
         self._landing_seen = None
+        self._silent_since = None
         self._stopped = False
         a = self.args
         self.tracker_entity = a["tracker"]
@@ -168,6 +177,7 @@ class ArrivalUnlock(hass.Hass):
         self._save_state(changed)
 
         self.listen_state(self._on_area, self.area_entity, new=self.landing_area)
+        self.listen_state(self._on_silent, self.area_entity, new="unknown")
         self.listen_state(self._on_online, self.online_entity)
         self.listen_state(self._on_tracker, self.tracker_entity, attribute="all")
         self.listen_state(self._on_door, self.door_entity, new="on")
@@ -230,6 +240,12 @@ class ArrivalUnlock(hass.Hass):
         except OSError as e:
             self.log(f"ArrivalUnlock: state not saved to {self.state_file}: {e!a}", level="WARNING")
 
+    def _on_silent(self, entity, attribute, old, new, kwargs):
+        now = self._now()
+        with self._lock:
+            left = old not in OFFLINE and within(self._door_opened, now, TRIP_DOOR_S) is not None
+            self._silent_since = now if left else None
+
     def _on_area(self, entity, attribute, old, new, kwargs):
         tracker = self.get_state(self.tracker_entity)
         changed = epoch_of(self.get_state(self.tracker_entity, attribute="last_changed"))
@@ -241,12 +257,20 @@ class ArrivalUnlock(hass.Hass):
         with self._lock:
             self._landing_seen = now
             since = self._away_since if self._away_since is not None else changed
-            if self._stopped or self._win is not None or not armed(tracker, since, lock, door, now, self.away_s):
+            silent_since = None
+            if not armed(tracker, since, lock, door, now, self.away_s):
+                since = self._away_since
+                silent_since = self._silent_since if old == "unknown" else None
+                if (silent_since is None or now - silent_since < SILENT_S
+                        or lock != "locked" or door != "off"):
+                    return
+            if self._stopped or self._win is not None:
                 return
             wid = next(self._ids)
             self._win = {"id": wid, "start": now, "distance": distance, "lock": lock, "door": door,
                          "proxy_online": within(self._proxy_online, now, PROXY_RECENT_S),
-                         "away_since": since, "door_open": None, "wifi_home": None, "keypad": [],
+                         "away_since": since, "silent_since": silent_since,
+                         "door_open": None, "wifi_home": None, "keypad": [],
                          "unlock": None, "relocked": None}
             self._last_start = now
         self.run_in(self._on_expired, self.window_s, wid=wid)
@@ -392,6 +416,8 @@ class ArrivalUnlock(hass.Hass):
                 "door_open": self._iso(win["door_open"]), "wifi_home": self._iso(win["wifi_home"]),
                 "keypad": [{"t": self._iso(k["t"]), "changed_by": k["changed_by"]} for k in win["keypad"]],
                 "outcome": "entered" if entered else "no_door"}
+        if win["silent_since"] is not None:
+            line["silent_since"] = self._iso(win["silent_since"])
         if entered:
             line["lead_s"] = round(win["door_open"] - win["start"], 1)
         if win["unlock"] is not None:
