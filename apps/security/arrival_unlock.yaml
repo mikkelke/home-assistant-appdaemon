@@ -1,9 +1,8 @@
 # /conf/apps/security/arrival_unlock.yaml
-# Unlocks the apartment door when the resident's phone reaches the landing, also after a short trip the
-# wifi tracker has not noticed, while that resident's unlock_switch is on, and locks it again after
-# relock_s when the door was not opened. With the switch off it only measures. Either way it writes one
-# JSON line per window (did the door open, how soon) and one per arrival that no window caught. See
-# arrival_unlock.py's module docstring.
+# Unlocks the apartment door when the resident's phone reaches the landing, while that resident's
+# unlock_switch is on, and locks it again after relock_s when the door was not opened. With the
+# switch off it only measures. Either way it writes one JSON line per window (did the door open, how
+# soon) and one per arrival that no window caught. See arrival_unlock.py's module docstring.
 #
 # No `log:` key on purpose: a named log stream must be declared in the box-only appdaemon.yaml
 # first or the app fails to instantiate.

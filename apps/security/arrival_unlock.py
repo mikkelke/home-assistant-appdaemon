@@ -10,11 +10,11 @@ locked and `door` reads off. Any state but home counts as away. The absence star
 from home the app saw, so a blip through unavailable or an HA restart, which both move last_changed,
 does not restart it; when the app has seen no such change since it started, last_changed is used.
 
-SHORT TRIP. The tracker still reads home for minutes after the phone left, so a sighting also counts
-while `lock` reads locked and `door` off when the phone went from an area to unknown (no scanner hears
-it) at most TRIP_DOOR_S after the door opened, stayed unknown for SILENT_S, and the landing is the
-first area after that. Unknown after unavailable or missing, as in a restart, is not silence. The
-silence lives in memory only.
+SHORT TRIP. The tracker still reads home for minutes after the phone left, so a sighting also counts,
+with the same lock and door, when the phone went from an area to unknown (no scanner hears it) at most
+TRIP_DOOR_S after the door opened, stayed unknown for SILENT_MIN_S to SILENT_MAX_S with no door opening,
+and the landing is the first area after that. Unknown after unavailable or missing, as in a restart, is
+not silence. The silence lives in memory only.
 
 STATE. At start and on every tracker state change, save the absence and the tracker's last_changed
 to state_file (log_file's stem + _state.json), or remove the file when home. terminate() adds the
@@ -23,11 +23,12 @@ reuse the saved absence only for the same away tracker, and only when its last_c
 or when it reads not_home and last_changed moved within RESTART_GAP_S after the stop, as an HA
 restart moves it. Otherwise use last_changed.
 
-WINDOW. Opens on a sighting while armed and no window is open: `landing_area_sensor`, Bermuda's area
-sensor for the phone beacon, changing to landing_area. That moment is the would-be unlock. The area
-sensor is the trigger because it changes at once, where Bermuda throttles the per-scanner distance
-sensors; `landing_distance` (optional) is only logged, as its state at that moment turned into a
-number, null when it is unknown, unavailable, missing or not configured. The window keeps its time,
+WINDOW. Opens on a sighting while armed, or after a short trip, when no window is open. A sighting is
+`landing_area_sensor`, Bermuda's area sensor for the phone beacon, changing to landing_area. That
+moment is the would-be unlock. The area sensor is the trigger because it changes at once, where
+Bermuda throttles the per-scanner distance sensors; `landing_distance` (optional) is only logged, as
+its state at that moment turned into a number, null when it is unknown, unavailable, missing or not
+configured. The window keeps its time,
 that distance, the lock and door states then, the tracker's away_since, proxy_online, the first door
 open, the tracker flipping to home and every change of the `keypad` lock's changed_by (the lock sets
 it a few seconds after its state, so it arrives as a change of its own). The area changing to
@@ -92,8 +93,9 @@ OFFLINE = (None, "unavailable")
 # Must stay well below the UniFi integration's detection_time (240 s): the tracker reads not_home only
 # that long after the phone was last on the wifi, so a visit home cannot hide in a shorter gap.
 RESTART_GAP_S = 120
-SILENT_S = 60
-TRIP_DOOR_S = 1800
+# A short trip is silent for some minutes, a phone in the flat can be silent for hours.
+SILENT_MIN_S, SILENT_MAX_S = 120, 900
+TRIP_DOOR_S = 1200
 
 
 def distance_of(state):
@@ -120,11 +122,9 @@ def within(stamp, now, seconds):
     return stamp if stamp is not None and 0 <= now - stamp <= seconds else None
 
 
-def armed(tracker, changed, lock, door, now, away_s):
-    """What a real unlock would have needed: the tracker not home since `changed` (epoch, None
-    when unknown) for at least away_s, the lock locked and the door closed."""
-    return (tracker != "home" and changed is not None and now - changed >= away_s
-            and lock == "locked" and door == "off")
+def armed(tracker, changed, now, away_s):
+    """The tracker not home since `changed` (epoch, None when unknown) for at least away_s."""
+    return tracker != "home" and changed is not None and now - changed >= away_s
 
 
 class ArrivalUnlock(hass.Hass):
@@ -186,8 +186,8 @@ class ArrivalUnlock(hass.Hass):
                 else f"unlocks {self.unlock_entity} while {self.switch_entity} is on")
         self.log(f"ArrivalUnlock initialized ({mode}): a window of up to "
                  f"{self.window_s:g} s opens when {self.area_entity} changes to {self.landing_area!a} while "
-                 f"{self.tracker_entity} has been away {self.away_s / 60:g} min and {self.lock_entity} is "
-                 f"locked -> {self.log_file}", level="INFO")
+                 f"{self.tracker_entity} has been away {self.away_s / 60:g} min, or after a short trip, and "
+                 f"{self.lock_entity} is locked -> {self.log_file}", level="INFO")
 
     def terminate(self):
         with self._lock:
@@ -257,15 +257,15 @@ class ArrivalUnlock(hass.Hass):
         with self._lock:
             self._landing_seen = now
             since = self._away_since if self._away_since is not None else changed
-            silent_since = None
-            if not armed(tracker, since, lock, door, now, self.away_s):
-                since = self._away_since
-                silent_since = self._silent_since if old == "unknown" else None
-                if (silent_since is None or now - silent_since < SILENT_S
-                        or lock != "locked" or door != "off"):
-                    return
-            if self._stopped or self._win is not None:
+            if self._stopped or self._win is not None or lock != "locked" or door != "off":
                 return
+            silent_since = None
+            if not armed(tracker, since, now, self.away_s):
+                # Not `changed`: on a tracker that reads home it is no absence.
+                since, silent_since = self._away_since, self._silent_since
+                if (old != "unknown" or silent_since is None
+                        or not SILENT_MIN_S <= now - silent_since <= SILENT_MAX_S):
+                    return
             wid = next(self._ids)
             self._win = {"id": wid, "start": now, "distance": distance, "lock": lock, "door": door,
                          "proxy_online": within(self._proxy_online, now, PROXY_RECENT_S),
@@ -384,6 +384,7 @@ class ArrivalUnlock(hass.Hass):
         now = self._now()
         with self._lock:
             self._door_opened = now
+            self._silent_since = None
             win = self._win
             first = win is not None and win["door_open"] is None
             if first:

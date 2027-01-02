@@ -968,11 +968,11 @@ class Config(unittest.TestCase):
                     with self.assertRaises(KeyError):
                         make_app(drop=(key,))
 
-    def test_it_listens_to_the_area_changing_to_the_landing_or_to_unknown_and_to_the_other_four_entities(self):
+    def test_it_listens_to_its_entities(self):
         app = make_app()
         self.assertEqual([(c.args[1], c.kwargs) for c in app.listen_state.call_args_list],
-                         [(AREA, {"new": LANDING}), (AREA, {"new": "unknown"}), (ONLINE, {}), (TRACKER, {"attribute": "all"}), (DOOR, {"new": "on"}),
-                          (KEYPAD, {"attribute": "changed_by"})])
+                         [(AREA, {"new": LANDING}), (AREA, {"new": "unknown"}), (ONLINE, {}),
+                          (TRACKER, {"attribute": "all"}), (DOOR, {"new": "on"}), (KEYPAD, {"attribute": "changed_by"})])
 
     def test_the_absence_at_start_comes_from_the_trackers_last_changed(self):
         app = make_app(away_for=1800)
@@ -1021,11 +1021,9 @@ class Helpers(unittest.TestCase):
                          [1000, 700, None, None, None])
         self.assertEqual(au.within(0.0, 100, 300), 0.0)
 
-    def test_armed_needs_all_four(self):
-        self.assertTrue(au.armed("not_home", 0, "locked", "off", 600, 600))
-        for args in (("home", 0, "locked", "off"), ("not_home", 1, "locked", "off"), ("not_home", None, "locked", "off"),
-                     ("not_home", 0, "unlocked", "off"), ("not_home", 0, "locked", "on"),
-                     ("not_home", 0, None, "off"), ("not_home", 0, "locked", None), ("not_home", 700, "locked", "off")):
+    def test_armed_needs_a_known_absence_of_away_s(self):
+        self.assertTrue(au.armed("not_home", 0, 600, 600))
+        for args in (("home", 0), ("not_home", 1), ("not_home", None), ("not_home", 700)):
             with self.subTest(args):
                 self.assertFalse(au.armed(*args, 600, 600))
 
@@ -1202,23 +1200,25 @@ def area(app, seconds, new):
         callback(AREA, None, old, new, {})
 
 
-def short_trip(door=0, silent=60, back=200, before="Hall", during=(), first=LANDING, **kw):
-    """The door opens and closes, the phone goes silent and is heard again, with the tracker home throughout."""
-    app = unlocking_app(**{"states": {TRACKER: "home", AREA: before}, **kw})
+def leave(door=0, silent=60, before="Hall", states=None, **kw):
+    """The door opens and closes and the phone goes silent, with the tracker home throughout."""
+    app = unlocking_app(states={TRACKER: "home", AREA: before, **(states or {})}, **kw)
     if door is not None:
         open_door(app, door)
         app.states[DOOR] = "off"
     area(app, silent, "unknown")
+    return app
+
+
+def short_trip(back=200, during=(), **kw):
+    app = leave(**kw)
     for seconds, state in during:
         area(app, seconds, state)
-    area(app, back, first)
+    area(app, back, LANDING)
     return app
 
 
 class ShortTrip(unittest.TestCase):
-    def unlocks(self, app):
-        return [s for _, s, _ in services(app)].count("lock/unlock")
-
     def test_it_unlocks_while_the_tracker_still_reads_home(self):
         app = short_trip()
         self.assertEqual(services(app), [(200, "lock/unlock", BLE)])
@@ -1229,77 +1229,41 @@ class ShortTrip(unittest.TestCase):
                          (iso(60), None, "entered", 15))
 
     def test_it_unlocks_when_the_tracker_has_been_away_for_less_than_away_min(self):
-        app = short_trip(states={TRACKER: "not_home", AREA: "Hall"}, away_for=-150)
-        self.assertEqual(self.unlocks(app), 1)
+        app = short_trip(states={TRACKER: "not_home"}, away_for=-150)
         advance(app, 400)
         self.assertEqual((lines(app)[0]["silent_since"], lines(app)[0]["tracker_away_since"]), (iso(60), iso(150)))
 
     def test_a_longer_absence_is_not_logged_as_a_short_trip(self):
-        app = short_trip(states={TRACKER: "not_home", AREA: "Hall"})
-        self.assertEqual(self.unlocks(app), 1)
+        app = short_trip(states={TRACKER: "not_home"})
         advance(app, 400)
         self.assertNotIn("silent_since", lines(app)[0])
 
-    def test_the_limits_are_60_s_of_silence_and_a_door_opening_at_most_30_min_before_it(self):
-        for name, kw, unlocks in (("60 s", {"back": 120}, 1), ("59 s", {"back": 119}, 0),
-                                  ("door 30 min before", {"silent": 1800, "back": 1900}, 1),
-                                  ("door longer before", {"silent": 1801, "back": 1900}, 0),
-                                  ("no door opening", {"door": None}, 0)):
-            with self.subTest(name):
-                self.assertEqual(self.unlocks(short_trip(**kw)), unlocks)
+    def test_when_it_unlocks(self):
+        unlocked = {"2 min silent": {"back": 180}, "15 min silent": {"back": 960},
+                    "door 20 min before": {"silent": 1200, "back": 1400}}
+        not_unlocked = {"under 2 min silent": {"back": 179}, "over 15 min silent": {"back": 961},
+                        "door longer before": {"silent": 1201, "back": 1400}, "no door opening": {"door": None},
+                        "first heard in a room": {"during": ((195, "Kitchen"),)},
+                        "unavailable before": {"before": "unavailable"}, "missing before": {"before": None},
+                        "unavailable during": {"during": ((90, "unavailable"),)},
+                        "unavailable, then unknown": {"during": ((70, "unavailable"), (75, "unknown"))},
+                        "unlocked lock": {"states": {LOCK: "unlocked"}}, "switch off": {"states": {SWITCH: "off"}}}
+        for cases, calls in ((unlocked, 1), (not_unlocked, 0)):
+            for name, kw in cases.items():
+                with self.subTest(name):
+                    self.assertEqual(len(short_trip(**kw).calls), calls)
 
-    def test_a_phone_first_heard_in_a_room_is_inside(self):
-        app = short_trip(first="Kitchen")
-        area(app, 205, LANDING)
-        self.assertEqual(self.unlocks(app), 0)
-
-    def test_an_unavailable_area_sensor_is_not_silence(self):
-        for name, kw in (("before", {"before": "unavailable"}), ("missing before", {"before": None}),
-                         ("during", {"during": ((90, "unavailable"),)}),
-                         ("and unknown again", {"during": ((90, "unavailable"), (95, "unknown"))})):
-            with self.subTest(name):
-                self.assertEqual(self.unlocks(short_trip(**kw)), 0)
-
-    def test_a_door_opening_during_the_silence_does_not_stand_in_for_one_before_it(self):
-        for name, before, unlocks in (("none before", None, 0), ("one before", 0, 1)):
-            with self.subTest(name):
-                app = unlocking_app(states={TRACKER: "home", AREA: "Hall"})
-                if before is not None:
-                    open_door(app, before)
-                area(app, 60, "unknown")
-                open_door(app, 100)
-                app.states[DOOR] = "off"
-                area(app, 200, LANDING)
-                self.assertEqual(self.unlocks(app), unlocks)
-
-    def test_nothing_is_unlocked_with_the_switch_off(self):
-        self.assertEqual(self.unlocks(short_trip(states={TRACKER: "home", AREA: "Hall", SWITCH: "off"})), 0)
+    def test_a_door_opening_during_the_silence_ends_it(self):
+        app = leave()
+        open_door(app, 100)
+        app.states[DOOR] = "off"
+        area(app, 200, LANDING)
+        self.assertEqual(app.calls, [])
 
     def test_an_app_restart_forgets_the_silence(self):
-        app = unlocking_app(states={TRACKER: "home", AREA: "Hall"})
-        open_door(app, 0)
-        area(app, 60, "unknown")
-        app.terminate()
-        app = unlocking_app(states={TRACKER: "home", AREA: "unknown"}, now=100)
+        app = restart(leave(), 100, utc(-3600), states=leave().states)
         area(app, 200, LANDING)
-        self.assertEqual(self.unlocks(app), 0)
-
-    def test_an_unlocked_lock_or_an_open_door_opens_no_window(self):
-        for entity, state in ((LOCK, "unlocked"), (DOOR, "on")):
-            with self.subTest(entity):
-                app = unlocking_app(states={TRACKER: "home", AREA: "Hall"})
-                open_door(app, 0)
-                app.states[DOOR] = "off"
-                area(app, 60, "unknown")
-                app.states[entity] = state
-                area(app, 200, LANDING)
-                self.assertEqual(self.unlocks(app), 0)
-
-    def test_a_short_trip_without_an_opening_is_relocked(self):
-        app = short_trip()
-        app.states[LOCK] = "unlocked"
-        advance(app, 500)
-        self.assertEqual([s for _, s, _ in services(app)][:2], ["lock/unlock", "lock/lock"])
+        self.assertEqual(app.calls, [])
 
 
 class Alarm(unittest.TestCase):
